@@ -1,0 +1,7 @@
+# List of URLs to crawl (one URL per line)
+# Lines starting with # are ignored
+
+https://www.navthethi.com/
+https://www.navthethi.com/about
+https://www.navthethi.com/services
+https://www.navthethi.com/blog

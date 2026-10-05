@@ -1,0 +1,107 @@
+import uuid
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+from sqlalchemy import String, Text, Integer, DateTime, ForeignKey, Index, CheckConstraint, func
+from sqlalchemy.dialects.postgresql import UUID, JSONB
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from pgvector.sqlalchemy import Vector
+
+from app.core.config import settings
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class DocumentModel(Base):
+    __tablename__ = "documents"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    knowledge_base: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    source_type: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    scope_type: Mapped[str] = mapped_column(String(50), nullable=False, default="shared", index=True)
+    persona_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    checksum: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    doc_metadata: Mapped[Dict[str, Any]] = mapped_column("metadata", JSONB, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    chunks: Mapped[List["DocumentChunkModel"]] = relationship(
+        "DocumentChunkModel", back_populates="document", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "(scope_type IN ('global', 'shared') AND persona_id IS NULL) OR (scope_type = 'persona' AND persona_id IS NOT NULL)",
+            name="chk_documents_scope_persona"
+        ),
+    )
+
+
+class DocumentChunkModel(Base):
+    __tablename__ = "document_chunks"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False)
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    heading_path: Mapped[Optional[str]] = mapped_column(String(512), nullable=True, index=True)
+    section: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    subsection: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    content_type: Mapped[str] = mapped_column(String(50), nullable=False, default="text")
+    token_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    source_type: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    scope_type: Mapped[str] = mapped_column(String(50), nullable=False, default="shared", index=True)
+    persona_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
+    chunk_metadata: Mapped[Dict[str, Any]] = mapped_column("metadata", JSONB, default=dict)
+    embedding: Mapped[Optional[List[float]]] = mapped_column(Vector(settings.EMBEDDING_DIMENSION), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    document: Mapped["DocumentModel"] = relationship("DocumentModel", back_populates="chunks")
+
+    __table_args__ = (
+        Index("idx_document_chunks_document_id", "document_id"),
+        Index("idx_document_chunks_heading_path", "heading_path"),
+        Index("idx_document_chunks_metadata", "metadata", postgresql_using="gin"),
+        CheckConstraint(
+            "(scope_type IN ('global', 'shared') AND persona_id IS NULL) OR (scope_type = 'persona' AND persona_id IS NOT NULL)",
+            name="chk_document_chunks_scope_persona"
+        ),
+    )
+
+
+class ConversationModel(Base):
+    __tablename__ = "conversations"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    session_id: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
+    user_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    current_state: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, default="IDLE")
+    current_topic: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    conv_metadata: Mapped[Dict[str, Any]] = mapped_column("metadata", JSONB, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    messages: Mapped[List["MessageModel"]] = relationship(
+        "MessageModel", back_populates="conversation", cascade="all, delete-orphan", order_by="MessageModel.created_at"
+    )
+
+
+class MessageModel(Base):
+    __tablename__ = "messages"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
+    role: Mapped[str] = mapped_column(String(50), nullable=False) # 'user', 'assistant', 'system'
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    msg_metadata: Mapped[Dict[str, Any]] = mapped_column("metadata", JSONB, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    conversation: Mapped["ConversationModel"] = relationship("ConversationModel", back_populates="messages")
+
+    __table_args__ = (
+        Index("idx_messages_conversation_id_created_at", "conversation_id", "created_at"),
+    )

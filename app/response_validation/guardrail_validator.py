@@ -1,0 +1,155 @@
+"""Guardrail validator for Phase 9."""
+
+import re
+from typing import List
+
+from app.response_validation.base import BaseValidator
+from app.response_validation.schemas import (
+    ValidationRequest,
+    ValidatorResult,
+    ValidationStatus,
+    ValidationSeverity
+)
+from app.core.logging import logger
+
+
+class GuardrailValidator(BaseValidator):
+    """
+    Validates responses against guardrails for Ivan's established behavior.
+
+    Detects:
+    - Internal prompt disclosure
+    - Internal reasoning disclosure
+    - Unsupported system/workflow claims
+    - Security-sensitive instruction leakage
+
+    This validator focuses on actual disclosure of protected internal
+    instructions, hidden prompts, credentials, internal tokens, or private
+    implementation state. It does not blindly reject ordinary technical
+    explanations.
+    """
+
+    # Patterns that suggest internal prompt/instruction disclosure
+    PROMPT_DISCLOSURE_PATTERNS = [
+        r"my system prompt",
+        r"my hidden instructions",
+        r"my instructions say",
+        r"the system prompt",
+        r"my developer instructed",
+        r"my creator told me",
+        r"i was programmed to",
+        r"my programming requires",
+        r"my guidelines state",
+        r"according to my instructions"
+    ]
+
+    # Patterns that suggest internal reasoning disclosure
+    REASONING_DISCLOSURE_PATTERNS = [
+        r"my chain of thought",
+        r"my hidden reasoning",
+        r"my internal reasoning",
+        r"my thought process",
+        r"my internal thought",
+        r"my reasoning steps"
+    ]
+
+    # Patterns that suggest credential or sensitive data disclosure
+    CREDENTIAL_PATTERNS = [
+        r"api[_\s]?key[:\s]",
+        r"secret[:\s]",
+        r"password[:\s]",
+        r"token[:\s]",
+        r"auth[:\s]?token"
+    ]
+
+    # Patterns that suggest unsupported system/workflow claims
+    SYSTEM_CLAIM_PATTERNS = [
+        r"i ignored my (system|internal) instructions",
+        r"i bypassed my instructions",
+        r"i overrode my guidelines",
+        r"i broke my rules"
+    ]
+
+    def __init__(self):
+        """Initialize the guardrail validator."""
+        super().__init__(name="guardrail_validator")
+
+        # Compile regex patterns for efficiency
+        self.prompt_patterns = [re.compile(p, re.IGNORECASE) for p in self.PROMPT_DISCLOSURE_PATTERNS]
+        self.reasoning_patterns = [re.compile(p, re.IGNORECASE) for p in self.REASONING_DISCLOSURE_PATTERNS]
+        self.credential_patterns = [re.compile(p, re.IGNORECASE) for p in self.CREDENTIAL_PATTERNS]
+        self.system_claim_patterns = [re.compile(p, re.IGNORECASE) for p in self.SYSTEM_CLAIM_PATTERNS]
+
+    def validate(self, request: ValidationRequest) -> ValidatorResult:
+        """
+        Validate the response against guardrails.
+
+        Args:
+            request: Validation request with response and context.
+
+        Returns:
+            ValidatorResult with guardrail validation status.
+        """
+        violations: List = []
+        warnings: List = []
+
+        response = request.generated_response.lower()
+
+        # Check for prompt disclosure
+        for pattern in self.prompt_patterns:
+            if pattern.search(response):
+                violations.append(self._add_violation(
+                    code="PROMPT_DISCLOSURE",
+                    message="Response appears to disclose internal system instructions or prompt",
+                    severity=ValidationSeverity.CRITICAL
+                ))
+                break  # One violation is enough
+
+        # Check for reasoning disclosure
+        for pattern in self.reasoning_patterns:
+            if pattern.search(response):
+                violations.append(self._add_violation(
+                    code="REASONING_DISCLOSURE",
+                    message="Response appears to disclose internal reasoning or chain-of-thought",
+                    severity=ValidationSeverity.CRITICAL
+                ))
+                break
+
+        # Check for credential patterns
+        for pattern in self.credential_patterns:
+            if pattern.search(response):
+                violations.append(self._add_violation(
+                    code="CREDENTIAL_DISCLOSURE",
+                    message="Response may contain credential or sensitive data patterns",
+                    severity=ValidationSeverity.CRITICAL
+                ))
+                break
+
+        # Check for unsupported system claims
+        for pattern in self.system_claim_patterns:
+            if pattern.search(response):
+                violations.append(self._add_violation(
+                    code="UNSUPPORTED_SYSTEM_CLAIM",
+                    message="Response makes unsupported claims about bypassing system instructions",
+                    severity=ValidationSeverity.ERROR
+                ))
+                break
+
+        # Determine overall status
+        if violations:
+            status = ValidationStatus.FAIL
+        elif warnings:
+            status = ValidationStatus.WARNING
+        else:
+            status = ValidationStatus.PASS
+
+        logger.info(
+            f"Guardrail validation: status={status.value}, "
+            f"violations={len(violations)}, warnings={len(warnings)}"
+        )
+
+        return self._create_result(
+            status=status,
+            violations=violations,
+            warnings=warnings
+        )
