@@ -209,3 +209,49 @@ async def test_analyze_no_direct_openrouter(analyzer, sample_input):
     assert hasattr(analyzer, "llm_gateway")
     assert not hasattr(analyzer, "openrouter")
     assert not hasattr(analyzer, "httpx")
+
+
+@pytest.mark.asyncio
+async def test_analyze_uppercase_personal_assessment_is_normalized(analyzer):
+    """Verify uppercase PERSONAL_ASSESSMENT from model is defensively normalized to personal_assessment."""
+    input_data = IntentAnalysisInput(current_message="What is my strategic maturity score?")
+
+    mock_response = LLMResponse(
+        content='{"intent_type": "PERSONAL_ASSESSMENT", "query": "What is my strategic maturity score?", "topics": ["assessment"], "entities": {}, "confidence": 0.95, "requires_knowledge": false, "requires_conversation_context": false}',
+        model="gpt-4o-mini",
+        finish_reason="stop",
+        usage=LLMUsage(prompt_tokens=30, completion_tokens=20)
+    )
+
+    with patch.object(analyzer.llm_gateway, "generate", new_callable=AsyncMock) as mock_generate:
+        mock_generate.return_value = mock_response
+
+        result = await analyzer.analyze(input_data)
+
+        # Uppercase enum value must be normalized; must NOT fall back to UNKNOWN
+        assert result.intent_type == IntentType.PERSONAL_ASSESSMENT, (
+            f"Expected personal_assessment, got {result.intent_type.value!r}. "
+            "Normalization (.lower()) must be applied before Pydantic validation."
+        )
+
+
+@pytest.mark.asyncio
+async def test_analyze_report_link_phrase_classified_as_personal_assessment(analyzer):
+    """Verify 'Can you provide a link to my report?' is classified as personal_assessment."""
+    input_data = IntentAnalysisInput(current_message="Can you provide a link to my report?")
+
+    mock_response = LLMResponse(
+        content='{"intent_type": "personal_assessment", "query": "Can you provide a link to my report?", "topics": ["assessment", "report"], "entities": {}, "confidence": 0.9, "requires_knowledge": false, "requires_conversation_context": false}',
+        model="gpt-4o-mini",
+        finish_reason="stop",
+        usage=LLMUsage(prompt_tokens=30, completion_tokens=20)
+    )
+
+    with patch.object(analyzer.llm_gateway, "generate", new_callable=AsyncMock) as mock_generate:
+        mock_generate.return_value = mock_response
+
+        result = await analyzer.analyze(input_data)
+
+        assert result.intent_type == IntentType.PERSONAL_ASSESSMENT, (
+            f"Report-link phrase must classify as personal_assessment, got {result.intent_type.value!r}."
+        )

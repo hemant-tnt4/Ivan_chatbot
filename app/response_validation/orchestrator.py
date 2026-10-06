@@ -96,7 +96,7 @@ class ResponseValidationOrchestrator:
                 )
 
             except Exception as e:
-                logger.error(f"Validator {validator.name} failed with error: {e}")
+                logger.exception(f"Validator {validator.name} failed with error: {e}")
                 # Create a failed result for the validator
                 failed_result = ValidatorResult(
                     validator=validator.name,

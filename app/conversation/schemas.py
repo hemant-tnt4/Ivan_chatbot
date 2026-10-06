@@ -36,6 +36,7 @@ class ConversationContext(BaseModel):
     conversation_id: str
     session_id: str
     user_id: Optional[str] = None
+    contact_id: Optional[str] = None
     recent_messages: List[Message] = Field(default_factory=list)
     summary: Optional[ConversationSummary] = None
     token_count: int = 0

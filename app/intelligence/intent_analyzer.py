@@ -13,6 +13,7 @@ from app.intelligence.prompts import (
     INTENT_ANALYSIS_SYSTEM_PROMPT,
     INTENT_ANALYSIS_USER_PROMPT_TEMPLATE
 )
+from app.core.logging import logger
 from app.core.exceptions import AIEngineException
 
 
@@ -91,13 +92,25 @@ class IntentAnalyzer:
 
             # Parse JSON response
             intent_data = self._parse_intent_response(response.content)
+            logger.info(f"Raw intent JSON: {json.dumps(intent_data)}")
 
             # Validate with Pydantic
-            return IntentResult(**intent_data)
+            result = IntentResult(**intent_data)
+            logger.info(f"Parsed intent_type: {result.intent_type.value}")
+            return result
 
         except Exception as e:
-            # Return safe fallback on any error
-            return self._fallback_intent(input_data.current_message, str(e))
+            logger.exception(f"Intent analysis failed: {type(e).__name__} - {str(e)}")
+            parsed_intent = None
+            if 'intent_data' in locals() and 'intent_type' in intent_data:
+                parsed_intent = intent_data['intent_type']
+            
+            fallback = self._fallback_intent(input_data.current_message, str(e), parsed_intent)
+            if fallback.metadata is None:
+                fallback.metadata = {}
+            fallback.metadata["intent_failed"] = True
+            fallback.metadata["intent_error"] = f"{type(e).__name__}: {str(e)}"
+            return fallback
 
     def _parse_intent_response(self, content: str) -> dict:
         """Parse and validate LLM response."""
@@ -140,10 +153,17 @@ class IntentAnalyzer:
         except Exception as e:
             raise IntentAnalysisError(f"Failed to parse intent response: {e}")
 
-    def _fallback_intent(self, query: str, error: str) -> IntentResult:
+    def _fallback_intent(self, query: str, error: str, parsed_intent: Optional[str] = None) -> IntentResult:
         """Return safe fallback intent on failure."""
+        intent_val = IntentType.UNKNOWN
+        if parsed_intent:
+            try:
+                intent_val = IntentType(parsed_intent.strip().lower())
+            except ValueError:
+                pass
+
         return IntentResult(
-            intent_type=IntentType.UNKNOWN,
+            intent_type=intent_val,
             query=query,
             topics=[],
             entities={},

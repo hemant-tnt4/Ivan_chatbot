@@ -65,10 +65,12 @@ class ResponsePromptBuilder:
         user_message = self._build_user_message(request)
         messages.append(user_message)
 
+        has_external = request.external_state is not None
         logger.info(
             f"Built response prompt: {len(messages)} messages, "
             f"system_tokens={self.token_counter.count_tokens(system_message.content)}, "
-            f"user_tokens={self.token_counter.count_tokens(user_message.content)}"
+            f"user_tokens={self.token_counter.count_tokens(user_message.content)}, "
+            f"external_state_included={has_external}"
         )
 
         return messages
@@ -234,6 +236,14 @@ class ResponsePromptBuilder:
         
         if assessment.lowest_pillar:
             parts.append(f"Lowest Pillar: {assessment.lowest_pillar}")
+
+        if assessment.pdf_link:
+            parts.append(f"Report PDF Link: {assessment.pdf_link}")
+            
+        if assessment.metadata:
+            import json
+            parts.append("\nDetailed Report Data (Insights, Recommendations, Summaries):")
+            parts.append(json.dumps(assessment.metadata, indent=2))
         
         return "\n".join(parts)
 

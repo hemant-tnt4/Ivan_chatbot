@@ -143,3 +143,12 @@ def test_known_topic_enum():
     assert KnownTopic.AI_GOVERNANCE.value == "ai_governance"
     assert KnownTopic.TNT4.value == "tnt4"
     assert KnownTopic.NAV_PERSONA.value == "nav_persona"
+
+def test_intent_result_normalizes_uppercase_intent_type():
+    """Verify intent_type normalizes uppercase strings."""
+    data = {
+        "intent_type": "PERSONAL_ASSESSMENT",
+        "query": "test query"
+    }
+    result = IntentResult(**data)
+    assert result.intent_type == IntentType.PERSONAL_ASSESSMENT

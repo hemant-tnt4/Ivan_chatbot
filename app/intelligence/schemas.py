@@ -16,12 +16,23 @@ class IntentType(str, Enum):
     COMPANY = "company"
     FRAMEWORK = "framework"
     CONVERSATIONAL = "conversational"
+    PERSONAL_ASSESSMENT = "personal_assessment"
+    ASSESSMENT_BENCHMARK = "assessment_benchmark"
+    ASSESSMENT_METHODOLOGY = "assessment_methodology"
     UNKNOWN = "unknown"
 
 
 class IntentResult(BaseModel):
     """Structured result of intent analysis."""
     intent_type: IntentType
+    
+    @field_validator('intent_type', mode='before')
+    @classmethod
+    def normalize_intent_type(cls, v):
+        if isinstance(v, str):
+            return v.strip().lower()
+        return v
+
     query: str
     topics: List[str] = Field(default_factory=list)
     entities: Dict[str, Any] = Field(default_factory=dict)
@@ -42,8 +53,16 @@ class IntentAnalysisInput(BaseModel):
 
 class RoutingDecision(BaseModel):
     """Routing decision for knowledge base selection."""
-    knowledge_bases: List[str] = Field(default_factory=list)
-    source_types: List[str] = Field(default_factory=list)
+    knowledge_bases: Optional[List[str]] = Field(default_factory=list)
+    source_types: Optional[List[str]] = Field(default_factory=list)
+    
+    @field_validator('knowledge_bases', 'source_types', mode='before')
+    @classmethod
+    def coerce_none_to_list(cls, v):
+        if v is None:
+            return []
+        return v
+
     persona_id: Optional[str] = None
     confidence: float = Field(default=0.5, ge=0.0, le=1.0)
     fallback_used: bool = False
@@ -62,3 +81,4 @@ class KnownTopic(str, Enum):
     PODCASTS = "podcasts"
     WEBSITE = "website"
     GLOBAL_RULES = "global_rules"
+    ASSESSMENT = "assessment"

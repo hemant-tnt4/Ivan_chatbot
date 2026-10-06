@@ -79,8 +79,16 @@ class GroundingValidator(BaseValidator):
         response = request.generated_response
         evidence = request.retrieved_evidence
 
-        # If no evidence is available, check if response makes specific claims
-        if not evidence:
+        # Assessment state provided via external_state counts as authoritative
+        # structured evidence; do NOT fire NO_EVIDENCE_FOR_CLAIMS for those responses.
+        has_assessment_state = (
+            request.external_state is not None
+            and request.external_state.assessment is not None
+            and request.external_state.assessment.status.value != "not_requested"
+        )
+
+        # If no pgvector evidence AND no assessment state, check for unsupported claims
+        if not evidence and not has_assessment_state:
             has_specific_claims = self._detect_specific_claims(response)
             if has_specific_claims:
                 warnings.append(self._add_violation(
@@ -93,7 +101,17 @@ class GroundingValidator(BaseValidator):
                 status=ValidationStatus.WARNING if warnings else ValidationStatus.PASS,
                 violations=violations,
                 warnings=warnings,
-                metadata={"evidence_count": 0}
+                metadata={"evidence_count": 0, "has_assessment_state": False}
+            )
+
+        # When only assessment state is present (no pgvector hits), skip monetary/
+        # percentage pattern checks — the data comes directly from the API.
+        if not evidence and has_assessment_state:
+            return self._create_result(
+                status=ValidationStatus.PASS,
+                violations=violations,
+                warnings=warnings,
+                metadata={"evidence_count": 0, "has_assessment_state": True}
             )
 
         # Check for unsupported monetary claims
@@ -113,6 +131,16 @@ class GroundingValidator(BaseValidator):
                 violations.append(self._add_violation(
                     code="UNSUPPORTED_PERCENTAGE_CLAIM",
                     message=f"Percentage claim '{claim}' appears unsupported by retrieved evidence",
+                    severity=ValidationSeverity.ERROR
+                ))
+
+        # Check for unsupported URLs
+        urls = self._extract_urls(response)
+        for url in urls:
+            if not self._url_supported(url, evidence, request.external_state):
+                violations.append(self._add_violation(
+                    code="UNSUPPORTED_URL",
+                    message=f"URL '{url}' appears unsupported by retrieved evidence or external state",
                     severity=ValidationSeverity.ERROR
                 ))
 
@@ -188,6 +216,27 @@ class GroundingValidator(BaseValidator):
         matches = pattern.findall(response)
         claims.extend(matches)
         return claims
+
+    def _extract_urls(self, response: str) -> List[str]:
+        """Extract URLs from response."""
+        pattern = re.compile(r'https?://(?:www\.)?[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b(?:[-a-zA-Z0-9()@:%_\+.~#?&//=]*)')
+        return pattern.findall(response)
+
+    def _url_supported(self, url: str, evidence: List, external_state) -> bool:
+        """Check if URL is supported by evidence or external state."""
+        url_lower = url.lower()
+        
+        # Check external state
+        if external_state and external_state.assessment:
+            if external_state.assessment.pdf_link and url_lower in external_state.assessment.pdf_link.lower():
+                return True
+                
+        # Check evidence
+        for ev in evidence:
+            if url_lower in ev.content.lower():
+                return True
+                
+        return False
 
     def _claim_supported_in_evidence(self, claim: str, evidence: List) -> bool:
         """

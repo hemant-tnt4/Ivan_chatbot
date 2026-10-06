@@ -24,8 +24,10 @@ def event_loop():
 async def test_engine():
     """Create test async SQLAlchemy engine with NullPool to prevent closed-loop connection leaks."""
     from sqlalchemy.pool import NullPool
+    from sqlalchemy import text
     engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
     async with engine.begin() as conn:
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         await conn.run_sync(Base.metadata.create_all)
     yield engine
     await engine.dispose()

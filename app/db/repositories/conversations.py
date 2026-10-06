@@ -17,6 +17,7 @@ class ConversationRepository:
         self,
         session_id: str,
         user_id: Optional[str] = None,
+        contact_id: Optional[str] = None,
         summary: Optional[str] = None,
         current_state: Optional[str] = None,
         current_topic: Optional[str] = None,
@@ -26,6 +27,7 @@ class ConversationRepository:
         conv = ConversationModel(
             session_id=session_id,
             user_id=user_id,
+            contact_id=contact_id,
             summary=summary,
             current_state=current_state or "IDLE",
             current_topic=current_topic,

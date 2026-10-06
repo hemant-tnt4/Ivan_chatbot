@@ -5,3 +5,12 @@
 __pycache__/
 *.py[cod]
 ai_conversation_engine.egg-info/
+
+# Editors
+.vscode/
+.idea/
+.DS_Store
+
+# Logs
+*.log
+docker_logs.txt

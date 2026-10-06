@@ -33,12 +33,14 @@ class ConversationContextService:
         self,
         session_id: str,
         user_id: Optional[str] = None,
+        contact_id: Optional[str] = None,
         metadata: Optional[dict] = None
     ) -> ConversationContext:
         """Creates a new conversation and returns its context."""
         conv = await self.repo.create_conversation(
             session_id=session_id,
             user_id=user_id,
+            contact_id=contact_id,
             conv_metadata=metadata or {}
         )
 
@@ -46,6 +48,7 @@ class ConversationContextService:
             conversation_id=str(conv.id),
             session_id=conv.session_id,
             user_id=conv.user_id,
+            contact_id=conv.contact_id,
             recent_messages=[],
             summary=None,
             token_count=0,
@@ -96,6 +99,7 @@ class ConversationContextService:
             conversation_id=str(conv.id),
             session_id=conv.session_id,
             user_id=conv.user_id,
+            contact_id=conv.contact_id,
             recent_messages=messages,
             summary=summary,
             token_count=token_count,
@@ -188,6 +192,7 @@ class ConversationContextService:
             conversation_id=str(conv.id),
             session_id=conv.session_id,
             user_id=conv.user_id,
+            contact_id=conv.contact_id,
             recent_messages=messages,
             summary=summary,
             token_count=token_count,

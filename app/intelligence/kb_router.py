@@ -46,6 +46,7 @@ class KBRouter:
         KnownTopic.PODCASTS: [KnowledgeSourceType.PUBLISHED_CONTENT],
         KnownTopic.WEBSITE: [KnowledgeSourceType.PUBLISHED_CONTENT],
         KnownTopic.GLOBAL_RULES: [KnowledgeSourceType.GLOBAL_RULES],
+        KnownTopic.ASSESSMENT: [KnowledgeSourceType.FRAMEWORK],
     }
 
     # Intent type to scope mappings
@@ -59,6 +60,9 @@ class KBRouter:
         IntentType.COMPARATIVE: [ScopeType.SHARED, ScopeType.GLOBAL, ScopeType.PERSONA],
         IntentType.DIAGNOSTIC: [ScopeType.SHARED, ScopeType.GLOBAL, ScopeType.PERSONA],
         IntentType.CONVERSATIONAL: [],  # No retrieval needed
+        IntentType.PERSONAL_ASSESSMENT: [],  # Handled by Assessment API
+        IntentType.ASSESSMENT_BENCHMARK: [],  # Handled by Assessment API
+        IntentType.ASSESSMENT_METHODOLOGY: [ScopeType.SHARED, ScopeType.GLOBAL],
         IntentType.UNKNOWN: [ScopeType.SHARED, ScopeType.GLOBAL, ScopeType.PERSONA],  # Broad fallback
     }
 
@@ -87,6 +91,17 @@ class KBRouter:
                 confidence=intent.confidence,
                 fallback_used=False,
                 metadata={"reason": "conversational_no_knowledge"}
+            )
+            
+        # If personal assessment or benchmark, never retrieve from pgvector
+        if intent.intent_type in (IntentType.PERSONAL_ASSESSMENT, IntentType.ASSESSMENT_BENCHMARK):
+            return RoutingDecision(
+                knowledge_bases=[],
+                source_types=[],
+                persona_id=None,
+                confidence=intent.confidence,
+                fallback_used=False,
+                metadata={"reason": "assessment_api_backend"}
             )
 
         # Determine source types from topics
@@ -117,7 +132,7 @@ class KBRouter:
         include_persona = ScopeType.PERSONA in scopes
 
         # Convert to list for Pydantic
-        source_types_list = list(source_types) if source_types else None
+        source_types_list = list(source_types) if source_types else []
 
         # Check if fallback was used
         fallback_used = not known_topics and intent.requires_knowledge

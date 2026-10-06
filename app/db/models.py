@@ -78,6 +78,7 @@ class ConversationModel(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     session_id: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
     user_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    contact_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     current_state: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, default="IDLE")
     current_topic: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)

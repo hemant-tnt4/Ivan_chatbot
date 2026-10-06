@@ -111,6 +111,7 @@ class OpenRouterProvider(LLMProvider):
                     details={"error_type": type(e).__name__}
                 )
             except Exception as e:
+                logger.exception(f"Unexpected OpenRouter error: {e}")
                 raise LLMProviderError(
                     f"Unexpected OpenRouter error: {str(e)}",
                     details={"error_type": type(e).__name__}

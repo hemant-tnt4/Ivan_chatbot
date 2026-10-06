@@ -139,3 +139,33 @@ async def test_chat_endpoint_generates_request_id(db_session):
             data = response.json()
             assert data["request_id"] is not None
             assert len(data["request_id"]) > 0
+
+@pytest.mark.asyncio
+async def test_chat_endpoint_with_contact_id(db_session):
+    """Test that chat endpoint works with contact_id."""
+    from app.main import app
+    from httpx import AsyncClient, ASGITransport
+
+    mock_orchestrator = MagicMock()
+    mock_orchestrator.answer = AsyncMock(return_value=QAResponse(
+        answer="Test answer",
+        status=QAStatus.SUCCESS,
+        validation_status=ValidationStatus.PASS,
+        conversation_id="conv-123"
+    ))
+
+    with patch('app.api.v1.chat.ConversationQAOrchestrator', return_value=mock_orchestrator):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/v1/chat",
+                json={
+                    "question": "What is SMAF?",
+                    "contact_id": "contact-123"
+                }
+            )
+
+            assert response.status_code == 200
+            
+            # Verify the orchestrator was called with contact_id
+            call_args = mock_orchestrator.answer.call_args[0][0]
+            assert call_args.contact_id == "contact-123"

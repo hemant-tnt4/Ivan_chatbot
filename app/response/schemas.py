@@ -17,6 +17,7 @@ class ActionState(str, Enum):
     CONFIRMED = "confirmed"
     FAILED = "failed"
     NOT_AVAILABLE = "not_available"
+    NOT_FOUND = "not_found"
     NOT_ATTEMPTED = "not_attempted"
 
 
@@ -45,11 +46,12 @@ class AssessmentState(BaseModel):
     report_available: bool = False
     maturity_score: Optional[int] = None  # 0-100
     maturity_stage: Optional[str] = None
-    pillar_scores: Optional[Dict[str, int]] = None  # 1-5 per pillar
+    pillar_scores: Optional[Dict[str, float]] = None  # 1-5 per pillar
     veto_protocol_score: Optional[int] = None  # 0-100
     veto_weakest_factor: Optional[str] = None
     veto_strongest_factor: Optional[str] = None
     lowest_pillar: Optional[str] = None
+    pdf_link: Optional[str] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
