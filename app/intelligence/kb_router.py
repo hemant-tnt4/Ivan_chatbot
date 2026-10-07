@@ -30,6 +30,8 @@ class KBRouter:
     """
 
     # Canonical KB mappings (controlled vocabulary)
+    DYNAMIC_ROUTING_MIN_CONFIDENCE = 0.65
+
     TOPIC_TO_SOURCE_TYPES: Dict[KnownTopic, List[KnowledgeSourceType]] = {
         KnownTopic.SMAF: [KnowledgeSourceType.FRAMEWORK],
         KnownTopic.MATURITY_CODE: [KnowledgeSourceType.FRAMEWORK],
@@ -46,6 +48,20 @@ class KBRouter:
         KnownTopic.PODCASTS: [KnowledgeSourceType.PUBLISHED_CONTENT],
         KnownTopic.WEBSITE: [KnowledgeSourceType.PUBLISHED_CONTENT],
         KnownTopic.GLOBAL_RULES: [KnowledgeSourceType.GLOBAL_RULES],
+    }
+
+    TOPIC_TO_KNOWLEDGE_BASES: Dict[KnownTopic, List[str]] = {
+        KnownTopic.SMAF: ["SMAF Framework"],
+        KnownTopic.MATURITY_CODE: ["Governance Framework"],
+        KnownTopic.AI_GOVERNANCE: ["Governance Framework"],
+        KnownTopic.TNT4: ["Company"],
+        KnownTopic.DIGITAL_TRANSFORMATION: ["Digital Transformation"],
+        KnownTopic.NAV_PERSONA: ["Nav Persona"],
+        KnownTopic.MEDIA_CONTENT: ["Media"],
+        KnownTopic.PODCASTS: ["Podcasts"],
+        KnownTopic.WEBSITE: ["Website Export"],
+        KnownTopic.GLOBAL_RULES: ["Global Rules"],
+        KnownTopic.ASSESSMENT: ["SMAF Framework", "Governance Framework"],
     }
 
     # Intent type to scope mappings
@@ -65,7 +81,12 @@ class KBRouter:
     def __init__(self, default_persona_id: Optional[str] = "nav"):
         self.default_persona_id = default_persona_id
 
-    def route(self, intent: IntentResult, persona_id: Optional[str] = None) -> RoutingDecision:
+    def route(
+        self,
+        intent: IntentResult,
+        persona_id: Optional[str] = None,
+        available_knowledge_bases: Optional[List[str]] = None
+    ) -> RoutingDecision:
         """
         Route intent to knowledge bases.
 
@@ -77,6 +98,13 @@ class KBRouter:
             RoutingDecision with KB selection
         """
         persona_id = persona_id or self.default_persona_id
+        available_bases = set(available_knowledge_bases or [])
+        selected_bases = list(dict.fromkeys(
+            name for name in intent.selected_knowledge_bases
+            if name in available_bases
+        ))
+        if intent.confidence < self.DYNAMIC_ROUTING_MIN_CONFIDENCE:
+            selected_bases = []
 
         # If conversational and no knowledge needed, return empty routing
         if intent.intent_type == IntentType.CONVERSATIONAL and not intent.requires_knowledge:
@@ -92,6 +120,7 @@ class KBRouter:
         # Determine source types from topics
         source_types: Set[str] = set()
         known_topics: Set[KnownTopic] = set()
+        knowledge_base_filters: List[str] = list(selected_bases)
 
         for topic_str in intent.topics:
             try:
@@ -100,12 +129,19 @@ class KBRouter:
                 if topic in self.TOPIC_TO_SOURCE_TYPES:
                     for st in self.TOPIC_TO_SOURCE_TYPES[topic]:
                         source_types.add(st.value)
+                if not selected_bases:
+                    knowledge_base_filters.extend(
+                        self.TOPIC_TO_KNOWLEDGE_BASES.get(topic, [])
+                    )
             except ValueError:
                 # Unknown topic - ignore
                 pass
 
+        # Preserve topic order while avoiding duplicate base filters.
+        knowledge_base_filters = list(dict.fromkeys(knowledge_base_filters))
+
         # If no source types identified, use intent-based fallback
-        if not source_types and intent.requires_knowledge:
+        if not selected_bases and not source_types and intent.requires_knowledge:
             source_types = self._get_fallback_source_types(intent.intent_type)
 
         # Determine scopes based on intent type
@@ -120,17 +156,26 @@ class KBRouter:
         source_types_list = list(source_types) if source_types else None
 
         # Check if fallback was used
-        fallback_used = not known_topics and intent.requires_knowledge
+        fallback_used = (
+            (not selected_bases and not known_topics and intent.requires_knowledge)
+            or (
+                bool(intent.selected_knowledge_bases)
+                and not selected_bases
+            )
+        )
 
         return RoutingDecision(
             knowledge_bases=[persona_id] if include_persona else [],
-            source_types=source_types_list,
+            knowledge_base_filters=knowledge_base_filters or None,
+            source_types=[] if selected_bases else source_types_list,
             persona_id=persona_id if include_persona else None,
             confidence=intent.confidence,
             fallback_used=fallback_used,
             metadata={
                 "intent_type": intent.intent_type.value,
                 "known_topics": [t.value for t in known_topics],
+                "dynamic_selection_used": bool(selected_bases),
+                "knowledge_base_filters": knowledge_base_filters,
                 "scopes": [s.value for s in scopes],
                 "reason": "fallback" if fallback_used else "topic_based"
             }
@@ -170,6 +215,7 @@ class KBRouter:
             query_text=query_text,
             top_k=top_k,
             scope=scope,
+            knowledge_base_filters=routing.knowledge_base_filters,
             source_type_filters=routing.source_types,
             min_score=min_score,
             rerank=False

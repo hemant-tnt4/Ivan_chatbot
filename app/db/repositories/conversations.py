@@ -1,4 +1,5 @@
 import uuid
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Sequence
 from sqlalchemy import select, delete
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,12 +21,18 @@ class ConversationRepository:
         summary: Optional[str] = None,
         current_state: Optional[str] = None,
         current_topic: Optional[str] = None,
-        conv_metadata: Optional[dict] = None
+        conv_metadata: Optional[dict] = None,
+        owner_session_hash: Optional[str] = None
     ) -> ConversationModel:
         """Creates a new conversation."""
         conv = ConversationModel(
             session_id=session_id,
             user_id=user_id,
+<<<<<<< Updated upstream
+=======
+            contact_id=contact_id,
+            owner_session_hash=owner_session_hash,
+>>>>>>> Stashed changes
             summary=summary,
             current_state=current_state or "IDLE",
             current_topic=current_topic,
@@ -83,10 +90,16 @@ class ConversationRepository:
         msg_metadata: Optional[dict] = None
     ) -> MessageModel:
         """Adds a message to a conversation."""
+        latest_messages = await self.get_recent_messages(conversation_id, limit=1)
+        created_at = datetime.now(timezone.utc)
+        if latest_messages and created_at <= latest_messages[0].created_at:
+            created_at = latest_messages[0].created_at + timedelta(microseconds=1)
+
         msg = MessageModel(
             conversation_id=conversation_id,
             role=role,
             content=content,
+            created_at=created_at,
             msg_metadata=msg_metadata or {}
         )
         self.session.add(msg)

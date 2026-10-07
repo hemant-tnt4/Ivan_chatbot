@@ -24,6 +24,7 @@ class IntentResult(BaseModel):
     intent_type: IntentType
     query: str
     topics: List[str] = Field(default_factory=list)
+    selected_knowledge_bases: List[str] = Field(default_factory=list, max_length=3)
     entities: Dict[str, Any] = Field(default_factory=dict)
     confidence: float = Field(default=0.5, ge=0.0, le=1.0)
     requires_knowledge: bool = True
@@ -38,12 +39,27 @@ class IntentAnalysisInput(BaseModel):
     recent_context: Optional[List[Dict[str, Any]]] = None
     conversation_summary: Optional[str] = None
     persona_id: Optional[str] = "nav"
+    available_knowledge_bases: List[str] = Field(default_factory=list)
 
 
 class RoutingDecision(BaseModel):
     """Routing decision for knowledge base selection."""
+<<<<<<< Updated upstream
     knowledge_bases: List[str] = Field(default_factory=list)
     source_types: List[str] = Field(default_factory=list)
+=======
+    knowledge_bases: Optional[List[str]] = Field(default_factory=list)
+    knowledge_base_filters: Optional[List[str]] = None
+    source_types: Optional[List[str]] = Field(default_factory=list)
+    
+    @field_validator('knowledge_bases', 'source_types', mode='before')
+    @classmethod
+    def coerce_none_to_list(cls, v):
+        if v is None:
+            return []
+        return v
+
+>>>>>>> Stashed changes
     persona_id: Optional[str] = None
     confidence: float = Field(default=0.5, ge=0.0, le=1.0)
     fallback_used: bool = False

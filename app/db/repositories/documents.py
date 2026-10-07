@@ -13,6 +13,16 @@ class DocumentRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
+    async def list_knowledge_bases(self) -> List[str]:
+        """List knowledge bases with stored documents, using the catalog index."""
+        stmt = (
+            select(DocumentModel.knowledge_base)
+            .distinct()
+            .order_by(DocumentModel.knowledge_base)
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
     async def get_by_name(self, name: str) -> Optional[DocumentModel]:
         """Fetch document record by canonical name/relative path."""
         stmt = select(DocumentModel).where(DocumentModel.name == name)

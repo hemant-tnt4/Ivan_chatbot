@@ -86,6 +86,7 @@ class ResponseGenerationRequest(BaseModel):
     """
     current_user_message: str
     conversation_context: Optional[ConversationContext] = None
+    user_memory: Optional[Dict[str, Any]] = None
     intent_result: Optional[IntentResult] = None
     routing_decision: Optional[RoutingDecision] = None
     retrieved_evidence: List[RetrievedEvidence] = Field(default_factory=list)

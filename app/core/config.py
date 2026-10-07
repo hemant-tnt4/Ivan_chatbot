@@ -39,5 +39,75 @@ class Settings(BaseSettings):
     # Tokenizer Configuration
     TOKENIZER_BACKEND: Literal["tiktoken", "approximate"] = "tiktoken"
 
+<<<<<<< Updated upstream
+=======
+    # Assessment API Configuration
+    ASSESSMENT_API_BASE_URL: str = "http://localhost:5000/dm-assessment/v1"
+    ASSESSMENT_API_SECRET: SecretStr = SecretStr("")
+
+    # ------------------------------------------------------------------ #
+    # Ivan API Key authentication                                          #
+    # ------------------------------------------------------------------ #
+    # Required in non-development environments.  In development only,     #
+    # IVAN_AUTH_DISABLED=true may be set to bypass authentication (emits  #
+    # a WARNING on startup).  Never set in production.                    #
+    # ------------------------------------------------------------------ #
+    IVAN_API_KEY: SecretStr = SecretStr("")
+
+    # When true AND ENVIRONMENT == "development": skip X-Ivan-API-Key check.
+    IVAN_AUTH_DISABLED: bool = False
+
+    IVAN_GUEST_SESSION_TTL_DAYS: int = 30
+
+    # ------------------------------------------------------------------ #
+    # Rate limiting                                                        #
+    # ------------------------------------------------------------------ #
+    # In-memory per-IP and per-contact_id limits for POST /api/v1/chat.  #
+    # Note: in-memory only; does not survive restarts and is not shared   #
+    # across multiple container replicas.                                 #
+    # ------------------------------------------------------------------ #
+    IVAN_RATE_LIMIT_IP_PER_MINUTE: int = 20
+    IVAN_RATE_LIMIT_CONTACT_PER_MINUTE: int = 10
+
+    @field_validator("IVAN_GUEST_SESSION_TTL_DAYS")
+    @classmethod
+    def validate_guest_session_ttl(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("IVAN_GUEST_SESSION_TTL_DAYS must be at least 1.")
+        return value
+
+    # ------------------------------------------------------------------ #
+    # Proxy / client-IP configuration                                     #
+    # ------------------------------------------------------------------ #
+    # When false (default), use direct TCP peer address.                  #
+    # When true, trust X-Forwarded-For to determine originating IP.       #
+    # Only enable if a trusted reverse proxy sets this header.            #
+    # ------------------------------------------------------------------ #
+    TRUST_PROXY_HEADERS: bool = False
+
+    # ------------------------------------------------------------------ #
+    # CORS                                                                 #
+    # ------------------------------------------------------------------ #
+    # Comma-separated list of allowed origins.                            #
+    # Empty/unset = no origins allowed.  Wildcards are NOT permitted.     #
+    # Example: ALLOWED_ORIGINS=https://example.com,https://www.example.com
+    # ------------------------------------------------------------------ #
+    ALLOWED_ORIGINS: str = ""
+
+    @property
+    def allowed_origins_list(self) -> List[str]:
+        """Return parsed, non-empty origins."""
+        return [o.strip() for o in self.ALLOWED_ORIGINS.split(",") if o.strip()]
+
+    # ------------------------------------------------------------------ #
+    # Startup validation                                                   #
+    # ------------------------------------------------------------------ #
+    @field_validator('IVAN_API_KEY', mode='after')
+    @classmethod
+    def validate_ivan_api_key(cls, v: SecretStr) -> SecretStr:
+        # Deferred to lifespan so we can read ENVIRONMENT + IVAN_AUTH_DISABLED together.
+        return v
+
+>>>>>>> Stashed changes
 
 settings = Settings()

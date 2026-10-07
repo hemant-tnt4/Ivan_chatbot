@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch, MagicMock
 
 from app.orchestration.schemas import QARequest, QAResponse, QAStatus
 from app.orchestration.qa_orchestrator import ConversationQAOrchestrator
+from app.conversation.guest_sessions import ConversationAccessError
 from app.response_validation.schemas import ValidationStatus
 
 
@@ -20,7 +21,8 @@ async def test_chat_endpoint_accepts_valid_request(db_session):
         answer="Test answer",
         status=QAStatus.SUCCESS,
         validation_status=ValidationStatus.PASS,
-        request_id="test-123"
+        request_id="test-123",
+        session_id="opaque-test-session"
     ))
 
     with patch('app.api.v1.chat.ConversationQAOrchestrator', return_value=mock_orchestrator):
@@ -39,6 +41,7 @@ async def test_chat_endpoint_accepts_valid_request(db_session):
             assert data["answer"] == "Test answer"
             assert data["status"] == "success"
             assert data["request_id"] == "test-123"
+            assert data["session_id"] == "opaque-test-session"
 
 
 @pytest.mark.asyncio
@@ -139,3 +142,64 @@ async def test_chat_endpoint_generates_request_id(db_session):
             data = response.json()
             assert data["request_id"] is not None
             assert len(data["request_id"]) > 0
+<<<<<<< Updated upstream
+=======
+
+@pytest.mark.asyncio
+async def test_chat_endpoint_with_contact_id(db_session):
+    """Test that chat endpoint works with contact_id."""
+    from app.main import app
+    from httpx import AsyncClient, ASGITransport
+
+    mock_orchestrator = MagicMock()
+    mock_orchestrator.answer = AsyncMock(return_value=QAResponse(
+        answer="Test answer",
+        status=QAStatus.SUCCESS,
+        validation_status=ValidationStatus.PASS,
+        conversation_id="conv-123"
+    ))
+
+    with patch('app.api.v1.chat.ConversationQAOrchestrator', return_value=mock_orchestrator):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/v1/chat",
+                json={
+                    "question": "What is SMAF?",
+                    "contact_id": "contact1234"
+                }
+            )
+
+            assert response.status_code == 200
+            
+            # Verify the orchestrator was called with contact_id
+            call_args = mock_orchestrator.answer.call_args[0][0]
+            assert call_args.contact_id == "contact1234"
+
+
+@pytest.mark.asyncio
+async def test_chat_endpoint_returns_fresh_session_when_conversation_is_forbidden(db_session):
+    from app.main import app
+    from httpx import AsyncClient, ASGITransport
+
+    mock_orchestrator = MagicMock()
+    mock_orchestrator.answer = AsyncMock(
+        side_effect=ConversationAccessError("fresh-session-token")
+    )
+
+    with patch('app.api.v1.chat.ConversationQAOrchestrator', return_value=mock_orchestrator):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/v1/chat",
+                json={
+                    "question": "Continue my conversation",
+                    "conversation_id": "not-owned",
+                    "session_id": "provided-session-token"
+                }
+            )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == {
+        "message": "Conversation not accessible",
+        "session_id": "fresh-session-token"
+    }
+>>>>>>> Stashed changes

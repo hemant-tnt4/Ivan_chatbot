@@ -65,6 +65,13 @@ class DocumentChunkModel(Base):
         Index("idx_document_chunks_document_id", "document_id"),
         Index("idx_document_chunks_heading_path", "heading_path"),
         Index("idx_document_chunks_metadata", "metadata", postgresql_using="gin"),
+        Index(
+            "idx_document_chunks_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_with={"m": 16, "ef_construction": 64},
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
         CheckConstraint(
             "(scope_type IN ('global', 'shared') AND persona_id IS NULL) OR (scope_type = 'persona' AND persona_id IS NOT NULL)",
             name="chk_document_chunks_scope_persona"
@@ -77,6 +84,12 @@ class ConversationModel(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     session_id: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
+    owner_session_hash: Mapped[Optional[str]] = mapped_column(
+        String(64),
+        ForeignKey("guest_sessions.token_hash", ondelete="CASCADE"),
+        nullable=True,
+        index=True
+    )
     user_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     current_state: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, default="IDLE")
@@ -88,6 +101,29 @@ class ConversationModel(Base):
     messages: Mapped[List["MessageModel"]] = relationship(
         "MessageModel", back_populates="conversation", cascade="all, delete-orphan", order_by="MessageModel.created_at"
     )
+
+
+class GuestSessionModel(Base):
+    __tablename__ = "guest_sessions"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+
+
+class UserMemoryModel(Base):
+    __tablename__ = "user_memories"
+
+    session_token_hash: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("guest_sessions.token_hash", ondelete="CASCADE"),
+        primary_key=True
+    )
+    user_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    memory_data: Mapped[Dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 
 
 class MessageModel(Base):

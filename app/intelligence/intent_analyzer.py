@@ -64,6 +64,7 @@ class IntentAnalyzer:
 
         # Build user prompt
         user_prompt = INTENT_ANALYSIS_USER_PROMPT_TEMPLATE.format(
+            available_knowledge_bases=json.dumps(input_data.available_knowledge_bases),
             current_message=input_data.current_message,
             context_section=context_section if context_section else ""
         )
@@ -127,6 +128,12 @@ class IntentAnalyzer:
                 data["requires_conversation_context"] = False
             if "topics" not in data:
                 data["topics"] = []
+            if "knowledge_bases" not in data:
+                data["knowledge_bases"] = []
+            data["selected_knowledge_bases"] = data.pop(
+                "knowledge_bases",
+                data.get("selected_knowledge_bases", [])
+            )
             if "entities" not in data:
                 data["entities"] = {}
 

@@ -1,4 +1,5 @@
 import asyncio
+import argparse
 import sys
 import os
 import time
@@ -33,7 +34,7 @@ class IngestionPipeline:
         self.chunker = StructureAwareChunker()
         self.embedding_service = embedding_service or get_embedding_service()
 
-    async def run(self) -> dict:
+    async def run(self, force_reprocess: bool = False) -> dict:
         """Executes full pipeline across all canonical files."""
         start_time = time.time()
         specs = self.loader.scan_files()
@@ -47,7 +48,10 @@ class IngestionPipeline:
 
         for spec in specs:
             try:
-                processed_chunks = await self._process_file(spec)
+                processed_chunks = await self._process_file(
+                    spec,
+                    force_reprocess=force_reprocess
+                )
                 if processed_chunks > 0:
                     results["processed"] += 1
                     results["total_chunks"] += processed_chunks
@@ -64,23 +68,31 @@ class IngestionPipeline:
         )
         return results
 
-    async def ingest_file(self, file_name: str) -> int:
+    async def ingest_file(self, file_name: str, force_reprocess: bool = False) -> int:
         """Ingests a single file from the knowledge base directory."""
         specs = self.loader.scan_files()
         target_name = os.path.basename(file_name)
         spec = next((s for s in specs if s.file_name == target_name), None)
         if not spec:
             raise AIEngineException(f"File '{target_name}' not found in knowledge base directory '{self.loader.kb_dir}'.")
-        return await self._process_file(spec)
+        return await self._process_file(spec, force_reprocess=force_reprocess)
 
-    async def _process_file(self, spec: IngestionFileSpec) -> int:
+    async def _process_file(
+        self,
+        spec: IngestionFileSpec,
+        force_reprocess: bool = False
+    ) -> int:
         """Processes a single file with safe transaction boundaries."""
         async with AsyncSessionLocal() as session:
             repo = DocumentRepository(session)
             existing_doc = await repo.get_by_name(spec.file_name)
 
             # Idempotency Check: Skip if SHA-256 matches existing DB record
-            if existing_doc and existing_doc.checksum == spec.checksum:
+            if (
+                existing_doc
+                and existing_doc.checksum == spec.checksum
+                and not force_reprocess
+            ):
                 logger.info(f"Unchanged file '{spec.file_name}' (checksum match: {spec.checksum[:8]}...). Skipping.")
                 return 0
 
@@ -159,9 +171,17 @@ class IngestionPipeline:
 
 
 async def main():
+    argument_parser = argparse.ArgumentParser(description="Ingest the canonical knowledge base.")
+    argument_parser.add_argument(
+        "--force-reprocess",
+        action="store_true",
+        help="Re-parse and replace chunks even when source checksums are unchanged."
+    )
+    args = argument_parser.parse_args()
+
     setup_logging()
     pipeline = IngestionPipeline()
-    await pipeline.run()
+    await pipeline.run(force_reprocess=args.force_reprocess)
 
 
 if __name__ == "__main__":

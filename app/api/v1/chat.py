@@ -6,6 +6,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.session import get_db_session
 from app.orchestration.qa_orchestrator import ConversationQAOrchestrator
 from app.orchestration.schemas import QARequest, QAResponse
+<<<<<<< Updated upstream
+=======
+from app.api.v1.dependencies import require_api_key
+from app.api.v1.rate_limiter import check_rate_limits
+from app.conversation.guest_sessions import ConversationAccessError
+>>>>>>> Stashed changes
 from app.core.logging import logger
 
 router = APIRouter(tags=["Chat"])
@@ -49,6 +55,14 @@ async def chat(
 
         return result
 
+    except ConversationAccessError as e:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "message": "Conversation not accessible",
+                "session_id": e.session_id
+            }
+        ) from e
     except Exception as e:
         logger.error(f"Chat request failed: {e}")
         raise HTTPException(

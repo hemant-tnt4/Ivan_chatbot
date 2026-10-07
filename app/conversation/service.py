@@ -33,19 +33,36 @@ class ConversationContextService:
         self,
         session_id: str,
         user_id: Optional[str] = None,
+<<<<<<< Updated upstream
         metadata: Optional[dict] = None
+=======
+        contact_id: Optional[str] = None,
+        metadata: Optional[dict] = None,
+        owner_session_hash: Optional[str] = None
+>>>>>>> Stashed changes
     ) -> ConversationContext:
         """Creates a new conversation and returns its context."""
         conv = await self.repo.create_conversation(
             session_id=session_id,
             user_id=user_id,
+<<<<<<< Updated upstream
             conv_metadata=metadata or {}
+=======
+            contact_id=contact_id,
+            conv_metadata=metadata or {},
+            owner_session_hash=owner_session_hash
+>>>>>>> Stashed changes
         )
 
         return ConversationContext(
             conversation_id=str(conv.id),
             session_id=conv.session_id,
             user_id=conv.user_id,
+<<<<<<< Updated upstream
+=======
+            contact_id=conv.contact_id,
+            owner_session_hash=conv.owner_session_hash,
+>>>>>>> Stashed changes
             recent_messages=[],
             summary=None,
             token_count=0,
@@ -60,7 +77,7 @@ class ConversationContextService:
     ) -> Optional[ConversationContext]:
         """Retrieves conversation context with recent messages."""
         conv_id = uuid.UUID(conversation_id)
-        conv = await self.repo.get_by_id_with_messages(conv_id)
+        conv = await self.repo.get_by_id(conv_id)
 
         if not conv:
             return None
@@ -76,7 +93,7 @@ class ConversationContextService:
                 metadata=msg.msg_metadata,
                 created_at=msg.created_at
             )
-            for msg in recent_msgs
+            for msg in reversed(recent_msgs)
         ]
 
         # Calculate token count
@@ -96,11 +113,38 @@ class ConversationContextService:
             conversation_id=str(conv.id),
             session_id=conv.session_id,
             user_id=conv.user_id,
+<<<<<<< Updated upstream
+=======
+            contact_id=conv.contact_id,
+            owner_session_hash=conv.owner_session_hash,
+>>>>>>> Stashed changes
             recent_messages=messages,
             summary=summary,
             token_count=token_count,
             available_budget=self.context_budget.get_available_for_conversation() - token_count,
             metadata=conv.conv_metadata
+        )
+
+    async def get_or_create_conversation_context(
+        self,
+        session_id: str,
+        contact_id: Optional[str] = None,
+        owner_session_hash: Optional[str] = None
+    ) -> ConversationContext:
+        """Load a conversation by session ID or create it when it does not exist."""
+        conv = await self.repo.get_by_session_id(session_id)
+        if conv:
+            context = await self.get_conversation_context(str(conv.id))
+            if context is None:
+                raise RuntimeError(
+                    f"Conversation for session {session_id} disappeared while loading"
+                )
+            return context
+
+        return await self.create_conversation(
+            session_id=session_id,
+            contact_id=contact_id,
+            owner_session_hash=owner_session_hash
         )
 
     async def append_message(
@@ -142,7 +186,7 @@ class ConversationContextService:
         3. Preserve most recent context
         """
         conv_id = uuid.UUID(conversation_id)
-        conv = await self.repo.get_by_id_with_messages(conv_id)
+        conv = await self.repo.get_by_id(conv_id)
 
         if not conv:
             raise ValueError(f"Conversation {conversation_id} not found")
@@ -188,6 +232,11 @@ class ConversationContextService:
             conversation_id=str(conv.id),
             session_id=conv.session_id,
             user_id=conv.user_id,
+<<<<<<< Updated upstream
+=======
+            contact_id=conv.contact_id,
+            owner_session_hash=conv.owner_session_hash,
+>>>>>>> Stashed changes
             recent_messages=messages,
             summary=summary,
             token_count=token_count,

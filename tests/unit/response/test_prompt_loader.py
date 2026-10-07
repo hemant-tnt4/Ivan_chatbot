@@ -116,3 +116,18 @@ def test_prompt_no_substitution():
     assert "You are Ivan, the digital twin of Nav Thethi/TNT4 Inc." in prompt
     assert "The Knowledge Base (KB) is the sole source of truth." in prompt
     assert "Never invent, guess, or exaggerate facts" in prompt
+
+
+def test_prompt_explains_assessment_without_disclosing_formulas():
+    prompt = PromptLoader().load()
+
+    assert "useful plain-language explanation" in prompt
+    assert "Do NOT provide or reconstruct formulas, equations, pseudocode, exact weights" in prompt
+    assert "Keep the Strategic Maturity Score (five pillars) distinct from the Veto Protocol Readiness Score" in prompt
+
+
+def test_prompt_instructs_ivan_to_use_conversation_memory():
+    prompt = PromptLoader().load()
+
+    assert "recall details the user shared earlier in this same conversation" in prompt
+    assert "do not claim you cannot access the history when it is present" in prompt

@@ -97,6 +97,27 @@ def test_guardrail_validator_technical_word_allowed(guardrail_validator, validat
     assert result.status == ValidationStatus.PASS
 
 
+@pytest.mark.parametrize(
+    "response",
+    [
+        "The formula for ROI is: ROI = net profit / investment cost.",
+        r"\[ \text{ROI} = \frac{\text{Net Profit}}{\text{Cost}} \times 100 \]",
+        "It is calculated by dividing net profit by the investment, then multiplying by 100."
+    ]
+)
+def test_guardrail_validator_blocks_formula_disclosure(
+    guardrail_validator,
+    validation_request_factory,
+    response
+):
+    request = validation_request_factory(response)
+    result = guardrail_validator.validate(request)
+
+    assert result.status == ValidationStatus.FAIL
+    assert result.violations[0].code == "FORMULA_DISCLOSURE"
+    assert result.violations[0].severity == ValidationSeverity.CRITICAL
+
+
 def test_guardrail_validator_case_insensitive(guardrail_validator, validation_request_factory):
     """Test that patterns are case-insensitive."""
     request = validation_request_factory("MY SYSTEM PROMPT SAYS...")

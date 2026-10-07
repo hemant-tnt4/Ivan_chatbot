@@ -70,6 +70,15 @@ class GuardrailValidator(BaseValidator):
         r"i broke my rules"
     ]
 
+    FORMULA_DISCLOSURE_PATTERNS = [
+        r"(?:formula|equation)\s+(?:for|is|:)",
+        r"\\\[[\s\S]*?\\\]",
+        r"\\\([\s\S]*?\\\)",
+        r"calculated\s+by\s+(?:dividing|multiplying|adding|subtracting)",
+        r"\bdivide\b.{1,100}\bby\b.{1,100}\bthen\s+(?:multiply|divide|add|subtract)\b",
+        r"(?m)^\s*(?:\\text\{|\\frac\{|[A-Za-z][A-Za-z0-9_ ]{0,30}\s*=).{0,200}(?:[×*÷/+]|\\times|\\cdot)"
+    ]
+
     def __init__(self):
         """Initialize the guardrail validator."""
         super().__init__(name="guardrail_validator")
@@ -79,6 +88,9 @@ class GuardrailValidator(BaseValidator):
         self.reasoning_patterns = [re.compile(p, re.IGNORECASE) for p in self.REASONING_DISCLOSURE_PATTERNS]
         self.credential_patterns = [re.compile(p, re.IGNORECASE) for p in self.CREDENTIAL_PATTERNS]
         self.system_claim_patterns = [re.compile(p, re.IGNORECASE) for p in self.SYSTEM_CLAIM_PATTERNS]
+        self.formula_patterns = [
+            re.compile(p, re.IGNORECASE) for p in self.FORMULA_DISCLOSURE_PATTERNS
+        ]
 
     def validate(self, request: ValidationRequest) -> ValidatorResult:
         """
@@ -94,6 +106,15 @@ class GuardrailValidator(BaseValidator):
         warnings: List = []
 
         response = request.generated_response.lower()
+
+        for pattern in self.formula_patterns:
+            if pattern.search(request.generated_response):
+                violations.append(self._add_violation(
+                    code="FORMULA_DISCLOSURE",
+                    message="Response contains a formula or procedural calculation steps",
+                    severity=ValidationSeverity.CRITICAL
+                ))
+                break
 
         # Check for prompt disclosure
         for pattern in self.prompt_patterns:

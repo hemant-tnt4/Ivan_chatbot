@@ -41,6 +41,29 @@ async def test_analyze_uses_llm_gateway(analyzer, sample_input):
 
 
 @pytest.mark.asyncio
+async def test_analyze_selects_only_from_available_knowledge_bases(analyzer):
+    input_data = IntentAnalysisInput(
+        current_message="Where is product X documented?",
+        available_knowledge_bases=["Product X", "Company"]
+    )
+    mock_response = LLMResponse(
+        content='{"intent_type":"informational","query":"Where is product X documented?",'
+        '"knowledge_bases":["Product X"]}',
+        model="gpt-4o-mini",
+        finish_reason="stop",
+        usage=LLMUsage(prompt_tokens=50, completion_tokens=30)
+    )
+
+    with patch.object(analyzer.llm_gateway, "generate", new_callable=AsyncMock) as mock_generate:
+        mock_generate.return_value = mock_response
+        result = await analyzer.analyze(input_data)
+
+    assert result.selected_knowledge_bases == ["Product X"]
+    prompt = mock_generate.await_args.kwargs["messages"][1].content
+    assert '["Product X", "Company"]' in prompt
+
+
+@pytest.mark.asyncio
 async def test_analyze_with_conversation_context(analyzer):
     """Verify conversation context is passed to LLM."""
     context = [

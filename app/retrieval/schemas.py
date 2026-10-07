@@ -22,6 +22,7 @@ class RetrievalQuery(BaseModel):
     query_text: str
     top_k: int = Field(default=5, ge=1, le=50)
     scope: RetrievalScope = Field(default_factory=RetrievalScope)
+    knowledge_base_filters: Optional[List[str]] = None
     source_type_filters: Optional[List[str]] = None  # Optional source_type constraints
     min_score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     rerank: bool = False

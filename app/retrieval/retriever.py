@@ -1,9 +1,9 @@
 from typing import List, Optional, Dict, Any
-from sqlalchemy import select, or_, and_
+from sqlalchemy import select, or_, and_, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.db.models import DocumentChunkModel
+from app.db.models import DocumentChunkModel, DocumentModel
 from app.retrieval.embeddings import BaseEmbeddingService
 from app.retrieval.schemas import (
     RetrievalQuery,
@@ -38,27 +38,19 @@ class Retriever:
         """
         # Generate query embedding
         query_embedding = await self.embedding_service.embed_text(query.query_text)
+        await self.session.execute(
+            text("SET LOCAL hnsw.iterative_scan = 'strict_order'")
+        )
 
-        # Build base query with metadata filters
-        stmt = self._build_search_query(query, query_embedding)
+        evidence = await self._retrieve_evidence(query, query_embedding)
+        fallback_reason = None
 
-        # Execute search
-        result = await self.session.execute(stmt)
-        chunks = result.scalars().all()
-
-        # Convert to evidence objects with similarity scores
-        evidence = self._chunks_to_evidence(chunks, query_embedding)
-
-        # Apply reranking if requested
-        if query.rerank and len(evidence) > 1:
-            evidence = self._rerank(evidence, RerankerStrategy.RECIPROCAL_RANK_FUSION)
-
-        # Apply min_score filter
-        if query.min_score is not None:
-            evidence = [e for e in evidence if e.similarity_score >= query.min_score]
-
-        # Limit to top_k
-        evidence = evidence[:query.top_k]
+        # Keep the former scope/source-type search as a compatibility fallback
+        # when topic routing selects bases that contain no usable evidence.
+        if query.knowledge_base_filters and not evidence:
+            fallback_reason = "no_usable_evidence_in_selected_knowledge_bases"
+            fallback_query = query.model_copy(update={"knowledge_base_filters": None})
+            evidence = await self._retrieve_evidence(fallback_query, query_embedding)
 
         return RetrievalResult(
             query=query.query_text,
@@ -73,9 +65,32 @@ class Retriever:
                     "persona_id": query.scope.persona_id
                 },
                 "source_type_filters": query.source_type_filters,
+                "knowledge_base_filters": query.knowledge_base_filters,
+                "matched_document_names": list(
+                    dict.fromkeys(e.document_name for e in evidence)
+                ),
+                "knowledge_base_fallback_used": fallback_reason is not None,
+                "knowledge_base_fallback_reason": fallback_reason,
                 "reranked": query.rerank
             }
         )
+
+    async def _retrieve_evidence(
+        self,
+        query: RetrievalQuery,
+        query_embedding: List[float]
+    ) -> List[RetrievedEvidence]:
+        """Run filtered vector search and prepare evidence for response generation."""
+        stmt = self._build_search_query(query, query_embedding)
+        result = await self.session.execute(stmt)
+        chunks = result.scalars().all()
+
+        evidence = self._chunks_to_evidence(chunks, query_embedding)
+        if query.rerank and len(evidence) > 1:
+            evidence = self._rerank(evidence, RerankerStrategy.RECIPROCAL_RANK_FUSION)
+        if query.min_score is not None:
+            evidence = [e for e in evidence if e.similarity_score >= query.min_score]
+        return evidence[:query.top_k]
 
     def _build_search_query(self, query: RetrievalQuery, query_embedding: List[float]):
         """Build SQLAlchemy query with metadata filters and vector similarity."""
@@ -110,6 +125,17 @@ class Retriever:
         else:
             # If no scopes selected, return empty result
             stmt = stmt.where(DocumentChunkModel.id.is_(None))
+
+        if query.knowledge_base_filters is not None:
+            if query.knowledge_base_filters:
+                stmt = stmt.join(
+                    DocumentModel,
+                    DocumentChunkModel.document_id == DocumentModel.id
+                ).where(
+                    DocumentModel.knowledge_base.in_(query.knowledge_base_filters)
+                )
+            else:
+                stmt = stmt.where(DocumentChunkModel.id.is_(None))
 
         # Apply source_type filters if provided
         if query.source_type_filters:

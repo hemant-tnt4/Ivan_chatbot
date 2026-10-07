@@ -13,6 +13,13 @@ from app.response.schemas import ResponseGenerationRequest, ExternalState
 from app.response_validation.orchestrator import ResponseValidationOrchestrator
 from app.response_validation.schemas import ValidationRequest, ValidationStatus
 from app.conversation.service import ConversationContextService
+from app.conversation.guest_sessions import (
+    ConversationAccessError,
+    GuestSession,
+    GuestSessionService
+)
+from app.conversation.user_memory import UserMemoryService
+from app.db.repositories.documents import DocumentRepository
 from app.conversation.schemas import MessageRole
 from app.orchestration.schemas import (
     QARequest,
@@ -67,7 +74,14 @@ class ConversationQAOrchestrator:
         context_assembler: Optional[ContextAssembler] = None,
         response_generator: Optional[ResponseGenerator] = None,
         validation_orchestrator: Optional[ResponseValidationOrchestrator] = None,
+<<<<<<< Updated upstream
         conversation_service: Optional[ConversationContextService] = None
+=======
+        conversation_service: Optional[ConversationContextService] = None,
+        guest_session_service: Optional[GuestSessionService] = None,
+        user_memory_service: Optional[UserMemoryService] = None,
+        assessment_service: Optional[AssessmentService] = None
+>>>>>>> Stashed changes
     ):
         """
         Initialize the QA orchestrator with all required components.
@@ -96,6 +110,12 @@ class ConversationQAOrchestrator:
         self.response_generator = response_generator or ResponseGenerator()
         self.validation_orchestrator = validation_orchestrator or ResponseValidationOrchestrator()
         self.conversation_service = conversation_service or ConversationContextService(session)
+<<<<<<< Updated upstream
+=======
+        self.guest_session_service = guest_session_service or GuestSessionService(session)
+        self.user_memory_service = user_memory_service or UserMemoryService(session)
+        self.assessment_service = assessment_service or AssessmentService()
+>>>>>>> Stashed changes
 
         logger.info("ConversationQAOrchestrator initialized")
 
@@ -116,26 +136,54 @@ class ConversationQAOrchestrator:
         logger.info(f"QA Orchestrator: Starting answer for request_id={request_id}, question={request.question[:50]}...")
 
         pipeline_metadata = QAPipelineMetadata()
+        guest_session: Optional[GuestSession] = None
 
         try:
+<<<<<<< Updated upstream
             # Stage 1: Load conversation context (if conversation_id provided)
             conversation_context = await self._load_conversation_context(
                 request.conversation_id
+=======
+            # Stage 1: Resolve the opaque guest token before accessing memory.
+            guest_session = await self.guest_session_service.resolve(request.session_id)
+            conversation_context = await self._load_conversation_context(
+                request.conversation_id,
+                request.contact_id,
+                guest_session,
+                session_id_was_supplied=request.session_id is not None
+            )
+            conversation_id = conversation_context.conversation_id
+            user_memory = await self.user_memory_service.remember_from_message(
+                guest_session.token_hash,
+                request.question,
+                user_id=conversation_context.user_id
+>>>>>>> Stashed changes
             )
 
             # Stage 2: Intent analysis
             logger.info(f"Stage: Intent analysis for request_id={request_id}")
+            available_knowledge_bases = await DocumentRepository(
+                self.session
+            ).list_knowledge_bases()
             intent_result = await self._analyze_intent(
                 request.question,
-                conversation_context
+                conversation_context,
+                available_knowledge_bases
             )
             pipeline_metadata.intent_type = intent_result.intent_type.value
 
             # Stage 3: KB routing
             logger.info(f"Stage: KB routing for request_id={request_id}")
-            routing_decision = self.kb_router.route(intent_result)
+            routing_decision = self.kb_router.route(
+                intent_result,
+                available_knowledge_bases=available_knowledge_bases
+            )
             pipeline_metadata.routing_decision = {
                 "knowledge_bases": routing_decision.knowledge_bases,
+                "knowledge_base_filters": routing_decision.knowledge_base_filters,
+                "dynamic_selection_used": routing_decision.metadata.get(
+                    "dynamic_selection_used", False
+                ),
                 "source_types": routing_decision.source_types,
                 "persona_id": routing_decision.persona_id,
                 "confidence": routing_decision.confidence
@@ -147,7 +195,20 @@ class ConversationQAOrchestrator:
                 request.question,
                 routing_decision
             )
+<<<<<<< Updated upstream
             pipeline_metadata.evidence_count = len(retrieval_result.evidence)
+=======
+            pipeline_metadata.retrieval_metadata = retrieval_result.retrieval_metadata
+            # (a) Count assessment state as evidence ONLY if a report is actually found with a score
+            assessment_evidence = 0
+            if external_state and external_state.assessment:
+                is_found = external_state.assessment.status.value == "confirmed"
+                has_score = external_state.assessment.maturity_score is not None
+                if is_found and has_score:
+                    assessment_evidence = 1
+                    
+            pipeline_metadata.evidence_count = len(retrieval_result.evidence) + assessment_evidence
+>>>>>>> Stashed changes
 
             # Stage 5: Context assembly
             logger.info(f"Stage: Context assembly for request_id={request_id}")
@@ -164,7 +225,13 @@ class ConversationQAOrchestrator:
                 intent_result,
                 routing_decision,
                 retrieval_result.evidence,
+<<<<<<< Updated upstream
                 conversation_context
+=======
+                conversation_context,
+                external_state,
+                user_memory
+>>>>>>> Stashed changes
             )
             pipeline_metadata.generation_model = generation_result.model
             pipeline_metadata.generation_tokens = generation_result.total_tokens
@@ -185,23 +252,26 @@ class ConversationQAOrchestrator:
                 "warnings": len(validation_result.warnings)
             }
 
-            # Stage 8: Persist conversation (if conversation_id provided)
-            if request.conversation_id:
-                await self._persist_conversation(
-                    request.conversation_id,
-                    request.question,
-                    generation_result.response
-                )
-
-            # Stage 9: Build final response
-            return self._build_qa_response(
+            # Stage 8: Build and persist the exact answer returned to the user.
+            qa_response = self._build_qa_response(
                 generation_result.response,
                 validation_result,
-                request.conversation_id,
+                conversation_id,
+                guest_session.session_id,
                 request_id,
                 pipeline_metadata
             )
+            await self._persist_conversation(
+                conversation_id,
+                request.question,
+                qa_response.answer
+            )
 
+            # Stage 9: Return the response after conversation persistence commits.
+            return qa_response
+
+        except ConversationAccessError:
+            raise
         except Exception as e:
             logger.error(f"QA Orchestrator error for request_id={request_id}: {e}")
             pipeline_metadata.error_stage = "pipeline"
@@ -212,11 +282,13 @@ class ConversationQAOrchestrator:
                 status=QAStatus.PIPELINE_ERROR,
                 request_id=request_id,
                 conversation_id=request.conversation_id,
+                session_id=guest_session.session_id if guest_session else None,
                 metadata={"pipeline_metadata": pipeline_metadata.model_dump()}
             )
 
     async def _load_conversation_context(
         self,
+<<<<<<< Updated upstream
         conversation_id: Optional[str]
     ):
         """Load conversation context if conversation_id is provided."""
@@ -232,6 +304,58 @@ class ConversationQAOrchestrator:
             return None
 
     async def _analyze_intent(self, question: str, conversation_context):
+=======
+        conversation_id: Optional[str],
+        request_contact_id: Optional[str] = None,
+        guest_session: Optional[GuestSession] = None,
+        session_id_was_supplied: bool = False,
+    ):
+        """Load a conversation only after enforcing its guest-session ownership."""
+        if guest_session is None:
+            raise RuntimeError("Guest session must be resolved before loading context")
+
+        if conversation_id:
+            try:
+                context = await self.conversation_service.get_conversation_context(conversation_id)
+            except (ValueError, TypeError):
+                if session_id_was_supplied:
+                    raise ConversationAccessError(guest_session.session_id)
+                raise
+            if context is None:
+                if session_id_was_supplied:
+                    raise ConversationAccessError(guest_session.session_id)
+                raise ValueError(f"Conversation {conversation_id} not found")
+            if (
+                session_id_was_supplied
+                and context.owner_session_hash is not None
+                and context.owner_session_hash != guest_session.token_hash
+            ):
+                raise ConversationAccessError(guest_session.session_id)
+        else:
+            context = await self.conversation_service.get_or_create_conversation_context(
+                session_id=guest_session.token_hash,
+                contact_id=request_contact_id,
+                owner_session_hash=guest_session.token_hash
+            )
+
+        if request_contact_id and context.contact_id and context.contact_id != request_contact_id:
+            raise PermissionError(
+                f"Conversation {context.conversation_id} belongs to a different contact"
+            )
+
+        logger.info(
+            f"Loaded conversation context for conversation_id={context.conversation_id} "
+            f"with {len(context.recent_messages)} recent messages"
+        )
+        return context
+
+    async def _analyze_intent(
+        self,
+        question: str,
+        conversation_context,
+        available_knowledge_bases: Optional[list[str]] = None
+    ):
+>>>>>>> Stashed changes
         """Perform intent analysis using Phase 7 IntentAnalyzer."""
         # Build input for intent analyzer
         recent_context = None
@@ -252,7 +376,8 @@ class ConversationQAOrchestrator:
             current_message=question,
             recent_context=recent_context,
             conversation_summary=summary,
-            persona_id="nav"
+            persona_id="nav",
+            available_knowledge_bases=available_knowledge_bases or []
         )
 
         return await self.intent_analyzer.analyze(input_data)
@@ -272,12 +397,19 @@ class ConversationQAOrchestrator:
         intent_result,
         routing_decision,
         retrieved_evidence,
+<<<<<<< Updated upstream
         conversation_context
+=======
+        conversation_context,
+        external_state: Optional[ExternalState] = None,
+        user_memory: Optional[dict] = None
+>>>>>>> Stashed changes
     ):
         """Generate response using Phase 8 ResponseGenerator."""
         generation_request = ResponseGenerationRequest(
             current_user_message=question,
             conversation_context=conversation_context,
+            user_memory=user_memory,
             intent_result=intent_result,
             routing_decision=routing_decision,
             retrieved_evidence=retrieved_evidence,
@@ -313,32 +445,33 @@ class ConversationQAOrchestrator:
         user_message: str,
         assistant_response: str
     ):
-        """Persist user and assistant messages to conversation."""
+        """Persist a complete turn atomically before returning success."""
         try:
-            # Append user message
             await self.conversation_service.append_message(
                 conversation_id=conversation_id,
                 role=MessageRole.USER,
                 content=user_message
             )
 
-            # Append assistant response
             await self.conversation_service.append_message(
                 conversation_id=conversation_id,
                 role=MessageRole.ASSISTANT,
                 content=assistant_response
             )
 
+            await self.session.commit()
             logger.info(f"Persisted conversation for conversation_id={conversation_id}")
         except Exception as e:
-            logger.warning(f"Failed to persist conversation: {e}")
-            # Don't fail the entire pipeline if persistence fails
+            await self.session.rollback()
+            logger.exception(f"Failed to persist conversation {conversation_id}: {e}")
+            raise
 
     def _build_qa_response(
         self,
         answer: str,
         validation_result,
         conversation_id: Optional[str],
+        session_id: Optional[str],
         request_id: str,
         pipeline_metadata: QAPipelineMetadata
     ) -> QAResponse:
@@ -358,6 +491,7 @@ class ConversationQAOrchestrator:
             answer=final_answer,
             status=status,
             conversation_id=conversation_id,
+            session_id=session_id,
             validation_status=validation_result.status,
             request_id=request_id,
             metadata={"pipeline_metadata": pipeline_metadata.model_dump()}

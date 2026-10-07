@@ -1,5 +1,6 @@
 import pytest
 import uuid
+import pytest
 from sqlalchemy import select, delete
 from app.db.session import AsyncSessionLocal
 from app.db.models import ConversationModel, MessageModel
@@ -35,6 +36,27 @@ async def test_create_conversation(db_session):
 
 
 @pytest.mark.asyncio
+async def test_get_or_create_conversation_by_session_id(db_session):
+    """A stable session ID reuses the same conversation for follow-up requests."""
+    service = ConversationContextService(db_session)
+    session_id = f"memory-test-{uuid.uuid4()}"
+
+    first = await service.get_or_create_conversation_context(
+        session_id=session_id,
+        contact_id="contact12345"
+    )
+    second = await service.get_or_create_conversation_context(
+        session_id=session_id,
+        contact_id="contact12345"
+    )
+
+    assert second.conversation_id == first.conversation_id
+    assert second.contact_id == "contact12345"
+
+    await service.delete_conversation(first.conversation_id)
+
+
+@pytest.mark.asyncio
 async def test_append_message(db_session):
     """Verify message appending to conversation."""
     service = ConversationContextService(db_session)
@@ -61,6 +83,10 @@ async def test_append_message(db_session):
     # Verify ordering
     ctx = await service.get_conversation_context(ctx.conversation_id)
     assert len(ctx.recent_messages) == 2
+    assert [msg.content for msg in ctx.recent_messages] == [
+        "Hello, how are you?",
+        "I'm doing well, thank you!"
+    ]
     # Verify both messages are present
     contents = [msg.content for msg in ctx.recent_messages]
     assert "Hello, how are you?" in contents
@@ -121,12 +147,28 @@ async def test_chronological_ordering(db_session):
     assert all_msgs[2].content == "Message 2"
     assert all_msgs[3].content == "Response 2"
 
-    # Get recent messages (should be reverse chronological)
+    # Repository returns recent messages newest-first; service context is chronological.
     recent = await service.repo.get_recent_messages(uuid.UUID(ctx.conversation_id), limit=2)
     assert len(recent) == 2
     # Verify we got messages from this conversation
     for msg in recent:
         assert msg.conversation_id == uuid.UUID(ctx.conversation_id)
+
+    context = await service.get_conversation_context(ctx.conversation_id)
+    assert [msg.content for msg in context.recent_messages] == [
+        "Message 1",
+        "Response 1",
+        "Message 2",
+        "Response 2"
+    ]
+    recent_context = await service.get_conversation_context(
+        ctx.conversation_id,
+        message_limit=2
+    )
+    assert [msg.content for msg in recent_context.recent_messages] == [
+        "Message 2",
+        "Response 2"
+    ]
 
     # Cleanup
     await service.delete_conversation(ctx.conversation_id)

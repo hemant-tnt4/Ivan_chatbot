@@ -36,6 +36,11 @@ class ConversationContext(BaseModel):
     conversation_id: str
     session_id: str
     user_id: Optional[str] = None
+<<<<<<< Updated upstream
+=======
+    contact_id: Optional[str] = None
+    owner_session_hash: Optional[str] = None
+>>>>>>> Stashed changes
     recent_messages: List[Message] = Field(default_factory=list)
     summary: Optional[ConversationSummary] = None
     token_count: int = 0

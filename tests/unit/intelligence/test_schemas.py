@@ -31,6 +31,7 @@ def test_intent_result_defaults():
     assert result.requires_knowledge is True
     assert result.requires_conversation_context is False
     assert result.normalized_query is None
+    assert result.selected_knowledge_bases == []
 
 
 def test_intent_result_with_values():

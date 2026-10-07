@@ -36,6 +36,7 @@ class QAResponse(BaseModel):
     answer: str
     status: QAStatus
     conversation_id: Optional[str] = None
+    session_id: Optional[str] = None
     validation_status: Optional[ValidationStatus] = None
     request_id: Optional[str] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
@@ -62,6 +63,7 @@ class QAPipelineMetadata(BaseModel):
     evidence_count: int = 0
     generation_model: Optional[str] = None
     generation_tokens: int = 0
+    retrieval_metadata: Optional[Dict[str, Any]] = None
     validation_summary: Optional[Dict[str, Any]] = None
     error_stage: Optional[str] = None
     error_message: Optional[str] = None

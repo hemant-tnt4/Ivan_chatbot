@@ -29,11 +29,7 @@ class MarkdownASTParser:
                 level = token.get("attrs", {}).get("level", 1)
                 # Extract text from children which contains the actual heading content
                 children = token.get("children", [])
-                # For headings, text is in children with type 'text' and 'raw' attribute
-                if children and isinstance(children, list):
-                    text_content = children[0].get("raw", "") if children[0].get("type") == "text" else self._extract_text(children)
-                else:
-                    text_content = self._extract_text(token)
+                text_content = self._extract_text(children)
                 text_content = text_content.strip()
 
                 while heading_stack and heading_stack[-1]["level"] >= level:
@@ -81,6 +77,8 @@ class MarkdownASTParser:
         if isinstance(token, dict):
             if "text" in token:
                 return str(token["text"])
+            if "raw" in token:
+                return str(token["raw"])
             children = token.get("children", [])
             if isinstance(children, list):
                 return "".join(self._extract_text(c) for c in children)

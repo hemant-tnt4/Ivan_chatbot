@@ -23,6 +23,7 @@ def test_smaf_routing(router):
     assert "FRAMEWORK" in routing.source_types
     assert routing.persona_id == "nav"
     assert routing.fallback_used is False
+    assert routing.knowledge_base_filters == ["SMAF Framework"]
 
 
 def test_maturity_code_routing(router):
@@ -165,6 +166,61 @@ def test_multiple_kb_routing(router):
     # Should include source types for both topics
     assert routing.source_types is not None
     assert len(routing.source_types) >= 1
+    assert routing.knowledge_base_filters == ["Company", "Governance Framework"]
+
+
+def test_dynamic_routing_uses_available_catalog(router):
+    intent = IntentResult(
+        intent_type=IntentType.INFORMATIONAL,
+        query="Tell me about product X",
+        topics=["product_x"],
+        selected_knowledge_bases=["New Product KB"],
+        confidence=0.9
+    )
+
+    routing = router.route(
+        intent,
+        available_knowledge_bases=["New Product KB", "Other KB"]
+    )
+
+    assert routing.knowledge_base_filters == ["New Product KB"]
+    assert routing.source_types == []
+    assert routing.metadata["dynamic_selection_used"] is True
+
+
+def test_dynamic_routing_rejects_unknown_catalog_entries(router):
+    intent = IntentResult(
+        intent_type=IntentType.INFORMATIONAL,
+        query="Tell me about product X",
+        topics=[],
+        selected_knowledge_bases=["Untrusted KB"],
+        confidence=0.9
+    )
+
+    routing = router.route(intent, available_knowledge_bases=["Known KB"])
+
+    assert routing.knowledge_base_filters is None
+    assert routing.fallback_used is True
+    assert routing.metadata["dynamic_selection_used"] is False
+
+
+def test_dynamic_routing_falls_back_on_low_confidence(router):
+    intent = IntentResult(
+        intent_type=IntentType.INFORMATIONAL,
+        query="Tell me about SMAF",
+        topics=["smaf"],
+        selected_knowledge_bases=["SMAF Framework"],
+        confidence=0.4
+    )
+
+    routing = router.route(
+        intent,
+        available_knowledge_bases=["SMAF Framework"]
+    )
+
+    assert routing.knowledge_base_filters == ["SMAF Framework"]
+    assert routing.source_types == ["FRAMEWORK"]
+    assert routing.metadata["dynamic_selection_used"] is False
 
 
 def test_global_rules_not_included_by_default(router):
@@ -200,6 +256,7 @@ def test_to_retrieval_query_conversion(router):
     assert query.query_text == "What is SMAF?"
     assert query.top_k == 5
     assert query.scope.persona_id == "nav"
+    assert query.knowledge_base_filters == ["SMAF Framework"]
 
 
 def test_deterministic_routing(router):
