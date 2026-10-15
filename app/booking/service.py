@@ -86,7 +86,21 @@ class AppointmentBookingService:
     BOOKING_INTENT_PATTERN = EXPLICIT_BOOKING_PATTERN
     CANCEL_PATTERN = re.compile(
         r"\b(?:cancel|stop|abort)\s+(?:(?:my|the|this|current)\s+)?"
-        r"(?:booking|appointment|meeting)\b",
+        r"(?:booking|appointment|meeting)\b|"
+        r"^(?:cancel|stop|abort|cancel\s+it|never\s+mind)\b|"
+        r"\b(?:don't|do\s+not)\s+want\s+to\s+book\b|"
+        r"\b(?:withdraw|cancel)\s+(?:my\s+)?(?:request|booking|appointment)\b",
+        re.IGNORECASE
+    )
+    INQUIRY_QUESTION_PATTERN = re.compile(
+        r"\b(?:what\s+is|what\s+are|what\s+does|what\s+can|what\s+would|"
+        r"who\s+is|why\s+is|why\s+do|how\s+much|how\s+does|how\s+do|"
+        r"can\s+you|could\s+you|tell\s+me|explain|"
+        r"first\s+i\s+want\s+to|i\s+want\s+to\s+understand|i\s+want\s+to\s+know|let\s+me\s+understand|"
+        r"understand\s+what\s+exactly|understand\s+the\s+cost|"
+        r"cost\s+of\s+nav|expertise\s+of\s+nav|nav's\s+expertise|nav's\s+cost|"
+        r"what\s+(?:exactly\s+)?(?:his|nav's)\s+expertise|what\s+(?:does\s+)?nav\s+charge)\b|"
+        r"\?",
         re.IGNORECASE
     )
     RESCHEDULE_PATTERN = re.compile(
@@ -282,8 +296,8 @@ class AppointmentBookingService:
                     conversation_id,
                     user_message
                 )
-            elif force_booking_intent or self.BOOKING_INTENT_PATTERN.search(user_message):
-                # User wants to start a new booking in the same conversation
+            elif force_booking_intent:
+                # User wants to start a new booking in the same conversation with explicit confirmation/consent
                 booking = AppointmentModel(
                     id=uuid.uuid4(),
                     conversation_id=conversation_id,
@@ -416,16 +430,49 @@ class AppointmentBookingService:
         self._apply_contact_details(booking, combined_details)
 
         missing_before = self._missing_fields(booking)
-        if not is_new_booking and missing_before and self.WHY_REQUIRED_PATTERN.search(user_message):
+        if not is_new_booking and missing_before:
             first_missing = missing_before[0]
-            explanation = (
-                "I need these details to arrange your appointment with Nav and contact you about the booking. "
-                f"Let's continue: {self.FIELD_QUESTIONS[first_missing]}"
-            )
-            return (
-                explanation,
-                self._chat_metadata(booking, "collecting_details", missing_before)
-            )
+            if self.WHY_REQUIRED_PATTERN.search(user_message):
+                explanation = (
+                    "I need these details to arrange your appointment with Nav and contact you about the booking. "
+                    f"Let's continue: {self.FIELD_QUESTIONS[first_missing]}"
+                )
+                return (
+                    explanation,
+                    self._chat_metadata(booking, "collecting_details", missing_before)
+                )
+
+            # Preserve active booking workflow if user makes a playful joke request or off-topic detour
+            is_joke = bool(re.search(r"\b(?:tell\s+(?:me\s+)?a\s+joke|make\s+me\s+laugh|say\s+something\s+funny|know\s+any\s+jokes)\b", user_message, re.IGNORECASE))
+            is_off_topic = bool(re.search(r"\b(?:weather|recipe|cook|cookies|sports|movie|favorite\s+food|favorite\s+color)\b", user_message, re.IGNORECASE))
+            if is_joke:
+                reminder = f"Why do developers prefer dark mode? Because light attracts bugs! 😄 Before we get sidetracked though, let's finish setting up your appointment with Nav. {self.FIELD_QUESTIONS[first_missing]}"
+                return (
+                    reminder,
+                    self._chat_metadata(booking, "collecting_details", missing_before)
+                )
+            if is_off_topic:
+                reminder = f"Haha, nice detour! 😄 Let's finish setting up your appointment with Nav first though. {self.FIELD_QUESTIONS[first_missing]}"
+                return (
+                    reminder,
+                    self._chat_metadata(booking, "collecting_details", missing_before)
+                )
+
+            # Check if user is asking an informational, business, pricing, or expertise question
+            # rather than providing the missing booking detail
+            if self.INQUIRY_QUESTION_PATTERN.search(user_message):
+                provides_detail = False
+                if first_missing == "email" and (self.EMAIL_PATTERN.search(user_message) or "@" in user_message):
+                    provides_detail = True
+                elif first_missing == "phone" and self.PHONE_PATTERN.search(user_message) and len(self.PHONE_PATTERN.search(user_message).group(0).strip()) >= 7:
+                    provides_detail = True
+                elif first_missing == "name" and self.NAME_PATTERN.search(user_message):
+                    provides_detail = True
+
+                if not provides_detail:
+                    booking.state = BookingState.COLLECTING_DETAILS.value
+                    await self.session.commit()
+                    return None
 
         try:
             await self._collect_details(booking, user_message, is_new_booking=is_new_booking)
@@ -1146,6 +1193,7 @@ class AppointmentBookingService:
                 and len(candidate.split()) <= 3
                 and re.fullmatch(r"[A-Za-z][A-Za-z'’ -]{1,78}", candidate)
                 and not self.EMAIL_PATTERN.search(candidate)
+                and not self.INQUIRY_QUESTION_PATTERN.search(candidate)
                 and not re.search(
                     r"\b(?:book|schedule|meeting|appointment|call|consultation|nav|ivan|thethi|company|corp|inc|ltd|yes|no|sure|please|ok|okay|yep|yeah|definitely|certainly|hello|hi|hey|thanks|thank you)\b",
                     candidate,
@@ -1165,8 +1213,8 @@ class AppointmentBookingService:
             elif missing_before[0] == "issue" and not is_plain_name:
                 candidate = message.strip().rstrip(".?!")
                 is_pure_booking_request = bool(re.search(
-                    r"^(?:(?:i'd\s+like\s+to|i\s+would\s+like\s+to|i'd|i\s+would|i\s+want\s+to|can\s+i|could\s+i|please)\s+)?"
-                    r"(?:book|schedule|set\s+up|make|arrange)\s+(?:an?\s+)?(?:appointment|consultation|meeting|call|time|slot)\s*"
+                    r"^(?:(?:yes\s*,?\s*)?(?:i'd\s+like\s+to|i\s+would\s+like\s+to|i'd|i\s+would|i\s+want\s+to|can\s+i|could\s+i|please)\s+)?"
+                    r"(?:book|schedule|set\s+up|make|arrange)\s+(?:(?:me\s+)?an?\s+)?(?:appointment|consultation|meeting|call|time|slot)\s*"
                     r"(?:with\s+(?:nav|him))?[.?!,\s]*$",
                     candidate.strip(),
                     re.IGNORECASE
@@ -1176,6 +1224,7 @@ class AppointmentBookingService:
                     and not is_pure_booking_request
                     and not self.EMAIL_PATTERN.search(candidate)
                     and not self.PHONE_PATTERN.search(candidate)
+                    and not self.INQUIRY_QUESTION_PATTERN.search(candidate)
                 ):
                     booking.issue = candidate
 

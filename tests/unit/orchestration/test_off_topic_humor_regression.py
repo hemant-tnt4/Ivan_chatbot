@@ -114,9 +114,9 @@ async def test_off_topic_message_during_booking_preserves_active_booking(db_sess
     orchestrator = ConversationQAOrchestrator(db_session)
     guest_session = await orchestrator.guest_session_service.resolve(None)
 
-    # Turn 1: Explicit booking initiation
+    # Turn 1: Explicit booking initiation with consent (Case E)
     res1 = await orchestrator.answer(QARequest(
-        question="I'd like to book an appointment with Nav.",
+        question="Yes, please book me an appointment with Nav.",
         session_id=guest_session.session_id
     ))
     assert "To arrange a meeting with Nav, I'll need a few details first" in res1.answer

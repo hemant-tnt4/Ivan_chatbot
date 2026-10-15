@@ -1,7 +1,7 @@
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class IntentType(str, Enum):
@@ -32,6 +32,14 @@ class IntentResult(BaseModel):
         if isinstance(v, str):
             return v.strip().lower()
         return v
+
+    @model_validator(mode='before')
+    @classmethod
+    def populate_selected_knowledge_bases(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            if "knowledge_bases" in data and not data.get("selected_knowledge_bases"):
+                data["selected_knowledge_bases"] = data["knowledge_bases"]
+        return data
 
     query: str
     topics: List[str] = Field(default_factory=list)

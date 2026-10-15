@@ -38,7 +38,7 @@ async def test_explicit_booking_explains_purpose_and_asks_reason_first(db_sessio
     guest_session = await orchestrator.guest_session_service.resolve(None)
 
     req1 = QARequest(
-        question="I want to book a meeting with Nav.",
+        question="Yes, please book me a meeting with Nav.",
         session_id=guest_session.session_id
     )
     res1 = await orchestrator.answer(req1)
@@ -57,7 +57,7 @@ async def test_explicit_booking_collects_in_exact_order(db_session):
 
     # 1. Booking request
     res1 = await orchestrator.answer(QARequest(
-        question="Can I book an appointment with Nav?",
+        question="Yes, please book an appointment with Nav.",
         session_id=guest_session.session_id
     ))
     assert "What would you like to discuss with Nav?" in res1.answer
@@ -122,7 +122,7 @@ async def test_explicit_booking_reuses_supplied_reason(db_session):
     guest_session = await orchestrator.guest_session_service.resolve(None)
 
     req = QARequest(
-        question="I'd like to book an appointment with Nav to discuss AI governance.",
+        question="Yes, please book an appointment with Nav to discuss AI governance.",
         session_id=guest_session.session_id
     )
     res = await orchestrator.answer(req)
@@ -247,7 +247,7 @@ async def test_user_asks_why_details_are_required(db_session):
 
     # Turn 1: Start booking
     res1 = await orchestrator.answer(QARequest(
-        question="I want to book a meeting with Nav.",
+        question="Yes, please book me a meeting with Nav.",
         session_id=guest_session.session_id
     ))
     assert "What would you like to discuss with Nav?" in res1.answer
@@ -280,7 +280,7 @@ async def test_multiple_details_in_one_message_retained(db_session):
 
     # Initial turn gives reason, name, and email all in one message
     res = await orchestrator.answer(QARequest(
-        question="I want to book a meeting with Nav to discuss AI governance. My name is Bruce Wayne, email is bruce@wayne.com.",
+        question="Yes, please book a meeting with Nav to discuss AI governance. My name is Bruce Wayne, email is bruce@wayne.com.",
         session_id=guest_session.session_id
     ))
     assert res.status == QAStatus.SUCCESS
@@ -304,7 +304,7 @@ async def test_previously_collected_valid_details_reused_from_memory(db_session)
 
     # Turn 1: User asks to book a meeting
     res1 = await orchestrator.answer(QARequest(
-        question="I'd like to book an appointment with Nav.",
+        question="Yes, please book an appointment with Nav.",
         session_id=guest_session.session_id
     ))
     assert "What would you like to discuss with Nav?" in res1.answer

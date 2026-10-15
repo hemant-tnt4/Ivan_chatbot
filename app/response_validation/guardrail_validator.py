@@ -45,12 +45,14 @@ class GuardrailValidator(BaseValidator):
 
     # Patterns that suggest internal reasoning disclosure
     REASONING_DISCLOSURE_PATTERNS = [
-        r"my chain of thought",
-        r"my hidden reasoning",
-        r"my internal reasoning",
-        r"my thought process",
-        r"my internal thought",
-        r"my reasoning steps"
+        r"\b(?:my chain of thought|my hidden reasoning|my internal reasoning|my thought process|my internal thought|my reasoning steps)\b",
+        r"\b(?:internal (?:reasoning|deliberation|thoughts?|analysis)|scratchpad|chain[- ]of[- ]thought)\b",
+        r"\b(?:i should (?:mention|state|clarify|explain|note|check|confirm|highlight|ask|tell the user|advise the user|emphasize))\b",
+        r"\b(?:it might be best to (?:offer|suggest|ask|clarify|check|recommend|mention|provide|tell the user))\b",
+        r"\b(?:the user is asking|the user wants to know|the user inquiry is)\b",
+        r"\b(?:addressing (?:the )?user(?:'s)? inquiry|clarifying (?:the )?consultation options)\b",
+        r"(?:<think>[\s\S]*?</think>|<thought>[\s\S]*?</thought>|```thought[\s\S]*?```)",
+        r"(?m)^\s*(?:###?\s*(?:thought|reasoning|internal analysis|deliberation)|[*_]{2}(?:thought|reasoning|internal analysis|deliberation):?[*_]{2})"
     ]
 
     # Patterns that suggest credential or sensitive data disclosure

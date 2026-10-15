@@ -1,4 +1,5 @@
 import asyncio
+import re
 import httpx
 from typing import Optional
 
@@ -147,10 +148,48 @@ class OpenRouterProvider(LLMProvider):
     def _parse_openrouter_response(self, data: dict, request_id: Optional[str] = None, model: Optional[str] = None) -> LLMResponse:
         """Parse OpenRouter response to generic format."""
         try:
-            choice = data["choices"][0]
-            message = choice["message"]
-            content = message.get("content") or message.get("reasoning") or ""
+            choices = data.get("choices")
+            if not choices or not isinstance(choices, list):
+                raise LLMProviderError("OpenRouter response contained no choices")
+
+            choice = choices[0]
+            message = choice.get("message")
+            if not message or not isinstance(message, dict):
+                raise LLMProviderError("OpenRouter response contained no valid message")
+
+            # Extract user-facing content only. Never fall back to reasoning fields.
+            raw_content = message.get("content")
+            if isinstance(raw_content, list):
+                text_parts = []
+                for part in raw_content:
+                    if isinstance(part, dict) and part.get("type") == "text":
+                        text_parts.append(part.get("text", ""))
+                    elif isinstance(part, str):
+                        text_parts.append(part)
+                content = "".join(text_parts)
+            elif isinstance(raw_content, str):
+                content = raw_content
+            else:
+                content = ""
+
+            # Strip any embedded thinking tags (e.g. <think>...</think>, <thought>...</thought>)
+            if content:
+                content = re.sub(r"<(?:think|thought)>[\s\S]*?</(?:think|thought)>", "", content)
+                content = re.sub(r"```(?:thought|thinking)[\s\S]*?```", "", content)
+
+            content = content.strip()
             finish_reason = choice.get("finish_reason", "unknown")
+
+            # Validate that visible assistant content is present
+            if not content:
+                has_reasoning = bool(message.get("reasoning") or message.get("reasoning_content"))
+                raise LLMProviderError(
+                    "OpenRouter response contained no visible content",
+                    details={
+                        "finish_reason": finish_reason,
+                        "has_reasoning": has_reasoning
+                    }
+                )
 
             # Normalize finish reason
             finish_reason_map = {
@@ -233,6 +272,8 @@ class OpenRouterProvider(LLMProvider):
                 "created": data.get("created"),
                 "object": data.get("object")
             }
+            if message.get("reasoning") or message.get("reasoning_content"):
+                provider_metadata["has_internal_reasoning"] = True
 
             return LLMResponse(
                 content=content,
@@ -243,6 +284,8 @@ class OpenRouterProvider(LLMProvider):
                 request_id=request_id
             )
 
+        except LLMProviderError:
+            raise
         except (KeyError, IndexError, TypeError) as e:
             raise LLMProviderError(
                 f"Failed to parse OpenRouter response: {str(e)}",

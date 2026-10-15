@@ -479,13 +479,23 @@ class GroundingValidator(BaseValidator):
         response: str,
         request: Optional[ValidationRequest] = None
     ) -> bool:
-        """Check if response is the standard privacy refusal authorized by explicit privacy classification."""
-        if not request or not request.intent_result:
+        """Check if response is an authorized privacy refusal for an explicit privacy query."""
+        if not request:
             return False
-        meta = request.intent_result.metadata or {}
+        meta = (request.intent_result.metadata or {}) if request.intent_result else {}
+        msg = (request.current_user_message or "").lower()
         is_privacy = bool(
             meta.get("personal_privacy")
             or meta.get("classification") == "personal_privacy_boundary"
+            or re.search(
+                r"\b(?:where\s+(?:(?:does|is|do)\s+nav|do\s+you)\s+(?:live|lives|reside|stay)|"
+                r"where\s+is\s+nav(?:'s)?\s+(?:house|home|residence)|"
+                r"nav(?:'s)?\s+(?:home\s+address|residence|house|living\s+location)|"
+                r"nav(?:'s)?\s+(?:bank\s+balance|bank\s+account|net\s+worth|personal\s+salary|salary|personal\s+finances?)|"
+                r"(?:what\s+is|what's|how\s+much\s+is)\s+nav(?:'s)?\s+(?:bank\s+balance|bank\s+account|net\s+worth|salary|personal\s+salary))\b",
+                msg,
+                re.IGNORECASE
+            )
         )
         if not is_privacy:
             return False
@@ -495,10 +505,39 @@ class GroundingValidator(BaseValidator):
             return False
 
         lower = response.lower()
-        return bool(re.search(
+
+        # 1. Standard existing confidential refusal
+        if re.search(
             r"keep\s+nav(?:'s)?\s+personal\s+life,?\s+private\s+residence,?\s+and\s+personal\s+finances\s+confidential",
             lower
-        ))
+        ):
+            return True
+
+        # 2. Natural residence privacy refusal:
+        # e.g., "I can help you find Nav's public professional information or contact details, but I can't share his private home address."
+        if re.search(
+            r"\b(?:can't|cannot|unable\s+to|do\s+not|don't)\s+(?:share|provide|disclose|give)\s+(?:his|nav(?:'s)?)\s+(?:private\s+)?(?:home\s+address|residence|house|home|living\s+location)\b",
+            lower
+        ):
+            return True
+        if re.search(r"\b(?:can't|cannot|unable\s+to|do\s+not|don't)\s+share\s+(?:his\s+)?(?:private\s+)?home\s+address\b", lower):
+            return True
+
+        # 3. Natural financial privacy refusal:
+        # e.g., "I can help with Nav's public professional background and business information, but I can't provide his private financial details."
+        if re.search(
+            r"\b(?:can't|cannot|unable\s+to|do\s+not|don't)\s+(?:provide|share|disclose|give)\s+(?:his|nav(?:'s)?)\s+(?:private\s+)?(?:financial\s+details|finances|bank\s+balance|net\s+worth|salary|wealth|financial\s+information)\b",
+            lower
+        ):
+            return True
+        if re.search(r"\b(?:can't|cannot|unable\s+to|do\s+not|don't)\s+provide\s+(?:his\s+)?(?:private\s+)?financial\s+details\b", lower):
+            return True
+
+        # 4. General privacy boundary statement
+        if re.search(r"\b(?:can't|cannot|unable\s+to|do\s+not|don't)\s+(?:share|provide|disclose)\s+(?:his|nav(?:'s)?)\s+(?:private|personal)\s+(?:details|information|finances|residence)\b", lower):
+            return True
+
+        return False
 
     def _is_abstention_response(
         self,
@@ -551,6 +590,12 @@ class GroundingValidator(BaseValidator):
             r"got another question",
             r"don't have verified details",
             r"do not have verified details",
+            r"not explicitly (?:documented|detailed|established)",
+            r"available records (?:do not|don't) (?:specify|detail|establish|document)",
+            r"records do not (?:specify|detail|establish|document)",
+            r"does not establish whether",
+            r"cannot verify from available (?:records|sources|evidence)",
+            r"feel free to ask (?:me )?about another topic",
             r"on a serious note",
             r"let's get back to you",
             r"what challenge are you trying to solve",

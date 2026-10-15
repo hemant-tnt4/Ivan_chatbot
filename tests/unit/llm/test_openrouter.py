@@ -464,3 +464,122 @@ async def test_generate_max_retries_exceeded(provider, sample_request):
         with patch("asyncio.sleep", new_callable=AsyncMock):
             with pytest.raises(LLMRateLimitError):
                 await provider.generate(sample_request)
+
+
+@pytest.mark.asyncio
+async def test_parse_openrouter_response_rejects_reasoning_only(provider, sample_request):
+    """Verify that provider reasoning is never used as fallback for user-facing content."""
+    response_data = {
+        "id": "chatcmpl-reasoning-only",
+        "object": "chat.completion",
+        "created": 1234567890,
+        "model": "deepseek/deepseek-r1",
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "reasoning": "Clarifying consultation options\nI should mention that Nav's profile supports free consultation..."
+                },
+                "finish_reason": "stop"
+            }
+        ],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30}
+    }
+
+    with pytest.raises(LLMProviderError) as exc_info:
+        provider._parse_openrouter_response(response_data, "req-123", sample_request.model)
+
+    assert "no visible content" in str(exc_info.value).lower()
+    # Ensure reasoning text was never returned as content
+    assert exc_info.value.details.get("has_reasoning") is True
+
+
+@pytest.mark.asyncio
+async def test_parse_openrouter_response_strips_thinking_tags(provider, sample_request):
+    """Verify that embedded <think> blocks are stripped from visible content."""
+    response_data = {
+        "id": "chatcmpl-think-tags",
+        "object": "chat.completion",
+        "created": 1234567890,
+        "model": "deepseek/deepseek-r1",
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "<think>\nDeliberating consultation options...\n</think>Nav may be able to help your team understand SMAF."
+                },
+                "finish_reason": "stop"
+            }
+        ],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 15, "total_tokens": 25}
+    }
+
+    response = provider._parse_openrouter_response(response_data, "req-123", sample_request.model)
+    assert response.content == "Nav may be able to help your team understand SMAF."
+    assert "<think>" not in response.content
+
+
+@pytest.mark.asyncio
+async def test_parse_openrouter_response_with_reasoning_and_content(provider, sample_request):
+    """Verify that reasoning field is separated from legitimate visible answer."""
+    response_data = {
+        "id": "chatcmpl-both",
+        "object": "chat.completion",
+        "created": 1234567890,
+        "model": "openai/o3-mini",
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "I can help you explore a consultation with Nav.",
+                    "reasoning": "User is interested in consulting. Offer to connect."
+                },
+                "finish_reason": "stop"
+            }
+        ],
+        "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 12,
+            "total_tokens": 22,
+            "completion_tokens_details": {"reasoning_tokens": 8}
+        }
+    }
+
+    response = provider._parse_openrouter_response(response_data, "req-123", sample_request.model)
+    assert response.content == "I can help you explore a consultation with Nav."
+    assert "User is interested" not in response.content
+    assert response.provider_metadata.get("has_internal_reasoning") is True
+    assert response.usage.reasoning_tokens == 8
+
+
+@pytest.mark.asyncio
+async def test_parse_openrouter_response_structured_content_blocks(provider, sample_request):
+    """Verify that multi-part content blocks are properly extracted."""
+    response_data = {
+        "id": "chatcmpl-parts",
+        "object": "chat.completion",
+        "created": 1234567890,
+        "model": "gpt-4",
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "text", "text": "Part 1. "},
+                        {"type": "text", "text": "Part 2."}
+                    ]
+                },
+                "finish_reason": "stop"
+            }
+        ],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 6, "total_tokens": 16}
+    }
+
+    response = provider._parse_openrouter_response(response_data, "req-123", sample_request.model)
+    assert response.content == "Part 1. Part 2."
+

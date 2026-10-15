@@ -28,12 +28,13 @@ class Settings(BaseSettings):
     OPENROUTER_API_KEY: SecretStr = SecretStr("")
     OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
     DEFAULT_LLM_MODEL: str = "openai/gpt-4o-mini"
+    INTENT_ANALYZER_MODEL: str = "openai/gpt-4o-mini"
 
-    @field_validator('DEFAULT_LLM_MODEL')
+    @field_validator('DEFAULT_LLM_MODEL', 'INTENT_ANALYZER_MODEL')
     @classmethod
     def validate_llm_model(cls, v):
         if v == "openrouter/free" or "*" in v:
-            raise ValueError(f"DEFAULT_LLM_MODEL cannot be 'openrouter/free' or contain a wildcard. Received: {v}")
+            raise ValueError(f"LLM model cannot be 'openrouter/free' or contain a wildcard. Received: {v}")
         return v
 
     LLM_TIMEOUT_SECONDS: float = 30.0

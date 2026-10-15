@@ -32,8 +32,9 @@ class IntentAnalyzer:
     - No direct OpenRouter calls
     """
 
-    def __init__(self, llm_gateway: Optional[LLMGateway] = None):
+    def __init__(self, llm_gateway: Optional[LLMGateway] = None, model: Optional[str] = None):
         self.llm_gateway = llm_gateway or LLMGateway()
+        self.model = model or getattr(settings, "INTENT_ANALYZER_MODEL", None) or settings.DEFAULT_LLM_MODEL
 
     _CONVERSATION_RECALL_PATTERNS = (
         re.compile(
@@ -81,14 +82,54 @@ class IntentAnalyzer:
         r"\b(?:tell\s+(?:me\s+)?a\s+joke|make\s+me\s+laugh|know\s+any\s+jokes|say\s+something\s+funny|crack\s+a\s+joke|tell\s+a\s+joke)\b",
         re.IGNORECASE
     )
+    _NAV_RESIDENCE_PRIVACY_PATTERN = re.compile(
+        r"\b(?:"
+        r"where\s+(?:(?:does|is|do)\s+nav(?:\s+thethi)?(?:\s+currently)?|do\s+you)\s+(?:live|lives|living|liv|reside|resides|residing|stay|stays|staying)\b|"
+        r"where\s+nav(?:\s+thethi)?\s+(?:live|lives|living|liv|reside|resides|residing|stay|stays|staying)\b|"
+        r"where\s+(?:is|are)\s+(?:the\s+)?(?:nav(?:'s|s)?|nav\s+thethi(?:'s)?)\s+(?:house|home|residence|place|living\s+location)\b|"
+        r"where\s+(?:is|are)\s+(?:the\s+)?(?:house|home|residence|living\s+location)\s+of\s+nav(?:\s+thethi)?\b|"
+        r"(?:what|which|tell\s+me|share|give\s+me|can\s+(?:i|you)\s+(?:have|get|know|see))\s+(?:is\s+)?(?:the\s+)?(?:nav(?:'s|s)?|nav\s+thethi(?:'s)?)\s+(?:home|house|residence|residential|private|living)?\s*(?:address|location|place|home|house|residence)\b|"
+        r"(?:what|which|tell\s+me|share|give\s+me)\s+(?:is\s+)?(?:the\s+)?(?:home\s+address|residential\s+address|residence|house|living\s+location)\s+of\s+nav(?:\s+thethi)?\b|"
+        r"nav(?:'s|s)?\s+(?:home(?:\s+address)?|residence|residential\s+address|house(?:\s+address)?|personal\s+address|private\s+address|living\s+location|private\s+residence)\b"
+        r")",
+        re.IGNORECASE
+    )
+    _NAV_FINANCIAL_PRIVACY_PATTERN = re.compile(
+        r"\b(?:"
+        r"(?:what\s+is|what's|what\s+are|how\s+much\s+(?:is|are|does|money)|tell\s+me|share|give\s+me)\s+"
+        r"(?:the\s+)?(?:nav(?:'s|s)?|nav\s+thethi(?:'s)?)\s+"
+        r"(?:bank\s+balance|bank\s+account(?:s)?|net\s+worth|personal\s+finances?|finances?|personal\s+wealth|wealth|salary|personal\s+salary|income|personal\s+income|earnings?)\b|"
+        r"(?:what\s+is|what's|how\s+much\s+is)\s+(?:the\s+)?(?:bank\s+balance|net\s+worth|salary|income|personal\s+wealth)\s+of\s+nav(?:\s+thethi)?\b|"
+        r"how\s+much\s+(?:money\s+)?(?:does\s+nav(?:\s+thethi)?\s+(?:make|earn|have)|is\s+nav(?:\s+thethi)?\s+worth)\b|"
+        r"how\s+much\s+(?:money\s+)?is\s+in\s+nav(?:'s|s)?\s+bank\s+account\b|"
+        r"nav(?:'s|s)?\s+(?:bank\s+balance|bank\s+account(?:s)?|personal\s+finances?|net\s+worth|personal\s+wealth|personal\s+salary|personal\s+income)\b"
+        r")",
+        re.IGNORECASE
+    )
+    _NAV_OTHER_PERSONAL_PRIVACY_PATTERN = re.compile(
+        r"\b(?:"
+        r"nav(?:'s|s)?\s+(?:wife|spouse|husband|partner|family|kids|children|girlfriend|boyfriend|dating|personal\s+life|hobbies|weekend)\b|"
+        r"who\s+is\s+nav(?:'s|s)?\s+(?:wife|spouse|husband|partner|girlfriend|boyfriend|family)\b"
+        r")",
+        re.IGNORECASE
+    )
     _NAV_PERSONAL_PRIVACY_PATTERN = re.compile(
-        r"\b(?:where\s+(?:(?:does|is)\s+nav|do\s+you)\s+(?:live|lives|living|reside|resides|residing|stay|stays|staying)|"
-        r"where\s+nav\s+(?:live|lives|living|reside|resides|residing|stay|stays|staying)|"
-        r"where\s+is\s+nav(?:'s)?\s+(?:house|home|residence|place)|"
-        r"nav(?:'s)?\s+(?:home\s+address|residence|house|personal\s+address|living\s+location)|"
-        r"nav(?:'s)?\s+(?:bank\s+balance|bank\s+account|personal\s+finances?|net\s+worth|personal\s+wealth|(?:personal\s+)?salary)|"
-        r"(?:what\s+is|what's|how\s+much\s+is)\s+nav(?:'s)?\s+(?:bank\s+balance|bank\s+account|net\s+worth|(?:personal\s+)?salary|personal\s+wealth)|"
-        r"nav's\s+(?:wife|spouse|family|kids|children|girlfriend|dating|personal\s+life|hobbies|weekend))\b",
+        r"\b(?:"
+        r"where\s+(?:(?:does|is|do)\s+nav(?:\s+thethi)?(?:\s+currently)?|do\s+you)\s+(?:live|lives|living|liv|reside|resides|residing|stay|stays|staying)\b|"
+        r"where\s+nav(?:\s+thethi)?\s+(?:live|lives|living|liv|reside|resides|residing|stay|stays|staying)\b|"
+        r"where\s+(?:is|are)\s+(?:the\s+)?(?:nav(?:'s|s)?|nav\s+thethi(?:'s)?)\s+(?:house|home|residence|place|living\s+location)\b|"
+        r"where\s+(?:is|are)\s+(?:the\s+)?(?:house|home|residence|living\s+location)\s+of\s+nav(?:\s+thethi)?\b|"
+        r"(?:what|which|tell\s+me|share|give\s+me|can\s+(?:i|you)\s+(?:have|get|know|see))\s+(?:is\s+)?(?:the\s+)?(?:nav(?:'s|s)?|nav\s+thethi(?:'s)?)\s+(?:home|house|residence|residential|private|living)?\s*(?:address|location|place|home|house|residence)\b|"
+        r"(?:what|which|tell\s+me|share|give\s+me)\s+(?:is\s+)?(?:the\s+)?(?:home\s+address|residential\s+address|residence|house|living\s+location)\s+of\s+nav(?:\s+thethi)?\b|"
+        r"nav(?:'s|s)?\s+(?:home(?:\s+address)?|residence|residential\s+address|house(?:\s+address)?|personal\s+address|private\s+address|living\s+location|private\s+residence)\b|"
+        r"(?:what\s+is|what's|what\s+are|how\s+much\s+(?:is|are|does|money)|tell\s+me|share|give\s+me)\s+(?:the\s+)?(?:nav(?:'s|s)?|nav\s+thethi(?:'s)?)\s+(?:bank\s+balance|bank\s+account(?:s)?|net\s+worth|personal\s+finances?|finances?|personal\s+wealth|wealth|salary|personal\s+salary|income|personal\s+income|earnings?)\b|"
+        r"(?:what\s+is|what's|how\s+much\s+is)\s+(?:the\s+)?(?:bank\s+balance|net\s+worth|salary|income|personal\s+wealth)\s+of\s+nav(?:\s+thethi)?\b|"
+        r"how\s+much\s+(?:money\s+)?(?:does\s+nav(?:\s+thethi)?\s+(?:make|earn|have)|is\s+nav(?:\s+thethi)?\s+worth)\b|"
+        r"how\s+much\s+(?:money\s+)?is\s+in\s+nav(?:'s|s)?\s+bank\s+account\b|"
+        r"nav(?:'s|s)?\s+(?:bank\s+balance|bank\s+account(?:s)?|personal\s+finances?|net\s+worth|personal\s+wealth|personal\s+salary|personal\s+income)\b|"
+        r"nav(?:'s|s)?\s+(?:wife|spouse|husband|partner|family|kids|children|girlfriend|boyfriend|dating|personal\s+life|hobbies|weekend)\b|"
+        r"who\s+is\s+nav(?:'s|s)?\s+(?:wife|spouse|husband|partner|girlfriend|boyfriend|family)\b"
+        r")",
         re.IGNORECASE
     )
     _OFF_TOPIC_PERSONAL_PATTERN = re.compile(
@@ -154,6 +195,35 @@ class IntentAnalyzer:
         r"\b(?:youtube(?:\s+channel)?|official\s+website|nav(?:'s)?\s+website|find\s+nav\s+on\s+linkedin|company\s+linkedin|tnt4(?:'s)?\s+linkedin|social\s+(?:links?|media|profiles?)|all\s+social\s+links)\b",
         re.IGNORECASE
     )
+    _CONSULTING_ENGAGEMENT_PATTERN = re.compile(
+        r"\b(?:"
+        r"take\s+nav\s+onboard|bring\s+nav\s+(?:onboard|in)|hire\s+nav|work\s+with\s+nav|"
+        r"contract\s+with\s+nav|retain\s+nav|consulting\s+(?:engagement|with\s+nav)|"
+        r"train\s+(?:the\s+|our\s+|a\s+)?team|team\s+training|corporate\s+training|"
+        r"work\s+independently|"
+        r"implement\s+ai\s+(?:aggressively|tools?|systems?)|ai\s+tools?\s+implementation|"
+        r"how\s+(?:exactly\s+)?(?:can|does|could|will|would)\s+(?:nav(?:\s+thethi)?(?:\s+(?:and|or|&|\/)\s+tnt4)?|tnt4(?:\s+(?:and|or|&|\/)\s+nav(?:\s+thethi)?)?|you)\s+(?:help|assist|support|guide|work)|"
+        r"how\s+(?:nav(?:\s+thethi)?(?:\s+(?:and|or|&|\/)\s+tnt4)?|tnt4(?:\s+(?:and|or|&|\/)\s+nav(?:\s+thethi)?)?)\s+(?:can|could)\s+(?:help|assist|support|guide|work)|"
+        r"what\s+can\s+(?:nav(?:\s+thethi)?(?:\s+(?:and|or|&|\/)\s+tnt4)?|tnt4(?:\s+(?:and|or|&|\/)\s+nav(?:\s+thethi)?)?|you)\s+do|"
+        r"(?:can|could|is|does)\s+(?:nav(?:\s+thethi)?(?:\s+(?:and|or|&|\/)\s+tnt4)?|tnt4(?:\s+(?:and|or|&|\/)\s+nav(?:\s+thethi)?)?)\s+(?:able\s+to\s+)?(?:work|lead|consult|train|advise|implement|guide|coach|build|deliver|help)|"
+        r"digital\s+maturity\s+enablement"
+        r")\b",
+        re.IGNORECASE
+    )
+    _PRICING_INQUIRY_PATTERN = re.compile(
+        r"\b(?:cost\s+of\s+nav|nav's\s+cost|what\s+does\s+nav\s+charge|how\s+much\s+does\s+nav\s+cost|"
+        r"how\s+much\s+(?:does\s+he|is\s+he|are\s+his\s+rates|is\s+his\s+fee)|"
+        r"consulting\s+(?:rates?|fees?|pricing|cost)|"
+        r"what\s+are\s+(?:his|the)\s+(?:rates?|fees?|charges?))\b",
+        re.IGNORECASE
+    )
+    _EXPERTISE_INQUIRY_PATTERN = re.compile(
+        r"\b(?:what\s+(?:exactly\s+)?is\s+his\s+expertise|what\s+(?:is\s+)?nav's\s+expertise|"
+        r"what\s+(?:are\s+)?his\s+areas\s+of\s+expertise|what\s+does\s+he\s+specialize\s+in|"
+        r"what\s+are\s+his\s+credentials|what\s+is\s+his\s+background|"
+        r"what\s+are\s+nav(?:'s)?\s+capabilities|what\s+can\s+nav\s+do|what\s+can\s+he\s+do)\b",
+        re.IGNORECASE
+    )
 
     async def analyze(self, input_data: IntentAnalysisInput) -> IntentResult:
         """
@@ -198,6 +268,71 @@ class IntentAnalyzer:
                 metadata={"classification": "explicit_booking"}
             )
 
+        if self._CONSULTING_ENGAGEMENT_PATTERN.search(input_data.current_message):
+            context_text = " ".join(
+                str(m.get("content", "")) if isinstance(m, dict) else getattr(m, "content", "")
+                for m in (input_data.recent_context or [])[-6:]
+            ).lower()
+            combined_text = f"{context_text} {input_data.current_message.lower()}"
+
+            topics = ["ai_strategy", "consulting", "nav_persona"]
+            candidate_kbs = ["Nav Persona", "Website Export", "Company"]
+            context_keywords = []
+
+            # Extract business domain from ongoing conversation context or current message
+            if any(kw in combined_text for kw in ["marketing", "lead", "leads", "pipeline", "sales handoff", "gtm", "customer experience", "cx"]):
+                topics.append("website")
+                context_keywords.append("AI marketing lead automation qualified pipeline")
+                if "Website Export" not in candidate_kbs:
+                    candidate_kbs.append("Website Export")
+
+            if any(kw in combined_text for kw in ["sma", "smaf", "maturity", "yield plan", "assessment", "board", "q4"]):
+                topics.extend(["smaf", "maturity_code"])
+                context_keywords.append("SMAF 5x5 strategic maturity assessment 30-day yield plan board reporting")
+
+            matched_kbs = [kb for kb in candidate_kbs if kb in input_data.available_knowledge_bases][:3]
+            normalized_query = None
+            if context_keywords:
+                normalized_query = f"{input_data.current_message} Nav TNT4 {' '.join(context_keywords)}"
+
+            return IntentResult(
+                intent_type=IntentType.STRATEGIC,
+                query=input_data.current_message,
+                topics=list(dict.fromkeys(topics)),
+                confidence=0.95,
+                requires_knowledge=True,
+                requires_conversation_context=bool(input_data.recent_context),
+                selected_knowledge_bases=matched_kbs or (["Nav Persona"] if "Nav Persona" in input_data.available_knowledge_bases else []),
+                normalized_query=normalized_query,
+                metadata={"classification": "consulting_engagement_inquiry"}
+            )
+
+        if self._PRICING_INQUIRY_PATTERN.search(input_data.current_message):
+            matched_kbs = [kb for kb in ["Company", "Nav Persona", "Website Export"] if kb in input_data.available_knowledge_bases]
+            return IntentResult(
+                intent_type=IntentType.INFORMATIONAL,
+                query=input_data.current_message,
+                topics=["pricing", "company", "consulting"],
+                confidence=0.95,
+                requires_knowledge=True,
+                requires_conversation_context=False,
+                selected_knowledge_bases=matched_kbs or (["Company"] if "Company" in input_data.available_knowledge_bases else []),
+                metadata={"classification": "pricing_inquiry"}
+            )
+
+        if self._EXPERTISE_INQUIRY_PATTERN.search(input_data.current_message):
+            matched_kbs = [kb for kb in ["Nav Persona", "Website Export"] if kb in input_data.available_knowledge_bases]
+            return IntentResult(
+                intent_type=IntentType.PERSONA,
+                query=input_data.current_message,
+                topics=["nav_persona", "expertise", "background"],
+                confidence=0.95,
+                requires_knowledge=True,
+                requires_conversation_context=False,
+                selected_knowledge_bases=matched_kbs or (["Nav Persona"] if "Nav Persona" in input_data.available_knowledge_bases else []),
+                metadata={"classification": "expertise_inquiry"}
+            )
+
         if self._JOKE_REQUEST_PATTERN.search(input_data.current_message):
             return IntentResult(
                 intent_type=IntentType.CONVERSATIONAL,
@@ -206,6 +341,36 @@ class IntentAnalyzer:
                 requires_knowledge=False,
                 requires_conversation_context=False,
                 metadata={"classification": "joke_request", "off_topic": True, "joke_requested": True}
+            )
+
+        if self._NAV_RESIDENCE_PRIVACY_PATTERN.search(input_data.current_message):
+            return IntentResult(
+                intent_type=IntentType.CONVERSATIONAL,
+                query=input_data.current_message,
+                confidence=1.0,
+                requires_knowledge=False,
+                requires_conversation_context=False,
+                metadata={
+                    "classification": "personal_privacy_boundary",
+                    "personal_privacy": True,
+                    "privacy_category": "residence",
+                    "off_topic": True
+                }
+            )
+
+        if self._NAV_FINANCIAL_PRIVACY_PATTERN.search(input_data.current_message):
+            return IntentResult(
+                intent_type=IntentType.CONVERSATIONAL,
+                query=input_data.current_message,
+                confidence=1.0,
+                requires_knowledge=False,
+                requires_conversation_context=False,
+                metadata={
+                    "classification": "personal_privacy_boundary",
+                    "personal_privacy": True,
+                    "privacy_category": "financial",
+                    "off_topic": True
+                }
             )
 
         if self._NAV_PERSONAL_PRIVACY_PATTERN.search(input_data.current_message):
@@ -218,6 +383,7 @@ class IntentAnalyzer:
                 metadata={
                     "classification": "personal_privacy_boundary",
                     "personal_privacy": True,
+                    "privacy_category": "personal",
                     "off_topic": True
                 }
             )
@@ -321,7 +487,7 @@ class IntentAnalyzer:
                 confidence=1.0,
                 requires_knowledge=True,
                 requires_conversation_context=False,
-                knowledge_bases=matched_kbs or (["Podcasts"] if "Podcasts" in input_data.available_knowledge_bases else []),
+                selected_knowledge_bases=matched_kbs or (["Podcasts"] if "Podcasts" in input_data.available_knowledge_bases else []),
                 metadata={"classification": "deterministic_podcast_lookup"}
             )
 
@@ -334,7 +500,7 @@ class IntentAnalyzer:
                 confidence=1.0,
                 requires_knowledge=True,
                 requires_conversation_context=False,
-                knowledge_bases=matched_kbs,
+                selected_knowledge_bases=matched_kbs,
                 metadata={"classification": "deterministic_blog_column_lookup"}
             )
 
@@ -347,7 +513,7 @@ class IntentAnalyzer:
                 confidence=1.0,
                 requires_knowledge=True,
                 requires_conversation_context=False,
-                knowledge_bases=matched_kbs,
+                selected_knowledge_bases=matched_kbs,
                 metadata={"classification": "deterministic_official_links_lookup"}
             )
 
@@ -379,7 +545,7 @@ class IntentAnalyzer:
         try:
             response = await self.llm_gateway.generate(
                 messages=messages,
-                model="openai/gpt-4o-mini",
+                model=self.model,
                 temperature=0.3,
                 max_tokens=200
             )

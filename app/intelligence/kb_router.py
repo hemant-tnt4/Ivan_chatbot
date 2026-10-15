@@ -2,9 +2,6 @@ from typing import List, Optional, Set, Dict
 import sys
 import os
 
-# Add ingestion to path for KnowledgeSourceType import
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'ingestion'))
-
 from app.intelligence.schemas import (
     IntentResult,
     RoutingDecision,
@@ -12,7 +9,8 @@ from app.intelligence.schemas import (
     KnownTopic
 )
 from app.retrieval.schemas import RetrievalQuery, RetrievalScope, ScopeType
-from schemas import KnowledgeSourceType
+from ingestion.schemas import KnowledgeSourceType
+
 
 
 class KBRouter:
@@ -119,6 +117,12 @@ class KBRouter:
                 topics.append(KnownTopic.NAV_PERSONA)
             if KnownTopic.WEBSITE not in topics:
                 topics.append(KnownTopic.WEBSITE)
+        if re.search(r"\b(?:corporate\s+training|training\s+program|enablement\s+program|digital\s+maturity\s+enablement|train\s+(?:the\s+|our\s+|a\s+)?team|team\s+training)\b", q_lower):
+            if KnownTopic.WEBSITE not in topics:
+                topics.append(KnownTopic.WEBSITE)
+            if KnownTopic.NAV_PERSONA not in topics:
+                topics.append(KnownTopic.NAV_PERSONA)
+
         # Recognize known published guests or authors across podcasts/media/website
         if re.search(r"\b(?:rhona(?:\s+bradshaw)?|scott\s+brinker|bill\s+schmarzo|antonio\s+nieto|justin\s+robbins|geoff\s+rego|russ\s+finney|kailash\s+upadhay|gary\s+lyng|thomas\s+(?:tom\s+)?fox|zachary\s+lynde|olga\s+(?:v\.\s+)?mack)\b", q_lower):
             if KnownTopic.PODCASTS not in topics:
@@ -184,8 +188,12 @@ class KBRouter:
 
         # Collect topics from intent and infer missing topics from query
         all_topic_strings = list(intent.topics)
-        if not selected_bases and (not all_topic_strings or intent.confidence < self.DYNAMIC_ROUTING_MIN_CONFIDENCE):
-            inferred = self._infer_topics_from_query(intent.query)
+        inferred = self._infer_topics_from_query(intent.query)
+        if not selected_bases:
+            all_topic_strings.extend([t.value for t in inferred])
+        elif intent.confidence < self.DYNAMIC_ROUTING_MIN_CONFIDENCE or not any(
+            t.value in all_topic_strings for t in inferred
+        ):
             all_topic_strings.extend([t.value for t in inferred])
 
         for topic_str in all_topic_strings:

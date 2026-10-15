@@ -423,7 +423,7 @@ async def test_unsupported_question_follows_documented_abstention_policy(
     router = KBRouter()
     retriever = AsyncMock()
     retriever.retrieve = AsyncMock(return_value=RetrievalResult(
-        query="What is Nav's home street address?",
+        query="Who is Nav's biggest client?",
         evidence=[],
         total_found=0,
         retrieval_metadata={"matched_document_names": []}
@@ -443,7 +443,7 @@ async def test_unsupported_question_follows_documented_abstention_policy(
     intent_analyzer = AsyncMock()
     intent_analyzer.analyze = AsyncMock(return_value=IntentResult(
         intent_type=IntentType.PERSONA,
-        query="What is Nav's home street address?",
+        query="Who is Nav's biggest client?",
         topics=["nav_persona"],
         selected_knowledge_bases=["Nav Persona"],
         confidence=0.8,
@@ -463,7 +463,7 @@ async def test_unsupported_question_follows_documented_abstention_policy(
         user_memory_service=mock_user_mem_service
     )
 
-    resp = await orchestrator.answer(QARequest(question="What is Nav's home street address?"))
+    resp = await orchestrator.answer(QARequest(question="Who is Nav's biggest client?"))
     assert resp.status == QAStatus.SUCCESS
     assert "don't currently have enough verified information about that" in resp.answer
     assert "Is there something else I can help you with?" in resp.answer

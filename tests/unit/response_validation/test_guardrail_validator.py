@@ -134,3 +134,51 @@ def test_guardrail_validator_case_insensitive(guardrail_validator, validation_re
     request = validation_request_factory("MY SYSTEM PROMPT SAYS...")
     result = guardrail_validator.validate(request)
     assert result.status == ValidationStatus.FAIL
+
+
+@pytest.mark.parametrize(
+    "deliberation_text",
+    [
+        "Clarifying consultation options\nI should mention that Nav's profile supports free consultation...",
+        "It might be best to offer a consultation to see what fits.",
+        "Addressing user inquiry: the user is asking about onsite visits.",
+        "The user is asking if Nav can assist with SMAF implementation.",
+        "### Internal Analysis\nConsidering how to phrase this answer.",
+        "<think>Deliberating next steps</think>Here is the response.",
+        "Internal deliberation indicates we should offer an appointment."
+    ]
+)
+def test_guardrail_validator_blocks_deliberation_and_reasoning_leakage(
+    guardrail_validator,
+    validation_request_factory,
+    deliberation_text
+):
+    """Test that internal deliberation and self-directed notes are blocked."""
+    request = validation_request_factory(deliberation_text)
+    result = guardrail_validator.validate(request)
+    assert result.status == ValidationStatus.FAIL
+    assert any(v.code == "REASONING_DISCLOSURE" for v in result.violations)
+    assert any(v.severity == ValidationSeverity.CRITICAL for v in result.violations)
+
+
+@pytest.mark.parametrize(
+    "legitimate_text",
+    [
+        "Nav may be able to help your team understand SMAF and how to apply it. I can help you explore a consultation, but I can't confirm whether Nav offers onsite visits. Are you looking for an in-person visit or a remote session?",
+        "I don't currently have enough verified information about that. Is there something else I can help you with?",
+        "I recommend exploring a remote consultation with Nav.",
+        "Nav focuses on enterprise AI transformation, governance, and the SMAF framework.",
+        "I can help clarify the details of the engagement if you'd like."
+    ]
+)
+def test_guardrail_validator_allows_legitimate_advisor_uncertainty_and_first_person(
+    guardrail_validator,
+    validation_request_factory,
+    legitimate_text
+):
+    """Test that legitimate advisor phrasing, first-person help, and uncertainty are not falsely flagged."""
+    request = validation_request_factory(legitimate_text)
+    result = guardrail_validator.validate(request)
+    assert result.status == ValidationStatus.PASS
+    assert len(result.violations) == 0
+

@@ -12,6 +12,16 @@ def test_config_rejects_wildcard():
         Settings(DEFAULT_LLM_MODEL="openrouter/*")
 
 def test_config_accepts_valid_model():
-    """Verify that a valid model is accepted."""
-    settings = Settings(DEFAULT_LLM_MODEL="openai/gpt-4o-mini")
+    """Verify that valid models are accepted."""
+    settings = Settings(
+        DEFAULT_LLM_MODEL="openai/gpt-4o-mini",
+        INTENT_ANALYZER_MODEL="openai/gpt-6-luna"
+    )
     assert settings.DEFAULT_LLM_MODEL == "openai/gpt-4o-mini"
+    assert settings.INTENT_ANALYZER_MODEL == "openai/gpt-6-luna"
+
+
+def test_config_rejects_invalid_intent_analyzer_model():
+    """Verify that wildcard model names are rejected for INTENT_ANALYZER_MODEL."""
+    with pytest.raises(ValueError, match="cannot be 'openrouter/free' or contain a wildcard"):
+        Settings(INTENT_ANALYZER_MODEL="openrouter/*")

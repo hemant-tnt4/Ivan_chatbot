@@ -266,9 +266,9 @@ async def test_scenario_8_appointment_booking_collects_in_order(db_session):
     orchestrator = ConversationQAOrchestrator(db_session)
     guest_session = await orchestrator.guest_session_service.resolve(None)
 
-    # Turn 1: Start booking - explains purpose and asks for Reason/Issue first
+    # Turn 1: Start booking with consent (Case E) - explains purpose and asks for Reason/Issue first
     req1 = QARequest(
-        question="I'd like to book an appointment with Nav.",
+        question="Yes, please book me an appointment with Nav.",
         session_id=guest_session.session_id
     )
     res1 = await orchestrator.answer(req1)

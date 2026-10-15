@@ -131,12 +131,18 @@ class InMemoryUserMemoryService:
     async def get_facts(self, token_hash, user_id=None):
         return dict(self.memory.get(token_hash, {}))
 
+    async def get_memory(self, token_hash, user_id=None):
+        return await self.get_facts(token_hash, user_id=user_id)
+
 
 class MockDatabaseSession:
     """Mock AsyncSession for offline unit tests."""
 
     def __init__(self):
         self.appointments = {}
+        self.conv_svc = InMemoryConversationService()
+        self.guest_svc = InMemoryGuestSessionService()
+        self.mem_svc = InMemoryUserMemoryService()
 
     def add(self, obj):
         if isinstance(obj, AppointmentModel):
@@ -172,9 +178,17 @@ class MockDatabaseSession:
             all_b = []
             for b_list in self.appointments.values():
                 all_b.extend(b_list)
-            res.scalars.return_value.first.return_value = all_b[-1] if all_b else None
-            res.scalars.return_value.all.return_value = all_b
-            res.scalar_one_or_none.return_value = all_b[-1] if all_b else None
+            if "status = :status_1" in stmt_str or "status == 'pending'" in stmt_str or ("pending" in stmt_str and "confirmed" not in stmt_str):
+                filtered = [b for b in all_b if getattr(b, "status", None) == "pending"]
+            elif "confirmed" in stmt_str and "pending" not in stmt_str:
+                filtered = [b for b in all_b if getattr(b, "status", None) == "confirmed"]
+            elif "status in" in stmt_str or ("pending" in stmt_str and "confirmed" in stmt_str):
+                filtered = [b for b in all_b if getattr(b, "status", None) in ("pending", "confirmed")]
+            else:
+                filtered = all_b
+            res.scalars.return_value.first.return_value = filtered[-1] if filtered else None
+            res.scalars.return_value.all.return_value = filtered
+            res.scalar_one_or_none.return_value = filtered[-1] if filtered else None
             return res
 
         if "conversations" in stmt_str:
@@ -197,43 +211,76 @@ class MockDatabaseSession:
 
 
 @pytest.fixture
-async def db_session(request, monkeypatch):
-    """Provide real db_session for integration tests, or offline mock for unit tests."""
+def real_database_engine(request):
+    """Synchronously resolve test_engine fixture ONLY for real database integration tests."""
     node_name = request.node.fspath.basename
     if node_name in REAL_DATABASE_TEST_FILES:
-        # Delegate directly to the real test_engine fixture from the root tests/conftest.py
-        engine = await request.getfixturevalue("test_engine")
-        async with engine.connect() as connection:
+        return request.getfixturevalue("test_engine")
+    return None
+
+
+@pytest.fixture
+async def db_session(request, real_database_engine, monkeypatch):
+    """Provide real db_session for integration tests, or offline mock for unit tests."""
+    if real_database_engine is not None:
+        async with real_database_engine.connect() as connection:
             await connection.begin()
             async_session = AsyncSession(
                 bind=connection,
                 expire_on_commit=False,
                 join_transaction_mode="create_savepoint"
             )
-            yield async_session
-            await async_session.close()
-            await connection.rollback()
+            try:
+                yield async_session
+            finally:
+                try:
+                    await async_session.close()
+                finally:
+                    await connection.rollback()
         return
 
     # For non-database orchestration tests: isolated offline in-memory fixtures
-    conv_svc = InMemoryConversationService()
-    guest_svc = InMemoryGuestSessionService()
-    mem_svc = InMemoryUserMemoryService()
     session = MockDatabaseSession()
 
-    orig_init = ConversationQAOrchestrator.__init__
+    orig_conv_init = ConversationContextService.__init__
 
-    def patched_orchestrator_init(self, s, *args, **kwargs):
-        kwargs["conversation_service"] = kwargs.get("conversation_service") or conv_svc
-        kwargs["guest_session_service"] = kwargs.get("guest_session_service") or guest_svc
-        kwargs["user_memory_service"] = kwargs.get("user_memory_service") or mem_svc
-        orig_init(self, s, *args, **kwargs)
+    def patched_conv_init(self, s, *args, **kwargs):
+        if isinstance(s, MockDatabaseSession):
+            self.session = s
+            self.token_counter = None
+            self.context_budget = None
+            self.repo = None
+            self.create_conversation = s.conv_svc.create_conversation
+            self.get_or_create_conversation_context = s.conv_svc.get_or_create_conversation_context
+            self.get_conversation_context = s.conv_svc.get_conversation_context
+            self.append_message = s.conv_svc.append_message
+            self.update_conversation_metadata = s.conv_svc.update_conversation_metadata
+            return
+        orig_conv_init(self, s, *args, **kwargs)
 
-    monkeypatch.setattr(ConversationQAOrchestrator, "__init__", patched_orchestrator_init)
+    orig_guest_init = GuestSessionService.__init__
 
-    # When tests instantiate ConversationContextService, GuestSessionService, or UserMemoryService directly
-    monkeypatch.setattr(ConversationContextService, "__new__", lambda cls, *a, **k: conv_svc)
-    monkeypatch.setattr(GuestSessionService, "__new__", lambda cls, *a, **k: guest_svc)
-    monkeypatch.setattr(UserMemoryService, "__new__", lambda cls, *a, **k: mem_svc)
+    def patched_guest_init(self, s, *args, **kwargs):
+        if isinstance(s, MockDatabaseSession):
+            self.session = s
+            self.resolve = s.guest_svc.resolve
+            return
+        orig_guest_init(self, s, *args, **kwargs)
+
+    orig_mem_init = UserMemoryService.__init__
+
+    def patched_mem_init(self, s, *args, **kwargs):
+        if isinstance(s, MockDatabaseSession):
+            self.session = s
+            self.remember_from_message = s.mem_svc.remember_from_message
+            self.remember_facts = s.mem_svc.remember_facts
+            self.get_facts = s.mem_svc.get_facts
+            self.get_memory = s.mem_svc.get_memory
+            return
+        orig_mem_init(self, s, *args, **kwargs)
+
+    monkeypatch.setattr(ConversationContextService, "__init__", patched_conv_init)
+    monkeypatch.setattr(GuestSessionService, "__init__", patched_guest_init)
+    monkeypatch.setattr(UserMemoryService, "__init__", patched_mem_init)
 
     yield session

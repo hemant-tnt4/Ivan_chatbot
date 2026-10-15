@@ -28,7 +28,7 @@ from app.orchestration.schemas import QARequest, QAStatus
 async def test_direct_booking_request_triggers_appointment_service(db_session):
     """Verify that a direct request like 'Book an appointment with Nav.' triggers booking service."""
     orchestrator = ConversationQAOrchestrator(db_session)
-    request = QARequest(question="Book an appointment with Nav.")
+    request = QARequest(question="Yes, please book me an appointment with Nav.")
 
     response = await orchestrator.answer(request)
 
@@ -42,7 +42,7 @@ async def test_direct_booking_request_triggers_appointment_service(db_session):
 async def test_indirect_booking_request_triggers_appointment_service(db_session):
     """Verify that an explicit request with topic like 'I'd like to book an appointment with Nav to discuss my AI strategy.' triggers booking."""
     orchestrator = ConversationQAOrchestrator(db_session)
-    request = QARequest(question="I'd like to book an appointment with Nav to discuss my AI strategy.")
+    request = QARequest(question="Yes, please book an appointment with Nav to discuss my AI strategy.")
 
     response = await orchestrator.answer(request)
 
@@ -57,7 +57,7 @@ async def test_contextual_booking_request_triggers_appointment_service(db_sessio
     mock_intent_analyzer = MagicMock()
     mock_intent_analyzer.analyze = AsyncMock(return_value=IntentResult(
         intent_type=IntentType.APPOINTMENT_BOOKING,
-        query="Can I book an appointment with him about this?",
+        query="Yes, please book an appointment with him about this",
         confidence=0.95,
         requires_knowledge=False,
         requires_conversation_context=True,
@@ -68,7 +68,7 @@ async def test_contextual_booking_request_triggers_appointment_service(db_sessio
         db_session,
         intent_analyzer=mock_intent_analyzer
     )
-    request = QARequest(question="Can I book an appointment with him about this?")
+    request = QARequest(question="Yes, please book an appointment with him about this")
 
     response = await orchestrator.answer(request)
 
@@ -152,7 +152,7 @@ async def test_booking_workflow_continuation_across_multiple_turns(db_session):
     orchestrator = ConversationQAOrchestrator(db_session)
 
     # Turn 1: Initiate booking
-    req1 = QARequest(question="Book a meeting with Nav")
+    req1 = QARequest(question="Yes, please book me a meeting with Nav to discuss AI strategy.")
     resp1 = await orchestrator.answer(req1)
     assert resp1.status == QAStatus.SUCCESS
     assert resp1.metadata["pipeline_metadata"]["intent_type"] == IntentType.APPOINTMENT_BOOKING.value
@@ -382,7 +382,7 @@ async def test_booking_detail_collection_does_not_skip_company_name_and_maps_iss
     orchestrator = ConversationQAOrchestrator(db_session)
 
     # Turn 1: Initial explicit request with meeting reason
-    req1 = QARequest(question="I'd like to book an appointment with Nav to discuss my company's AI strategy.")
+    req1 = QARequest(question="Yes, please book an appointment with Nav to discuss my company's AI strategy.")
     resp1 = await orchestrator.answer(req1)
     assert resp1.status == QAStatus.SUCCESS
     conv_id = resp1.conversation_id
