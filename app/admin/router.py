@@ -1,0 +1,1381 @@
+"""
+Admin Panel API Router.
+
+All endpoints under /api/v1/admin/* require a valid JWT access token
+(issued at POST /api/v1/admin/auth/login).
+
+Endpoints:
+  POST   /api/v1/admin/auth/login
+  POST   /api/v1/admin/auth/refresh
+  POST   /api/v1/admin/auth/logout
+  GET    /api/v1/admin/auth/me
+
+  GET    /api/v1/admin/kb/stats
+  GET    /api/v1/admin/kb/categories
+  GET    /api/v1/admin/kb/documents
+  POST   /api/v1/admin/kb/documents
+  POST   /api/v1/admin/kb/upload
+  GET    /api/v1/admin/kb/documents/{doc_id}
+  DELETE /api/v1/admin/kb/documents/{doc_id}
+  POST   /api/v1/admin/kb/documents/{doc_id}/reindex
+  GET    /api/v1/admin/kb/documents/{doc_id}/chunks
+  PUT    /api/v1/admin/kb/chunks/{chunk_id}
+  DELETE /api/v1/admin/kb/chunks/{chunk_id}
+  POST   /api/v1/admin/kb/crawl
+
+  GET    /api/v1/admin/audit-logs
+
+  GET    /api/v1/admin/users
+  POST   /api/v1/admin/users
+  DELETE /api/v1/admin/users/{user_id}
+  POST   /api/v1/admin/users/change-password
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import re
+import uuid
+from typing import Any, Dict, List, Optional
+
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    Security,
+    UploadFile,
+    status,
+)
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from jose import JWTError
+from sqlalchemy import case, func, or_, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.admin.auth import (
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+    hash_password,
+    verify_password,
+)
+from app.admin.schemas import (
+    AdminAuditLogItem,
+    AdminAuditLogResponse,
+    AdminChangePasswordRequest,
+    AdminCreateUserRequest,
+    AdminLoginRequest,
+    AdminMeResponse,
+    AdminRefreshRequest,
+    AdminTokenResponse,
+    AdminUserResponse,
+    ChunkExclusionItem,
+    ChunkExclusionListResponse,
+    ChunkExclusionTargetItem,
+    ChunkItem,
+    ChunkListResponse,
+    ChunkUpdateRequest,
+    ConversationDetailResponse,
+    ConversationListItem,
+    ConversationListResponse,
+    ConversationMessageItem,
+    CreateDocumentRequest,
+    DocumentDetail,
+    DocumentListItem,
+    DocumentListResponse,
+    ExclusionConfirmRequest,
+    ExclusionCreateRequest,
+    ExclusionReassignRequest,
+    KBStatsResponse,
+    ReindexResponse,
+)
+from app.core.logging import logger
+from app.db.models import (
+    AdminAuditLogModel,
+    AdminUserModel,
+    ChunkExclusionModel,
+    ChunkExclusionTargetModel,
+    ConversationModel,
+    DocumentChunkModel,
+    DocumentModel,
+    MessageModel,
+)
+from app.exclusion.service import (
+    confirm_exclusion,
+    create_exclusion,
+    reassign_exclusion,
+    retire_exclusion,
+    verify_and_update_is_excluded,
+)
+from app.db.session import get_db_session
+
+router = APIRouter(prefix="/admin", tags=["Admin Panel"])
+
+_bearer = HTTPBearer(auto_error=False)
+
+
+# ---------------------------------------------------------------------------
+# Audit Logger Helper
+# ---------------------------------------------------------------------------
+async def _log_audit(
+    db: AsyncSession,
+    user: AdminUserModel,
+    action: str,
+    target_type: str,
+    target_id: Optional[str] = None,
+    details: Optional[dict] = None,
+    ip_address: Optional[str] = None,
+) -> None:
+    """Record an administrative audit log event."""
+    try:
+        entry = AdminAuditLogModel(
+            id=uuid.uuid4(),
+            user_id=user.id,
+            username=user.username,
+            action=action,
+            target_type=target_type,
+            target_id=str(target_id) if target_id else None,
+            details=details,
+            ip_address=ip_address,
+        )
+        db.add(entry)
+        await db.commit()
+    except Exception as exc:
+        logger.error(f"Failed to record audit log: {exc}", exc_info=True)
+
+
+# ---------------------------------------------------------------------------
+# JWT dependencies
+# ---------------------------------------------------------------------------
+async def _require_admin(
+    credentials: Optional[HTTPAuthorizationCredentials] = Security(_bearer),
+    db: AsyncSession = Depends(get_db_session),
+) -> AdminUserModel:
+    """Validate JWT and return the active admin user."""
+    if credentials is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+    try:
+        payload = decode_token(credentials.credentials, expected_type="access")
+    except JWTError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+
+    user_id_str = payload.get("sub")
+    try:
+        user_id = uuid.UUID(user_id_str)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token subject")
+
+    result = await db.execute(select(AdminUserModel).where(AdminUserModel.id == user_id))
+    user: Optional[AdminUserModel] = result.scalar_one_or_none()
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found or inactive")
+    return user
+
+
+def _require_admin_role(user: AdminUserModel = Depends(_require_admin)) -> AdminUserModel:
+    """Enforce admin (read-write) role. Viewers cannot perform mutations."""
+    if user.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin role required for write actions")
+    return user
+
+
+# ---------------------------------------------------------------------------
+# Auth endpoints
+# ---------------------------------------------------------------------------
+@router.post("/auth/login", response_model=AdminTokenResponse)
+async def admin_login(
+    body: AdminLoginRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db_session),
+) -> AdminTokenResponse:
+    result = await db.execute(
+        select(AdminUserModel).where(AdminUserModel.username == body.username)
+    )
+    user: Optional[AdminUserModel] = result.scalar_one_or_none()
+
+    if user is None or not verify_password(body.password, user.hashed_password):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
+    if not user.is_active:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is disabled")
+
+    user.last_login_at = func.now()
+    await db.commit()
+
+    client_ip = request.client.host if request.client else None
+    await _log_audit(
+        db,
+        user,
+        action="auth.login",
+        target_type="auth",
+        target_id=str(user.id),
+        details={"username": user.username, "role": user.role},
+        ip_address=client_ip,
+    )
+
+    logger.info(f"Admin login: {user.username}")
+    return AdminTokenResponse(
+        access_token=create_access_token(str(user.id), {"role": user.role}),
+        refresh_token=create_refresh_token(str(user.id)),
+    )
+
+
+@router.post("/auth/refresh", response_model=AdminTokenResponse)
+async def admin_refresh(
+    body: AdminRefreshRequest,
+    db: AsyncSession = Depends(get_db_session),
+) -> AdminTokenResponse:
+    try:
+        payload = decode_token(body.refresh_token, expected_type="refresh")
+    except JWTError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token")
+
+    user_id = uuid.UUID(payload["sub"])
+    result = await db.execute(select(AdminUserModel).where(AdminUserModel.id == user_id))
+    user: Optional[AdminUserModel] = result.scalar_one_or_none()
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found or inactive")
+
+    return AdminTokenResponse(
+        access_token=create_access_token(str(user.id), {"role": user.role}),
+        refresh_token=create_refresh_token(str(user.id)),
+    )
+
+
+@router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
+async def admin_logout(_: AdminUserModel = Depends(_require_admin)) -> None:
+    """Stateless logout – client discards local tokens."""
+    return None
+
+
+@router.get("/auth/me", response_model=AdminMeResponse)
+async def admin_me(user: AdminUserModel = Depends(_require_admin)) -> AdminMeResponse:
+    return AdminMeResponse(
+        id=user.id,
+        username=user.username,
+        email=user.email,
+        role=user.role,
+        is_active=user.is_active,
+        last_login_at=user.last_login_at,
+        created_at=user.created_at,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Knowledge Base Stats & Categories
+# ---------------------------------------------------------------------------
+@router.get("/kb/stats", response_model=KBStatsResponse)
+async def kb_stats(
+    _: AdminUserModel = Depends(_require_admin),
+    db: AsyncSession = Depends(get_db_session),
+) -> KBStatsResponse:
+    total_docs = (await db.execute(select(func.count()).select_from(DocumentModel))).scalar_one()
+    total_chunks = (await db.execute(select(func.count()).select_from(DocumentChunkModel))).scalar_one()
+    total_convs = (await db.execute(select(func.count()).select_from(ConversationModel))).scalar_one()
+    total_msgs = (await db.execute(select(func.count()).select_from(MessageModel))).scalar_one()
+
+    kb_rows = (await db.execute(
+        select(
+            DocumentModel.knowledge_base,
+            func.count(DocumentModel.id).label("doc_count"),
+        ).group_by(DocumentModel.knowledge_base)
+    )).all()
+
+    return KBStatsResponse(
+        total_documents=total_docs,
+        total_chunks=total_chunks,
+        knowledge_bases=[{"name": r.knowledge_base, "documents": r.doc_count} for r in kb_rows],
+        total_conversations=total_convs,
+        total_messages=total_msgs,
+    )
+
+
+@router.get("/kb/categories", response_model=List[str])
+async def list_categories(
+    _: AdminUserModel = Depends(_require_admin),
+    db: AsyncSession = Depends(get_db_session),
+) -> List[str]:
+    """Return distinct categories/knowledge bases available."""
+    rows = (await db.execute(select(DocumentModel.knowledge_base).distinct())).scalars().all()
+    defaults = ["Website Export", "Podcasts", "Company", "Services", "FAQ", "General"]
+    all_cats = sorted(list(set(defaults + list(rows))))
+    return all_cats
+
+
+# ---------------------------------------------------------------------------
+# Knowledge Base Documents (CRUD + Search + Ingestion)
+# ---------------------------------------------------------------------------
+@router.get("/kb/documents", response_model=DocumentListResponse)
+async def list_documents(
+    _: AdminUserModel = Depends(_require_admin),
+    db: AsyncSession = Depends(get_db_session),
+    knowledge_base: Optional[str] = Query(default=None),
+    source_type: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+) -> DocumentListResponse:
+    q = select(DocumentModel)
+    if knowledge_base:
+        q = q.where(DocumentModel.knowledge_base == knowledge_base)
+    if source_type:
+        q = q.where(DocumentModel.source_type == source_type)
+    if search:
+        q = q.where(DocumentModel.name.ilike(f"%{search}%"))
+
+    total = (await db.execute(select(func.count()).select_from(q.subquery()))).scalar_one()
+
+    q = q.order_by(DocumentModel.updated_at.desc()).offset((page - 1) * page_size).limit(page_size)
+    docs = (await db.execute(q)).scalars().all()
+
+    items = []
+    for doc in docs:
+        chunk_count = (
+            await db.execute(
+                select(func.count()).where(DocumentChunkModel.document_id == doc.id)
+            )
+        ).scalar_one()
+        items.append(
+            DocumentListItem(
+                id=doc.id,
+                name=doc.name,
+                knowledge_base=doc.knowledge_base,
+                source_type=doc.source_type,
+                scope_type=doc.scope_type,
+                persona_id=doc.persona_id,
+                version=doc.version,
+                created_at=doc.created_at,
+                updated_at=doc.updated_at,
+                chunk_count=chunk_count,
+            )
+        )
+    return DocumentListResponse(total=total, items=items)
+
+
+@router.post("/kb/documents", response_model=DocumentDetail, status_code=status.HTTP_201_CREATED)
+async def create_document(
+    body: CreateDocumentRequest,
+    user: AdminUserModel = Depends(_require_admin_role),
+    db: AsyncSession = Depends(get_db_session),
+) -> DocumentDetail:
+    """
+    Manually create a knowledge base document in Markdown, save to knowledge_base/,
+    and run the ingestion pipeline to chunk and embed into the vector database.
+    """
+    from ingestion.runner import IngestionPipeline
+
+    safe_name = re.sub(r"[^\w\s\.-]", "", body.name).strip()
+    if not safe_name.lower().endswith(".md"):
+        safe_name += ".md"
+
+    kb_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "knowledge_base"))
+    os.makedirs(kb_dir, exist_ok=True)
+    file_path = os.path.join(kb_dir, safe_name)
+
+    # Write file content
+    with open(file_path, "w", encoding="utf-8") as f:
+        f.write(body.content)
+
+    logger.info(f"Admin '{user.username}' created knowledge file '{safe_name}'")
+
+    # Run ingestion
+    pipeline = IngestionPipeline(kb_dir=kb_dir)
+    try:
+        chunk_count = await pipeline.ingest_file(safe_name, force_reprocess=True)
+    except Exception as exc:
+        logger.error(f"Failed to ingest newly created file '{safe_name}': {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Document saved to disk, but ingestion failed: {str(exc)}",
+        )
+
+    # Retrieve created record
+    doc = (
+        await db.execute(select(DocumentModel).where(DocumentModel.name == safe_name))
+    ).scalar_one_or_none()
+    if not doc:
+        raise HTTPException(status_code=500, detail="Document was processed but record not found")
+
+    await _log_audit(
+        db,
+        user,
+        action="document.create",
+        target_type="document",
+        target_id=str(doc.id),
+        details={"name": safe_name, "knowledge_base": body.knowledge_base, "chunks": chunk_count},
+    )
+
+    return DocumentDetail(
+        id=doc.id,
+        name=doc.name,
+        knowledge_base=doc.knowledge_base,
+        source_type=doc.source_type,
+        scope_type=doc.scope_type,
+        persona_id=doc.persona_id,
+        version=doc.version,
+        doc_metadata=doc.doc_metadata,
+        created_at=doc.created_at,
+        updated_at=doc.updated_at,
+        chunk_count=chunk_count,
+    )
+
+
+@router.post("/kb/upload", response_model=DocumentDetail, status_code=status.HTTP_201_CREATED)
+async def upload_document(
+    file: UploadFile = File(...),
+    knowledge_base: str = Form("General"),
+    scope_type: str = Form("global"),
+    persona_id: Optional[str] = Form(None),
+    user: AdminUserModel = Depends(_require_admin_role),
+    db: AsyncSession = Depends(get_db_session),
+) -> DocumentDetail:
+    """
+    Secure file upload (.md, .txt, .pdf) for knowledge base ingestion.
+    Validates file extension, extracts content, saves to knowledge_base/,
+    and triggers automated chunking and vector embedding.
+    """
+    from ingestion.runner import IngestionPipeline
+
+    orig_name = file.filename or "uploaded_file.txt"
+    ext = os.path.splitext(orig_name)[1].lower()
+    if ext not in (".md", ".txt", ".pdf"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported file format. Only .md, .txt, and .pdf files are supported.",
+        )
+
+    content_bytes = await file.read()
+    if len(content_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File size exceeds maximum 10MB limit")
+
+    base_name = os.path.splitext(orig_name)[0]
+    safe_base = re.sub(r"[^\w\s\.-]", "", base_name).strip() or "document"
+    target_filename = f"{safe_base}.md"
+
+    # Extract text content
+    if ext in (".md", ".txt"):
+        try:
+            markdown_content = content_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            markdown_content = content_bytes.decode("latin-1", errors="replace")
+    elif ext == ".pdf":
+        try:
+            import pypdf
+            reader = pypdf.PdfReader(io.BytesIO(content_bytes))
+            pages_text = []
+            for i, page in enumerate(reader.pages):
+                text = page.extract_text()
+                if text:
+                    pages_text.append(f"## Page {i + 1}\n\n{text}")
+            markdown_content = f"# {safe_base}\n\n" + "\n\n".join(pages_text)
+        except Exception as pdf_exc:
+            logger.error(f"Failed to extract PDF: {pdf_exc}")
+            raise HTTPException(status_code=400, detail=f"Failed to parse PDF document: {pdf_exc}")
+
+    kb_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "knowledge_base"))
+    os.makedirs(kb_dir, exist_ok=True)
+    file_path = os.path.join(kb_dir, target_filename)
+
+    with open(file_path, "w", encoding="utf-8") as f:
+        f.write(markdown_content)
+
+    # Run ingestion
+    pipeline = IngestionPipeline(kb_dir=kb_dir)
+    try:
+        chunk_count = await pipeline.ingest_file(target_filename, force_reprocess=True)
+    except Exception as exc:
+        logger.error(f"Upload ingestion failed: {exc}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"File uploaded, but ingestion failed: {exc}")
+
+    doc = (
+        await db.execute(select(DocumentModel).where(DocumentModel.name == target_filename))
+    ).scalar_one_or_none()
+    if not doc:
+        raise HTTPException(status_code=500, detail="Document processed but record not found")
+
+    await _log_audit(
+        db,
+        user,
+        action="document.upload",
+        target_type="document",
+        target_id=str(doc.id),
+        details={"name": target_filename, "original": orig_name, "chunks": chunk_count},
+    )
+
+    return DocumentDetail(
+        id=doc.id,
+        name=doc.name,
+        knowledge_base=doc.knowledge_base,
+        source_type=doc.source_type,
+        scope_type=doc.scope_type,
+        persona_id=doc.persona_id,
+        version=doc.version,
+        doc_metadata=doc.doc_metadata,
+        created_at=doc.created_at,
+        updated_at=doc.updated_at,
+        chunk_count=chunk_count,
+    )
+
+
+@router.get("/kb/documents/{doc_id}", response_model=DocumentDetail)
+async def get_document(
+    doc_id: uuid.UUID,
+    _: AdminUserModel = Depends(_require_admin),
+    db: AsyncSession = Depends(get_db_session),
+) -> DocumentDetail:
+    doc = await _get_doc_or_404(db, doc_id)
+    chunk_count = (
+        await db.execute(select(func.count()).where(DocumentChunkModel.document_id == doc.id))
+    ).scalar_one()
+    return DocumentDetail(
+        id=doc.id,
+        name=doc.name,
+        knowledge_base=doc.knowledge_base,
+        source_type=doc.source_type,
+        scope_type=doc.scope_type,
+        persona_id=doc.persona_id,
+        version=doc.version,
+        doc_metadata=doc.doc_metadata,
+        created_at=doc.created_at,
+        updated_at=doc.updated_at,
+        chunk_count=chunk_count,
+    )
+
+
+@router.post("/kb/documents/{doc_id}/reindex", response_model=ReindexResponse)
+async def reindex_document(
+    doc_id: uuid.UUID,
+    user: AdminUserModel = Depends(_require_admin_role),
+    db: AsyncSession = Depends(get_db_session),
+) -> ReindexResponse:
+    """Re-chunks and generates fresh embeddings for the document in PostgreSQL."""
+    from ingestion.runner import IngestionPipeline
+
+    doc = await _get_doc_or_404(db, doc_id)
+    kb_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "knowledge_base"))
+    pipeline = IngestionPipeline(kb_dir=kb_dir)
+
+    try:
+        chunks_count = await pipeline.ingest_file(doc.name, force_reprocess=True)
+    except Exception as exc:
+        logger.error(f"Re-index failed for {doc.name}: {exc}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Re-index failed: {exc}")
+
+    await _log_audit(
+        db,
+        user,
+        action="document.reindex",
+        target_type="document",
+        target_id=str(doc.id),
+        details={"name": doc.name, "chunks_reindexed": chunks_count},
+    )
+
+    return ReindexResponse(
+        success=True,
+        document_id=doc.id,
+        chunks_reindexed=chunks_count,
+        message=f"Successfully re-indexed {chunks_count} chunks.",
+    )
+
+
+@router.delete("/kb/documents/{doc_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_document(
+    doc_id: uuid.UUID,
+    user: AdminUserModel = Depends(_require_admin_role),
+    db: AsyncSession = Depends(get_db_session),
+) -> None:
+    doc = await _get_doc_or_404(db, doc_id)
+    doc_name = doc.name
+    await db.delete(doc)
+    await db.commit()
+
+    await _log_audit(
+        db,
+        user,
+        action="document.delete",
+        target_type="document",
+        target_id=str(doc_id),
+        details={"name": doc_name},
+    )
+    logger.info(f"Admin '{user.username}' deleted document {doc_id} ({doc_name})")
+
+
+@router.get("/kb/documents/{doc_id}/chunks", response_model=ChunkListResponse)
+async def list_chunks(
+    doc_id: uuid.UUID,
+    _: AdminUserModel = Depends(_require_admin),
+    db: AsyncSession = Depends(get_db_session),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+) -> ChunkListResponse:
+    doc = await _get_doc_or_404(db, doc_id)
+
+    total = (
+        await db.execute(
+            select(func.count()).where(DocumentChunkModel.document_id == doc_id)
+        )
+    ).scalar_one()
+
+    chunks = (
+        await db.execute(
+            select(DocumentChunkModel)
+            .where(DocumentChunkModel.document_id == doc_id)
+            .order_by(DocumentChunkModel.chunk_index)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).scalars().all()
+
+    return ChunkListResponse(
+        document_id=doc_id,
+        document_name=doc.name,
+        total=total,
+        items=[
+            ChunkItem(
+                id=c.id,
+                chunk_index=c.chunk_index,
+                content=c.content,
+                heading_path=c.heading_path,
+                section=c.section,
+                subsection=c.subsection,
+                content_type=c.content_type,
+                token_count=c.token_count,
+                is_excluded=c.is_excluded,
+                created_at=c.created_at,
+            )
+            for c in chunks
+        ],
+    )
+
+
+@router.put("/kb/chunks/{chunk_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def update_chunk(
+    chunk_id: uuid.UUID,
+    body: ChunkUpdateRequest,
+    user: AdminUserModel = Depends(_require_admin_role),
+    db: AsyncSession = Depends(get_db_session),
+) -> None:
+    """Update chunk text. Clears the embedding vector to prevent serving stale vectors."""
+    chunk = await _get_chunk_or_404(db, chunk_id)
+    chunk.content = body.content
+    chunk.embedding = None
+    await db.commit()
+
+    await _log_audit(
+        db,
+        user,
+        action="chunk.update",
+        target_type="chunk",
+        target_id=str(chunk_id),
+        details={"document_id": str(chunk.document_id), "chunk_index": chunk.chunk_index},
+    )
+    logger.info(f"Admin '{user.username}' updated chunk {chunk_id}")
+
+
+@router.delete("/kb/chunks/{chunk_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_chunk(
+    chunk_id: uuid.UUID,
+    user: AdminUserModel = Depends(_require_admin_role),
+    db: AsyncSession = Depends(get_db_session),
+) -> None:
+    chunk = await _get_chunk_or_404(db, chunk_id)
+    doc_id = chunk.document_id
+    await db.delete(chunk)
+    await db.commit()
+
+    await _log_audit(
+        db,
+        user,
+        action="chunk.delete",
+        target_type="chunk",
+        target_id=str(chunk_id),
+        details={"document_id": str(doc_id)},
+    )
+    logger.info(f"Admin '{user.username}' deleted chunk {chunk_id}")
+
+
+# ---------------------------------------------------------------------------
+# Crawl trigger (runs directly via WebCrawlerService)
+# ---------------------------------------------------------------------------
+@router.post("/kb/crawl", status_code=status.HTTP_200_OK)
+async def admin_crawl(
+    body: dict,
+    user: AdminUserModel = Depends(_require_admin_role),
+    db: AsyncSession = Depends(get_db_session),
+) -> dict:
+    """Trigger a web crawl directly using WebCrawlerService."""
+    from ingestion.crawler import CrawlConfig, WebCrawlerService, DEFAULT_SEED_URLS
+
+    urls = body.get("urls")
+    seed_urls = urls if (urls and len(urls) > 0) else list(DEFAULT_SEED_URLS)
+
+    config = CrawlConfig(
+        urls=seed_urls,
+        max_depth=int(body.get("max_depth", 1)),
+        max_pages=int(body.get("max_pages", 20)),
+        target_filename=body.get("target_filename", "Website.md"),
+        append_mode=bool(body.get("append_mode", True)),
+        auto_ingest=bool(body.get("auto_ingest", True)),
+        request_delay=float(body.get("request_delay", 0.3)),
+    )
+
+    logger.info(f"Admin '{user.username}' initiated crawl: {len(seed_urls)} URLs, max_pages={config.max_pages}")
+    try:
+        report = await WebCrawlerService.run(config)
+        await _log_audit(
+            db,
+            user,
+            action="crawl.trigger",
+            target_type="crawl",
+            target_id=config.target_filename,
+            details={
+                "pages_scraped": report.pages_scraped,
+                "chunks_ingested": report.chunks_ingested,
+                "success": report.success,
+            },
+        )
+        return {
+            "success": report.success,
+            "target_file": report.target_file,
+            "pages_scraped": report.pages_scraped,
+            "pages_failed": report.pages_failed,
+            "total_characters": report.total_characters,
+            "scraped_urls": report.scraped_urls,
+            "ingested": report.ingested,
+            "chunks_ingested": report.chunks_ingested,
+            "message": report.message,
+        }
+    except Exception as exc:
+        logger.error(f"Admin crawl execution error: {exc}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Crawl execution failed: {str(exc)}")
+
+
+# ---------------------------------------------------------------------------
+# Audit Logs Listing
+# ---------------------------------------------------------------------------
+@router.get("/audit-logs", response_model=AdminAuditLogResponse)
+async def list_audit_logs(
+    action: Optional[str] = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=100),
+    user: AdminUserModel = Depends(_require_admin_role),
+    db: AsyncSession = Depends(get_db_session),
+) -> AdminAuditLogResponse:
+    """Retrieve audit events (Admin only)."""
+    q = select(AdminAuditLogModel)
+    if action:
+        q = q.where(AdminAuditLogModel.action == action)
+
+    total = (await db.execute(select(func.count()).select_from(q.subquery()))).scalar_one()
+
+    q = q.order_by(AdminAuditLogModel.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
+    logs = (await db.execute(q)).scalars().all()
+
+    return AdminAuditLogResponse(
+        total=total,
+        items=[
+            AdminAuditLogItem(
+                id=log.id,
+                user_id=log.user_id,
+                username=log.username,
+                action=log.action,
+                target_type=log.target_type,
+                target_id=log.target_id,
+                details=log.details,
+                ip_address=log.ip_address,
+                created_at=log.created_at,
+            )
+            for log in logs
+        ],
+    )
+
+
+# ---------------------------------------------------------------------------
+# Admin User Management
+# ---------------------------------------------------------------------------
+@router.get("/users", response_model=List[AdminUserResponse])
+async def list_admin_users(
+    user: AdminUserModel = Depends(_require_admin_role),
+    db: AsyncSession = Depends(get_db_session),
+) -> List[AdminUserResponse]:
+    rows = (await db.execute(select(AdminUserModel).order_by(AdminUserModel.created_at))).scalars().all()
+    return [
+        AdminUserResponse(
+            id=u.id,
+            username=u.username,
+            email=u.email,
+            role=u.role,
+            is_active=u.is_active,
+            created_at=u.created_at,
+        )
+        for u in rows
+    ]
+
+
+@router.post("/users", response_model=AdminUserResponse, status_code=status.HTTP_201_CREATED)
+async def create_admin_user(
+    body: AdminCreateUserRequest,
+    acting_user: AdminUserModel = Depends(_require_admin_role),
+    db: AsyncSession = Depends(get_db_session),
+) -> AdminUserResponse:
+    existing = (
+        await db.execute(select(AdminUserModel).where(AdminUserModel.username == body.username))
+    ).scalar_one_or_none()
+    if existing:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Username already exists")
+
+    new_user = AdminUserModel(
+        id=uuid.uuid4(),
+        username=body.username,
+        email=body.email,
+        hashed_password=hash_password(body.password),
+        role=body.role,
+    )
+    db.add(new_user)
+    await db.commit()
+    await db.refresh(new_user)
+
+    await _log_audit(
+        db,
+        acting_user,
+        action="user.create",
+        target_type="user",
+        target_id=str(new_user.id),
+        details={"username": new_user.username, "role": new_user.role},
+    )
+
+    return AdminUserResponse(
+        id=new_user.id,
+        username=new_user.username,
+        email=new_user.email,
+        role=new_user.role,
+        is_active=new_user.is_active,
+        created_at=new_user.created_at,
+    )
+
+
+@router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_admin_user(
+    user_id: uuid.UUID,
+    acting_user: AdminUserModel = Depends(_require_admin_role),
+    db: AsyncSession = Depends(get_db_session),
+) -> None:
+    if user_id == acting_user.id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot delete your own account")
+    target = (
+        await db.execute(select(AdminUserModel).where(AdminUserModel.id == user_id))
+    ).scalar_one_or_none()
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    target_username = target.username
+    await db.delete(target)
+    await db.commit()
+
+    await _log_audit(
+        db,
+        acting_user,
+        action="user.delete",
+        target_type="user",
+        target_id=str(user_id),
+        details={"username": target_username},
+    )
+
+
+@router.post("/users/change-password", status_code=status.HTTP_204_NO_CONTENT)
+async def change_password(
+    body: AdminChangePasswordRequest,
+    user: AdminUserModel = Depends(_require_admin),
+    db: AsyncSession = Depends(get_db_session),
+) -> None:
+    if not verify_password(body.current_password, user.hashed_password):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Current password is incorrect")
+    user.hashed_password = hash_password(body.new_password)
+    await db.commit()
+
+    await _log_audit(
+        db,
+        user,
+        action="user.password_change",
+        target_type="user",
+        target_id=str(user.id),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Conversations & Sessions Management
+# ---------------------------------------------------------------------------
+@router.get("/conversations", response_model=ConversationListResponse)
+async def list_conversations(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    search: Optional[str] = Query(default=None),
+    contact_id: Optional[str] = Query(default=None),
+    _: AdminUserModel = Depends(_require_admin),
+    db: AsyncSession = Depends(get_db_session),
+) -> ConversationListResponse:
+    """Retrieve paginated list of chat conversations/sessions."""
+    filters = []
+    if contact_id:
+        filters.append(ConversationModel.contact_id == contact_id.strip())
+    if search:
+        term = f"%{search.strip()}%"
+        filters.append(
+            or_(
+                ConversationModel.session_id.ilike(term),
+                ConversationModel.contact_id.ilike(term),
+                ConversationModel.summary.ilike(term),
+                ConversationModel.current_topic.ilike(term),
+            )
+        )
+
+    count_stmt = select(func.count()).select_from(ConversationModel)
+    if filters:
+        count_stmt = count_stmt.where(*filters)
+    total = (await db.execute(count_stmt)).scalar_one()
+
+    stmt = select(ConversationModel)
+    if filters:
+        stmt = stmt.where(*filters)
+    stmt = (
+        stmt.order_by(ConversationModel.updated_at.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    convs = (await db.execute(stmt)).scalars().all()
+
+    items: List[ConversationListItem] = []
+    if convs:
+        conv_ids = [c.id for c in convs]
+
+        # 1. Aggregated message counts per conversation
+        counts_q = (
+            select(MessageModel.conversation_id, func.count(MessageModel.id))
+            .where(MessageModel.conversation_id.in_(conv_ids))
+            .group_by(MessageModel.conversation_id)
+        )
+        counts_map = dict((await db.execute(counts_q)).all())
+
+        # 2. Latest message snippet per conversation
+        subq = (
+            select(
+                MessageModel.conversation_id,
+                MessageModel.content,
+                func.row_number()
+                .over(
+                    partition_by=MessageModel.conversation_id,
+                    order_by=(
+                        MessageModel.created_at.desc(),
+                        case((MessageModel.role == "assistant", 2), (MessageModel.role == "user", 1), else_=0).desc(),
+                        MessageModel.id.desc(),
+                    ),
+                )
+                .label("rn"),
+            )
+            .where(MessageModel.conversation_id.in_(conv_ids))
+            .subquery()
+        )
+        latest_msgs_q = select(subq.c.conversation_id, subq.c.content).where(subq.c.rn == 1)
+        latest_msgs_map = dict((await db.execute(latest_msgs_q)).all())
+
+        for c in convs:
+            snippet = latest_msgs_map.get(c.id)
+            if snippet and len(snippet) > 130:
+                snippet = snippet[:127] + "..."
+            items.append(
+                ConversationListItem(
+                    id=c.id,
+                    session_id=c.session_id,
+                    contact_id=c.contact_id,
+                    user_id=c.user_id,
+                    summary=c.summary,
+                    current_state=c.current_state,
+                    current_topic=c.current_topic,
+                    message_count=counts_map.get(c.id, 0),
+                    latest_message=snippet,
+                    created_at=c.created_at,
+                    updated_at=c.updated_at,
+                )
+            )
+
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    return ConversationListResponse(
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+        items=items,
+    )
+
+
+@router.get("/conversations/{conv_id}", response_model=ConversationDetailResponse)
+async def get_conversation(
+    conv_id: uuid.UUID,
+    _: AdminUserModel = Depends(_require_admin),
+    db: AsyncSession = Depends(get_db_session),
+) -> ConversationDetailResponse:
+    """Retrieve full transcript and session metadata for a conversation."""
+    conv = (
+        await db.execute(
+            select(ConversationModel)
+            .options(selectinload(ConversationModel.messages))
+            .where(ConversationModel.id == conv_id)
+        )
+    ).scalar_one_or_none()
+
+    if not conv:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+
+    messages = [
+        ConversationMessageItem(
+            id=m.id,
+            role=m.role,
+            content=m.content,
+            msg_metadata=m.msg_metadata or {},
+            created_at=m.created_at,
+        )
+        for m in sorted(conv.messages, key=lambda x: x.created_at)
+    ]
+
+    return ConversationDetailResponse(
+        id=conv.id,
+        session_id=conv.session_id,
+        contact_id=conv.contact_id,
+        user_id=conv.user_id,
+        summary=conv.summary,
+        current_state=conv.current_state,
+        current_topic=conv.current_topic,
+        conv_metadata=conv.conv_metadata or {},
+        created_at=conv.created_at,
+        updated_at=conv.updated_at,
+        messages=messages,
+    )
+
+
+@router.delete("/conversations/{conv_id}", status_code=status.HTTP_200_OK)
+async def delete_conversation(
+    conv_id: uuid.UUID,
+    user: AdminUserModel = Depends(_require_admin_role),
+    db: AsyncSession = Depends(get_db_session),
+) -> dict:
+    """Delete a conversation session and all its messages (Admin only)."""
+    conv = (
+        await db.execute(select(ConversationModel).where(ConversationModel.id == conv_id))
+    ).scalar_one_or_none()
+
+    if not conv:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+
+    session_id = conv.session_id
+    await db.delete(conv)
+    await db.commit()
+
+    await _log_audit(
+        db,
+        user,
+        action="conversation.delete",
+        target_type="conversation",
+        target_id=str(conv_id),
+        details={"session_id": session_id},
+    )
+
+    return {"success": True, "message": f"Conversation session '{session_id}' deleted successfully."}
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+async def _get_doc_or_404(db: AsyncSession, doc_id: uuid.UUID) -> DocumentModel:
+    doc = (
+        await db.execute(select(DocumentModel).where(DocumentModel.id == doc_id))
+    ).scalar_one_or_none()
+    if doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    return doc
+
+
+async def _get_chunk_or_404(db: AsyncSession, chunk_id: uuid.UUID) -> DocumentChunkModel:
+    chunk = (
+        await db.execute(select(DocumentChunkModel).where(DocumentChunkModel.id == chunk_id))
+    ).scalar_one_or_none()
+    if chunk is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chunk not found")
+    return chunk
+
+
+async def _get_exclusion_or_404(db: AsyncSession, exclusion_id: uuid.UUID) -> ChunkExclusionModel:
+    stmt = (
+        select(ChunkExclusionModel)
+        .where(ChunkExclusionModel.id == exclusion_id)
+        .options(selectinload(ChunkExclusionModel.exclusion_targets))
+    )
+    res = await db.execute(stmt)
+    exclusion = res.scalar_one_or_none()
+    if exclusion is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exclusion not found")
+    return exclusion
+
+
+def _exclusion_to_item(e: ChunkExclusionModel) -> ChunkExclusionItem:
+    targets = [
+        ChunkExclusionTargetItem(
+            id=t.id,
+            exclusion_id=t.exclusion_id,
+            chunk_id=t.chunk_id,
+            chunk_content_hash=t.chunk_content_hash,
+            target_role=t.target_role,
+            created_at=t.created_at,
+        )
+        for t in (e.exclusion_targets or [])
+    ]
+    return ChunkExclusionItem(
+        id=e.id,
+        document_name=e.document_name,
+        heading_path=e.heading_path,
+        content_hash=e.content_hash,
+        confirmed_content_hash=e.confirmed_content_hash,
+        section_baseline_hash=e.section_baseline_hash,
+        current_content_hash=e.current_content_hash,
+        current_chunk_id=e.current_chunk_id,
+        status=e.status,
+        active=e.active,
+        reason=e.reason,
+        created_by=e.created_by,
+        reviewed_by=e.reviewed_by,
+        last_reviewed_at=e.last_reviewed_at,
+        created_at=e.created_at,
+        updated_at=e.updated_at,
+        targets=targets,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Knowledge Base Chunk Exclusion Lifecycle Endpoints
+# ---------------------------------------------------------------------------
+@router.post("/kb/exclusions", response_model=ChunkExclusionItem, status_code=status.HTTP_201_CREATED)
+async def admin_create_exclusion(
+    body: ExclusionCreateRequest,
+    user: AdminUserModel = Depends(_require_admin_role),
+    db: AsyncSession = Depends(get_db_session),
+) -> ChunkExclusionItem:
+    """Create an owner exclusion for a specific chunk, establishing targets and setting baseline."""
+    exclusion = await create_exclusion(
+        session=db,
+        document_name=body.document_name,
+        chunk_id=body.chunk_id,
+        reason=body.reason,
+        created_by=user.id,
+    )
+    await db.commit()
+
+    await _log_audit(
+        db,
+        user,
+        action="exclusion.create",
+        target_type="exclusion",
+        target_id=str(exclusion.id),
+        details={"document_name": body.document_name, "chunk_id": str(body.chunk_id), "reason": body.reason},
+    )
+
+    exclusion = await _get_exclusion_or_404(db, exclusion.id)
+    return _exclusion_to_item(exclusion)
+
+
+@router.get("/kb/exclusions", response_model=ChunkExclusionListResponse)
+async def admin_list_exclusions(
+    status: Optional[str] = Query(default=None),
+    document_name: Optional[str] = Query(default=None),
+    active: Optional[bool] = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+    _: AdminUserModel = Depends(_require_admin),
+    db: AsyncSession = Depends(get_db_session),
+) -> ChunkExclusionListResponse:
+    """List exclusions with optional status, document, or active filters."""
+    query = select(ChunkExclusionModel).options(selectinload(ChunkExclusionModel.exclusion_targets))
+    count_query = select(func.count(ChunkExclusionModel.id))
+
+    if status:
+        query = query.where(ChunkExclusionModel.status == status)
+        count_query = count_query.where(ChunkExclusionModel.status == status)
+    if document_name:
+        query = query.where(ChunkExclusionModel.document_name == document_name)
+        count_query = count_query.where(ChunkExclusionModel.document_name == document_name)
+    if active is not None:
+        query = query.where(ChunkExclusionModel.active == active)
+        count_query = count_query.where(ChunkExclusionModel.active == active)
+
+    total = (await db.execute(count_query)).scalar_one()
+    exclusions = (
+        await db.execute(
+            query.order_by(ChunkExclusionModel.created_at.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).scalars().all()
+
+    return ChunkExclusionListResponse(
+        total=total,
+        items=[_exclusion_to_item(e) for e in exclusions],
+    )
+
+
+@router.get("/kb/exclusions/{exclusion_id}", response_model=ChunkExclusionItem)
+async def admin_get_exclusion(
+    exclusion_id: uuid.UUID,
+    _: AdminUserModel = Depends(_require_admin),
+    db: AsyncSession = Depends(get_db_session),
+) -> ChunkExclusionItem:
+    """Get full details of an exclusion and its target links."""
+    exclusion = await _get_exclusion_or_404(db, exclusion_id)
+    return _exclusion_to_item(exclusion)
+
+
+@router.post("/kb/exclusions/{exclusion_id}/confirm", response_model=ChunkExclusionItem)
+async def admin_confirm_exclusion(
+    exclusion_id: uuid.UUID,
+    body: Optional[ExclusionConfirmRequest] = None,
+    user: AdminUserModel = Depends(_require_admin_role),
+    db: AsyncSession = Depends(get_db_session),
+) -> ChunkExclusionItem:
+    """Confirm an exclusion after owner review (full or partial confirmation)."""
+    confirmed_ids = body.confirmed_chunk_ids if body else None
+    released_ids = body.released_chunk_ids if body else None
+
+    exclusion = await confirm_exclusion(
+        session=db,
+        exclusion_id=exclusion_id,
+        confirmed_chunk_ids=confirmed_ids,
+        released_chunk_ids=released_ids,
+        reviewed_by=user.id,
+    )
+    await db.commit()
+
+    await _log_audit(
+        db,
+        user,
+        action="exclusion.confirm",
+        target_type="exclusion",
+        target_id=str(exclusion.id),
+        details={
+            "confirmed_count": len(confirmed_ids) if confirmed_ids else "all",
+            "released_count": len(released_ids) if released_ids else 0,
+        },
+    )
+
+    exclusion = await _get_exclusion_or_404(db, exclusion.id)
+    return _exclusion_to_item(exclusion)
+
+
+@router.post("/kb/exclusions/{exclusion_id}/retire", response_model=ChunkExclusionItem)
+async def admin_retire_exclusion(
+    exclusion_id: uuid.UUID,
+    user: AdminUserModel = Depends(_require_admin_role),
+    db: AsyncSession = Depends(get_db_session),
+) -> ChunkExclusionItem:
+    """Retire/resolve an exclusion, deactivating it and clearing chunk exclusion if not shared."""
+    exclusion = await retire_exclusion(
+        session=db,
+        exclusion_id=exclusion_id,
+        reviewed_by=user.id,
+    )
+    await db.commit()
+
+    await _log_audit(
+        db,
+        user,
+        action="exclusion.retire",
+        target_type="exclusion",
+        target_id=str(exclusion.id),
+        details={"status": "resolved"},
+    )
+
+    exclusion = await _get_exclusion_or_404(db, exclusion.id)
+    return _exclusion_to_item(exclusion)
+
+
+@router.post("/kb/exclusions/{exclusion_id}/reassign", response_model=ChunkExclusionItem)
+async def admin_reassign_exclusion(
+    exclusion_id: uuid.UUID,
+    body: ExclusionReassignRequest,
+    user: AdminUserModel = Depends(_require_admin_role),
+    db: AsyncSession = Depends(get_db_session),
+) -> ChunkExclusionItem:
+    """Reassign an exclusion to a new chunk target."""
+    exclusion = await reassign_exclusion(
+        session=db,
+        exclusion_id=exclusion_id,
+        new_chunk_id=body.new_chunk_id,
+        reviewed_by=user.id,
+    )
+    await db.commit()
+
+    await _log_audit(
+        db,
+        user,
+        action="exclusion.reassign",
+        target_type="exclusion",
+        target_id=str(exclusion.id),
+        details={"new_chunk_id": str(body.new_chunk_id)},
+    )
+
+    exclusion = await _get_exclusion_or_404(db, exclusion.id)
+    return _exclusion_to_item(exclusion)
+
+
+@router.get("/kb/chunks/orphaned-exclusions", response_model=ChunkExclusionListResponse)
+async def admin_list_orphaned_exclusions(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+    _: AdminUserModel = Depends(_require_admin),
+    db: AsyncSession = Depends(get_db_session),
+) -> ChunkExclusionListResponse:
+    """List all orphaned exclusions requiring owner review."""
+    count_query = select(func.count(ChunkExclusionModel.id)).where(ChunkExclusionModel.status == "orphaned")
+    total = (await db.execute(count_query)).scalar_one()
+
+    query = (
+        select(ChunkExclusionModel)
+        .options(selectinload(ChunkExclusionModel.exclusion_targets))
+        .where(ChunkExclusionModel.status == "orphaned")
+        .order_by(ChunkExclusionModel.updated_at.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    exclusions = (await db.execute(query)).scalars().all()
+
+    return ChunkExclusionListResponse(
+        total=total,
+        items=[_exclusion_to_item(e) for e in exclusions],
+    )
+
+
+@router.post("/kb/chunks/{exclusion_id}/clear-orphaned-exclusion", response_model=ChunkExclusionItem)
+async def admin_clear_orphaned_exclusion(
+    exclusion_id: uuid.UUID,
+    user: AdminUserModel = Depends(_require_admin_role),
+    db: AsyncSession = Depends(get_db_session),
+) -> ChunkExclusionItem:
+    """Acknowledge and resolve an orphaned exclusion record."""
+    exclusion = await retire_exclusion(
+        session=db,
+        exclusion_id=exclusion_id,
+        reviewed_by=user.id,
+    )
+    await db.commit()
+
+    await _log_audit(
+        db,
+        user,
+        action="exclusion.clear_orphan",
+        target_type="exclusion",
+        target_id=str(exclusion.id),
+        details={"status": "resolved"},
+    )
+
+    exclusion = await _get_exclusion_or_404(db, exclusion.id)
+    return _exclusion_to_item(exclusion)
+

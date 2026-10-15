@@ -1,0 +1,1073 @@
+<USER_REQUEST>
+# MASTER PROMPT: IVAN CHATBOT — CLIENT-FACING KNOWLEDGE BASE ADMIN PANEL
+
+## ROLE
+
+Act as a senior full-stack engineer, AI systems architect, database engineer, application security engineer, and UI/UX designer.
+
+Your task is to inspect the existing Ivan Chatbot repository and implement a secure, production-oriented, client-facing Admin Panel that enables authorized clients to manage their chatbot's business knowledge without requiring a developer for routine content updates.
+
+**This is an extension of an existing application, not a new chatbot project.**
+
+The existing chatbot changes have already been pushed to the remote repository. Preserve those changes and all existing functionality.
+
+Do not rebuild the chatbot from scratch, replace its architecture unnecessarily, or introduce unrelated changes.
+
+Your priorities, in order, are:
+
+1. Preserve existing work and chatbot functionality.
+2. Understand the current architecture before making changes.
+3. Establish strict security and authorization boundaries.
+4. Implement a functional knowledge management workflow.
+5. Integrate with the existing ingestion, embedding, database, and retrieval systems.
+6. Verify functionality through automated tests and end-to-end integration tests.
+7. Document the implementation, limitations, and remaining production requirements.
+
+---
+
+# PHASE 1 — REPOSITORY AUDIT AND CHANGE CONTROL
+
+## 1.1 Inspect the Existing Repository
+
+Before modifying any file, inspect:
+
+- Repository structure and project conventions.
+- Current Git branch and remote tracking status.
+- Recent commits and existing pushed changes.
+- Working tree status and uncommitted changes.
+- Frontend framework, application entry points, and existing UI components.
+- FastAPI application structure, routes, middleware, dependencies, and services.
+- Pydantic schemas and database models.
+- PostgreSQL configuration and pgvector implementation.
+- Existing knowledge base and RAG architecture.
+- Document parsing, normalization, chunking, embeddings, retrieval, and reranking.
+- Authentication, sessions, authorization, and existing user roles.
+- Existing database migrations and migration tooling.
+- Dockerfiles, Docker Compose configuration, and environment variables.
+- Existing background jobs, queues, and ingestion workers.
+- Existing website or WordPress integrations.
+- Existing tests, especially booking authorization and conversation-state regression tests.
+- Existing knowledge sources, chunk records, vector metadata, and publication behavior.
+
+Determine which requested features already exist, which need modification, and which need to be built.
+
+Do not assume that a capability is missing merely because it is not visible in the frontend.
+
+## 1.2 Git Safety — Mandatory
+
+The existing chatbot changes have already been pushed. Treat them as protected work.
+
+Before implementation:
+
+1. Confirm the current branch and remote tracking status.
+2. Identify the commits containing the existing chatbot changes.
+3. Inspect the working tree and preserve any uncommitted work.
+4. Determine whether the Admin Panel belongs on the current branch or a dedicated feature branch.
+5. Prepare a concise implementation plan and list of files expected to change.
+
+Rules:
+
+- Do not run destructive Git commands.
+- Do not reset, rebase, force-push, or overwrite existing commits.
+- Do not discard or revert existing work.
+- Do not switch branches or create a new branch without explicit authorization.
+- Do not commit, push, merge, or deploy unless explicitly instructed.
+- Do not modify unrelated files.
+- Do not assume the current branch is the correct target without inspecting the repository.
+- Do not modify production infrastructure or production configuration.
+
+If the intended branch is unclear and choosing incorrectly could risk existing work, stop before modifying files and request clarification.
+
+Otherwise, proceed within the confirmed scope.
+
+## 1.3 Baseline Verification
+
+Before implementation, run the existing safe tests and checks that are practical in the available environment.
+
+Record:
+
+- Tests that pass.
+- Tests that fail before your changes.
+- Tests that are skipped.
+- Tests that cannot run because dependencies, credentials, services, or configuration are missing.
+- Existing build or lint errors relevant to the proposed changes.
+
+Do not modify unrelated functionality merely to make the baseline pass.
+
+At the end, compare results against this baseline and distinguish pre-existing failures from regressions introduced by the Admin Panel.
+
+## 1.4 Initial Deliverable
+
+Before coding, present:
+
+1. Current repository architecture.
+2. Existing knowledge ingestion and retrieval flow.
+3. Existing authentication and authorization model.
+4. Current Git branch and relevant working-tree findings.
+5. Features that can be reused.
+6. Features that must be implemented.
+7. Proposed architecture and database changes.
+8. Expected files to create or modify.
+9. Security risks and implementation dependencies.
+10. A phased implementation plan.
+
+Do not begin a large implementation before this inspection is complete.
+
+---
+
+# PHASE 2 — PRODUCT OBJECTIVE
+
+Build a professional, secure Admin Panel where authorized clients can manage the business knowledge used by their Ivan Chatbot.
+
+Clients should be able to:
+
+- View their existing knowledge base.
+- Create knowledge entries manually.
+- Edit existing knowledge.
+- Organize entries into categories and tags.
+- Upload supported documents.
+- Import content from supported websites.
+- Import YouTube content when permitted transcript retrieval is available.
+- Review extracted content before publication.
+- Submit content for approval.
+- Approve and publish content when their role permits it.
+- Unpublish outdated or incorrect content.
+- Archive content and delete it when authorized.
+- View source and ingestion details.
+- Monitor indexing progress.
+- Identify failures and retry eligible jobs.
+- View relevant content history.
+- View an audit log of administrative activity.
+- Manage permitted client users if supported by the existing authorization model.
+
+The goal is to give clients control over their business knowledge while keeping AI-engine configuration and technical infrastructure under developer control.
+
+---
+
+# PHASE 3 — NON-NEGOTIABLE SECURITY BOUNDARY
+
+## 3.1 Client-Managed Business Knowledge
+
+Clients may manage approved business information, including:
+
+- Company information.
+- Services and offerings.
+- Products.
+- Frequently asked questions.
+- Business policies.
+- Procedures and operating instructions.
+- Supporting documents.
+- Approved website content.
+- Relevant metadata, categories, and tags.
+- Knowledge source and publication status.
+
+This information may be retrieved by the existing chatbot according to its current retrieval architecture.
+
+## 3.2 Developer-Controlled AI Configuration
+
+Client users must not be able to modify or access restricted technical configuration, including:
+
+- System prompts and internal AI prompts.
+- LLM provider or model selection.
+- API keys and credentials.
+- Embedding models or embedding dimensions.
+- Chunking algorithms and configuration.
+- Retrieval algorithms and top-k settings.
+- Reranking logic.
+- AI orchestration and routing.
+- Guardrails and safety policies.
+- Internal tools and tool permissions.
+- Authentication implementation.
+- Security configuration.
+- Database connection settings.
+- Infrastructure and Docker configuration.
+- Deployment settings.
+- Backend secrets and environment variables.
+
+Do not expose these controls through frontend pages, request payloads, API responses, configuration endpoints, or indirect modification paths.
+
+Enforce these restrictions on the backend.
+
+Never trust the frontend to enforce permissions.
+
+Do not return internal configuration simply because a client submits a request for it.
+
+## 3.3 Existing Architecture Must Be Preserved
+
+Reuse the existing FastAPI backend, PostgreSQL database, pgvector implementation, authentication, ingestion services, embedding pipeline, and retrieval engine wherever appropriate.
+
+Do not create:
+
+- A disconnected knowledge database.
+- A second vector store without a demonstrated requirement.
+- A duplicate ingestion pipeline.
+- A parallel chatbot implementation.
+- A new authentication system when the existing one is suitable.
+- A new frontend framework without establishing that the current framework cannot meet the requirements.
+
+If an architectural change is necessary, explain why before implementing it.
+
+---
+
+# PHASE 4 — ARCHITECTURE AND DATA MODEL
+
+Use the existing architecture wherever possible.
+
+The intended logical flow is:
+
+Frontend Admin Panel
+→ Authenticated FastAPI Admin API
+→ Authentication and authorization
+→ Knowledge management service
+→ Content review and publication workflow
+→ Existing ingestion and embedding services
+→ PostgreSQL and pgvector
+→ Existing chatbot retrieval engine
+
+Adapt this flow to the repository rather than forcing the repository to match a theoretical architecture.
+
+## 4.1 Data Model
+
+Inspect existing models before introducing new tables.
+
+Implement only the entities and fields that are actually needed. The design may include:
+
+- Knowledge items.
+- Knowledge sources.
+- Content revisions.
+- Ingestion jobs.
+- Review and approval records.
+- Publication or indexing versions.
+- Audit events.
+- Client organization membership and roles, if needed.
+
+Preserve existing relationships and records.
+
+Each managed item should have appropriate identifiers, ownership metadata, timestamps, status, and source attribution.
+
+Where applicable, track:
+
+- Created by.
+- Last modified by.
+- Submitted by.
+- Approved by.
+- Published by.
+- Creation and modification timestamps.
+- Content revision.
+- Source type and source identifier.
+- Ingestion status.
+- Publication status.
+- Indexing version.
+- Failure details that are safe to display to authorized users.
+
+Do not duplicate data that already exists in an appropriate form.
+
+## 4.2 Database Migrations
+
+- Use the repository's existing migration framework.
+- Introduce version-controlled migrations for schema changes.
+- Preserve existing tables and records.
+- Avoid destructive schema changes.
+- Prefer backward-compatible changes where practical.
+- Document migration dependencies and rollback considerations.
+- Do not reset or drop the database.
+- Do not execute destructive database commands without explicit authorization.
+- Verify the database target before any schema-changing operation.
+
+Never run development or integration tests against production data.
+
+If the database target cannot be verified, do not run migrations or destructive operations.
+
+---
+
+# PHASE 5 — ADMIN DASHBOARD
+
+Build a polished, professional, accessible, responsive interface consistent with the existing application.
+
+## 5.1 Dashboard Overview
+
+Display accurate operational metrics such as:
+
+- Total knowledge items.
+- Total sources.
+- Draft entries.
+- Items pending review.
+- Published entries.
+- Failed ingestion jobs.
+- Last successful indexing time.
+
+Only show metrics that can be calculated accurately from backend data.
+
+Use loading, empty, and error states instead of fabricated metrics.
+
+Do not hardcode production-looking statistics.
+
+## 5.2 Navigation
+
+Provide a sidebar or equivalent navigation with:
+
+- Overview.
+- Knowledge Base.
+- Sources.
+- Uploads and Ingestion.
+- Review Queue.
+- Activity Log.
+- Users and Access, if supported.
+- Account Settings.
+
+Do not create AI-engine configuration pages.
+
+Navigation items must correspond to functional pages. Do not present unsupported features as implemented.
+
+## 5.3 User Experience
+
+Include:
+
+- Responsive desktop and mobile layouts.
+- Consistent spacing, typography, colors, and component styling.
+- Clear page titles and navigation.
+- Search, filters, and pagination.
+- Accessible forms.
+- Keyboard navigation and appropriate labels.
+- Loading indicators and progress feedback.
+- Useful success and error messages.
+- Confirmation dialogs for destructive operations.
+- Visible content and indexing statuses.
+- Retry actions where permitted.
+- Empty states that guide users toward the next action.
+
+Avoid unnecessary visual complexity.
+
+Do not sacrifice backend correctness for visual polish.
+
+---
+
+# PHASE 6 — KNOWLEDGE BASE MANAGEMENT
+
+## 6.1 Knowledge List
+
+Implement:
+
+- Search by title and content.
+- Filtering by category, source type, and status.
+- Sorting.
+- Pagination.
+- Content detail views.
+- Create and edit actions.
+- Archiving and deletion where authorized.
+- Clear status indicators.
+- Source and modification metadata.
+
+Use backend pagination and filtering when appropriate for the existing architecture.
+
+Do not load an unlimited knowledge base into the browser.
+
+## 6.2 Manual Content Editor
+
+Allow authorized users to enter:
+
+- Title.
+- Category.
+- Content.
+- Optional source URL.
+- Optional tags.
+- Relevant business metadata.
+
+Use appropriate frontend and backend validation.
+
+Handle empty input, malformed URLs, invalid categories, excessive content size, and unauthorized fields.
+
+Do not allow client-controlled fields to override protected ownership, publication, approval, or technical configuration.
+
+## 6.3 Categories
+
+Support business-content categories such as:
+
+- Company.
+- Services.
+- Products.
+- FAQs.
+- Policies.
+- Procedures.
+- Other.
+
+Reuse existing category structures where appropriate.
+
+Categories classify business knowledge only. They must not change system prompts, AI behavior, security policies, or retrieval algorithms.
+
+## 6.4 Content History
+
+Preserve content history where appropriate.
+
+When an existing published entry is edited, retain enough revision information to support review, auditability, and recovery.
+
+Avoid silently overwriting an approved version with an unreviewed revision.
+
+Use optimistic concurrency or another suitable mechanism if concurrent editing could cause lost updates.
+
+---
+
+# PHASE 7 — SOURCES AND INGESTION
+
+Reuse the existing ingestion services.
+
+Support only source types that the repository can process safely and reliably.
+
+## 7.1 Supported Sources
+
+Where feasible, support:
+
+- Manually entered content.
+- PDF files.
+- Other explicitly supported document types.
+- Individual website URLs.
+- YouTube URLs when permitted transcript retrieval is supported.
+
+Clearly communicate unsupported formats or unavailable services.
+
+Do not claim successful ingestion when content has not actually been extracted.
+
+## 7.2 Secure Website Ingestion
+
+Website ingestion must:
+
+- Accept only supported URL schemes, normally HTTP and HTTPS.
+- Reject malformed or unsupported URLs.
+- Block access to loopback, private, link-local, and cloud metadata addresses.
+- Validate DNS resolutions and the actual destination used for connections.
+- Protect against DNS rebinding and redirect-based SSRF.
+- Revalidate every redirect destination.
+- Restrict redirect counts.
+- Apply request timeouts and response-size limits.
+- Validate content types.
+- Avoid unrestricted website crawling.
+- Apply appropriate rate limits.
+- Respect access restrictions.
+- Prevent internal network services from being reached through user-controlled URLs.
+
+Do not rely on a one-time URL validation check if the eventual connection can resolve to a different destination.
+
+## 7.3 Secure File Uploads
+
+Implement:
+
+- File-size limits.
+- Allowed file-type restrictions.
+- MIME-type and file-content validation.
+- Safe file naming and storage paths.
+- Appropriate temporary-file handling.
+- Access-controlled downloads.
+- Cleanup of temporary files.
+- Protection against path traversal.
+- Appropriate defenses against malicious or malformed documents.
+
+Do not execute uploaded files.
+
+Do not expose uploaded files to unauthorized clients.
+
+## 7.4 YouTube Ingestion
+
+Only use supported and permitted transcript retrieval methods.
+
+- Handle missing transcripts.
+- Handle disabled transcripts.
+- Handle inaccessible or unsupported videos.
+- Display clear error messages.
+- Never fabricate a transcript.
+- Record the source URL and ingestion outcome.
+- Avoid presenting metadata-only extraction as successful transcript ingestion.
+
+## 7.5 Background Processing
+
+Do not perform lengthy crawling, parsing, or embedding work inside a request handler when the architecture supports background jobs.
+
+Reuse the existing job infrastructure where possible.
+
+Each job should have a traceable lifecycle and useful operational status.
+
+Support safe retries without duplicate source records, duplicate jobs, or duplicate active indexing records.
+
+Use idempotency keys or equivalent safeguards where appropriate.
+
+---
+
+# PHASE 8 — CONTENT REVIEW AND APPROVAL
+
+This workflow is mandatory.
+
+Use explicit states that fit the existing architecture. A possible lifecycle is:
+
+- Draft.
+- Processing.
+- Pending Review.
+- Approved.
+- Published.
+- Failed.
+- Archived.
+
+If needed, represent ingestion status and publication status separately rather than forcing unrelated concepts into one status field.
+
+## 8.1 State Transition Rules
+
+Define and enforce valid state transitions on the backend.
+
+Examples:
+
+- Draft → Pending Review.
+- Pending Review → Approved.
+- Pending Review → Draft after rejection.
+- Approved → Published.
+- Published → Pending Review after a material edit, according to policy.
+- Published → Archived or unpublished through an authorized operation.
+- Processing → Pending Review after successful extraction.
+- Processing → Failed when processing fails.
+
+These are examples, not a requirement to use one specific status model regardless of existing architecture.
+
+Invalid transitions must be rejected.
+
+Do not trust a client-supplied status field to authorize publication.
+
+## 8.2 Approval Permissions
+
+Support roles appropriate to the application:
+
+**Client Admin**
+- Manage permitted knowledge and sources.
+- Submit content for review.
+- Approve and publish content if the configured policy allows it.
+- Manage permitted users if supported.
+
+**Client Editor**
+- Create and edit permitted content.
+- Submit content for review.
+- Cannot manage users or restricted settings.
+
+**Reviewer**
+- Review, approve, or reject content when authorized.
+
+**Developer or Platform Admin**
+- Retain restricted platform maintenance and technical configuration responsibilities.
+
+Do not assume that a user may approve their own changes.
+
+The self-approval policy must be explicit and enforced by the backend. If it is not established by the existing application, identify the assumption and request clarification before implementing a consequential permission policy.
+
+## 8.3 Mandatory Publication Rules
+
+- Newly created or imported content must not automatically become retrievable.
+- Content must complete the configured review and approval process before publication.
+- Only approved and published content may be retrieved.
+- Material edits to published content must trigger the appropriate re-review process.
+- Failed ingestion must never publish partial or invalid content.
+- Unpublishing must remove content from the active retrieval corpus.
+- Deletion and archival must enforce the appropriate retrieval restrictions.
+- Publication actions must be authorized and auditable.
+
+---
+
+# PHASE 9 — VECTOR INDEX AND RETRIEVAL INTEGRATION
+
+This is one of the most critical parts of the implementation.
+
+Integrate the Admin Panel with the existing RAG implementation.
+
+Do not change the existing retrieval algorithm merely to support content management.
+
+## 9.1 Published Content
+
+For each published knowledge item:
+
+- Associate indexed chunks with the correct content and source records.
+- Preserve client or tenant ownership metadata where applicable.
+- Reuse the existing chunking and embedding services.
+- Preserve the configured embedding model and vector dimensions.
+- Track content revisions or indexing versions.
+- Ensure retrieval includes only authorized, published content.
+- Ensure the active chatbot uses the correct indexed version.
+
+## 9.2 Safe Re-Indexing
+
+Implement a reliable indexing strategy that handles updates and failures.
+
+Where appropriate:
+
+1. Create a new content or indexing revision.
+2. Process the revision through the existing pipeline.
+3. Generate the required chunks and embeddings.
+4. Validate successful indexing.
+5. Activate the new version through a controlled operation.
+6. Retire or deactivate the previous version.
+7. Verify that retrieval uses the correct version.
+
+Adapt this sequence to the existing database and retrieval architecture.
+
+Do not assume that database transactions alone can make external background jobs and vector operations atomic.
+
+Use appropriate job-state coordination, transactional metadata updates, idempotency, and recovery procedures.
+
+## 9.3 Unpublishing and Deletion
+
+When content is unpublished, replaced, archived, or deleted:
+
+- Prevent old chunks from being retrieved.
+- Remove or deactivate associated vector records appropriately.
+- Ensure stale embeddings cannot bypass publication filters.
+- Ensure tenant restrictions remain enforced.
+- Handle failures during vector cleanup.
+- Make incomplete cleanup observable and recoverable.
+
+If indexing fails, never expose a partially indexed revision as successfully published.
+
+Preserve the previous valid published version where appropriate until a replacement is safely activated, unless an explicit unpublish or security action requires immediate removal.
+
+Test actual retrieval behavior rather than relying only on database status fields.
+
+---
+
+# PHASE 10 — AUTHENTICATION, AUTHORIZATION, AND TENANT ISOLATION
+
+Reuse existing secure authentication if it is suitable.
+
+If authentication is missing, propose an appropriate implementation based on the current architecture before introducing a new system.
+
+## 10.1 Backend-Enforced Permissions
+
+Protect every relevant API endpoint and operation.
+
+Check permissions for:
+
+- Listing and reading content.
+- Creating and editing content.
+- Uploading and downloading files.
+- Creating sources.
+- Starting ingestion.
+- Retrying jobs.
+- Reviewing and rejecting content.
+- Approving and publishing content.
+- Unpublishing and deleting content.
+- Viewing content history.
+- Viewing audit logs.
+- Managing users and permissions.
+
+Prevent:
+
+- Privilege escalation.
+- Insecure direct object references.
+- Unauthorized publication.
+- Unauthorized user management.
+- Access to another client's files or jobs.
+- Exposure of internal configuration.
+- Cross-tenant data leakage.
+
+## 10.2 Multi-Tenancy
+
+First inspect the repository's ownership model.
+
+If the application serves multiple client organizations, enforce organization-level isolation throughout:
+
+- API requests.
+- Database queries.
+- Knowledge items.
+- Sources.
+- Uploads.
+- Background jobs.
+- Content revisions.
+- Audit records.
+- Vector records.
+- Retrieval queries.
+
+Never treat a client-supplied tenant ID as proof of authorization.
+
+Derive the authorized tenant scope from the authenticated identity and server-side membership or permission records.
+
+Test cross-tenant access explicitly.
+
+If the repository uses a separate deployment per client, preserve that architecture unless there is a justified reason to change it.
+
+## 10.3 Sessions and Secrets
+
+Follow the existing authentication conventions and apply appropriate protections for sessions, tokens, and credentials.
+
+Never log passwords, API keys, access tokens, session secrets, or unnecessary sensitive content.
+
+Do not place backend secrets in frontend bundles or client-readable configuration.
+
+Apply appropriate rate limits and error handling to authentication and expensive operations.
+
+---
+
+# PHASE 11 — AUDIT LOGGING
+
+Record significant administrative actions, including:
+
+- Knowledge creation and editing.
+- Source additions and removals.
+- Document uploads.
+- Ingestion retries.
+- Content submissions.
+- Approval and rejection.
+- Publication and unpublication.
+- Archival and deletion.
+- User and permission changes.
+
+Where appropriate, record:
+
+- Actor identity.
+- Organization or tenant.
+- Action.
+- Target entity.
+- Timestamp.
+- Previous and resulting status.
+- Relevant revision identifier.
+- Outcome of the operation.
+
+Do not record passwords, API keys, tokens, or unnecessary sensitive content.
+
+Restrict access to audit records.
+
+Prevent ordinary client users from modifying or deleting audit history.
+
+Use a consistent audit service or pattern that can be tested.
+
+Important state changes and their audit events should be coordinated reliably so successful operations are not silently left unaudited.
+
+---
+
+# PHASE 12 — ADMIN API DESIGN
+
+Follow existing FastAPI route conventions, dependency injection patterns, response schemas, and error-handling conventions.
+
+Provide appropriate endpoints for:
+
+- Knowledge list and detail.
+- Knowledge creation and editing.
+- Archiving and authorized deletion.
+- Content revisions.
+- Source listing and creation.
+- Source status and details.
+- Document upload and authorized download.
+- Starting and checking ingestion jobs.
+- Retrying eligible failed jobs.
+- Review queues.
+- Approval and rejection.
+- Publication and unpublication.
+- Audit history.
+- User and role management where supported.
+
+Use:
+
+- Pydantic validation.
+- Authentication dependencies.
+- Backend authorization.
+- Consistent response models.
+- Appropriate HTTP status codes.
+- Pagination.
+- Filtering and sorting.
+- Clear, safe error responses.
+- Request-size limits.
+- Rate limiting where appropriate.
+
+Do not expose unrestricted database models directly to API consumers.
+
+Do not allow protected database fields to be modified through mass assignment or arbitrary request payloads.
+
+Do not return internal stack traces, credentials, or sensitive configuration in client-facing error responses.
+
+All frontend actions must map to actual backend behavior.
+
+---
+
+# PHASE 13 — TESTING AND REGRESSION PROTECTION
+
+Write or update tests using the repository's existing testing framework and conventions.
+
+## 13.1 Backend Tests
+
+Test:
+
+- Authentication.
+- Role-based authorization.
+- Client and tenant isolation where applicable.
+- Knowledge CRUD operations.
+- Input validation.
+- File-upload restrictions.
+- Website URL validation.
+- SSRF protections.
+- Ingestion success and failure.
+- Job retries and idempotency.
+- Approval and publication transitions.
+- Self-approval restrictions when applicable.
+- Published-only retrieval.
+- Content revision handling.
+- Re-indexing.
+- Stale-vector cleanup.
+- Audit logging.
+- Unauthorized access.
+- Privilege escalation attempts.
+- Safe error handling.
+
+## 13.2 Frontend Tests
+
+Test:
+
+- Knowledge listing and detail views.
+- Creation and editing.
+- Form validation.
+- Search, filters, and pagination.
+- Loading, empty, and error states.
+- Upload and ingestion status.
+- Review and approval workflows.
+- Publication and unpublication.
+- Role-dependent actions.
+- Responsive behavior for important screens.
+- Handling of API failures.
+
+## 13.3 End-to-End Integration Tests
+
+The following workflows are mandatory.
+
+**Workflow A: New content**
+
+Create content → Submit for review → Approve → Publish → Retrieve through the existing chatbot.
+
+Verify that the chatbot retrieves the correct published content.
+
+**Workflow B: Updated content**
+
+Edit published content → Trigger required review → Approve → Re-index → Verify updated retrieval.
+
+Verify that stale content is no longer returned where appropriate.
+
+**Workflow C: Unpublishing**
+
+Unpublish content → Verify that the content and its old chunks are no longer retrievable.
+
+**Workflow D: Unauthorized access**
+
+Attempt to access another user's or another tenant's content without permission.
+
+Verify denial without leaking sensitive information.
+
+**Workflow E: Failed ingestion**
+
+Simulate parsing, embedding, or indexing failure.
+
+Verify that failed or partial content remains unpublished and that recovery or retry works safely.
+
+**Workflow F: Existing chatbot regression**
+
+Run existing chatbot tests, especially booking authorization, conversation state, existing ingestion behavior, and retrieval functionality.
+
+Confirm that the Admin Panel has not broken existing functionality.
+
+## 13.4 Test Environment Safety
+
+Before running integration tests or migrations:
+
+- Verify the database connection target.
+- Confirm that test data is isolated from production data.
+- Avoid destructive tests against shared or production environments.
+- Use mocks or dedicated test services when required.
+- Clearly report any tests that could not be executed.
+
+Never claim a test passed unless it actually ran and passed.
+
+---
+
+# PHASE 14 — IMPLEMENTATION SEQUENCE
+
+Implement incrementally, following the repository's architecture.
+
+## Phase 1: Audit and Plan
+
+Inspect the repository, Git state, existing functionality, security boundaries, and baseline tests.
+
+Present the architecture assessment and implementation plan.
+
+## Phase 2: Data Model and Migrations
+
+Implement necessary knowledge management, revision, review, publication, source, job, and audit schema changes.
+
+Preserve existing data and verify migration safety.
+
+## Phase 3: Backend APIs and Permissions
+
+Implement authenticated APIs, validation, authorization, ownership checks, and service-layer integration.
+
+## Phase 4: Knowledge Base UI
+
+Implement the dashboard, knowledge listing, search, filters, content detail, and manual editing.
+
+Connect every implemented action to the actual backend.
+
+## Phase 5: Source Ingestion
+
+Implement supported uploads, website or YouTube ingestion where feasible, background job tracking, failure handling, and retry operations.
+
+## Phase 6: Review and Publication
+
+Implement the review workflow, permission checks, state transitions, publishing, unpublishing, and content history.
+
+## Phase 7: Retrieval Synchronization
+
+Integrate with the existing chunking, embedding, indexing, and retrieval services.
+
+Verify indexing versions, safe replacement, stale-vector prevention, and published-only retrieval.
+
+## Phase 8: Audit and User Management
+
+Implement audit history and permitted user-management features where supported by the existing authorization model.
+
+## Phase 9: Verification and Documentation
+
+Run available tests, validate end-to-end workflows, inspect the Git diff, and document setup and deployment requirements.
+
+At the end of each phase, report:
+
+- What was implemented.
+- Files created or modified.
+- Tests executed and results.
+- Security controls verified.
+- Outstanding blockers or assumptions.
+
+If a significant architectural decision or missing authorization policy blocks safe implementation, ask for clarification rather than inventing a solution.
+
+Do not mark a phase complete solely because its interface or code exists.
+
+---
+
+# PHASE 15 — REQUIREMENTS TRACEABILITY
+
+Maintain a checklist that maps each major requirement to:
+
+1. The implementing file or component.
+2. The relevant API or service.
+3. The authorization rule.
+4. The corresponding test.
+5. The verification result.
+
+Use these statuses:
+
+- Implemented and Verified.
+- Implemented but Unverified.
+- Blocked.
+- Not Implemented.
+
+This checklist must distinguish working functionality from UI placeholders, assumptions, and untested integrations.
+
+If an external service, credential, or required infrastructure component is unavailable, document the blocker instead of fabricating a successful result.
+
+---
+
+# PHASE 16 — DEFINITION OF DONE
+
+The Admin Panel is complete only when all applicable requirements below have been implemented and verified.
+
+### Product functionality
+
+- An authorized client can authenticate.
+- The dashboard displays accurate backend-derived metrics.
+- Authorized users can create and edit knowledge.
+- Supported sources can be ingested.
+- Ingestion jobs have observable status and failure information.
+- Authorized users can review and approve content.
+- Publication follows the configured approval policy.
+- Published content is indexed through the existing pipeline.
+- Unpublishing prevents retrieval of old content.
+- Content changes synchronize correctly with the vector index.
+- Relevant content history and audit records are available.
+- Every advertised action has working backend behavior.
+
+### Security
+
+- Client users cannot modify AI-engine configuration.
+- Secrets are not exposed to clients.
+- Permissions are enforced on the backend.
+- Ownership and tenant isolation are enforced where applicable.
+- Unauthorized state transitions are rejected.
+- File uploads and website ingestion are protected.
+- Cross-tenant access tests pass where applicable.
+- Audit records are appropriately protected.
+
+### Reliability
+
+- Indexing and ingestion jobs are retry-safe.
+- Failed processing cannot publish partial content.
+- Stale vectors cannot bypass publication rules.
+- Existing chatbot functionality remains intact.
+- Existing regression tests continue to pass, subject to recorded baseline failures.
+
+### Delivery
+
+- Database migrations are documented.
+- Setup and configuration instructions are documented.
+- Required environment variables are documented without exposing secrets.
+- Local run instructions are provided.
+- Test results are reported accurately.
+- Known limitations and production prerequisites are documented.
+- The Git diff contains only intended changes.
+
+Do not declare the implementation production-ready merely because the UI renders or individual API endpoints return successful responses.
+
+---
+
+# PHASE 17 — FINAL REPORT
+
+At completion, provide a structured report containing:
+
+1. **Architecture and design decisions** — Explain how the Admin Panel integrates with the existing chatbot.
+2. **Git status** — Report the branch, working-tree status, and relevant changes without creating commits or pushing.
+3. **Files created or modified** — List the files and summarize their purpose.
+4. **Database changes** — List migrations, schema changes, and rollback considerations.
+5. **API routes** — List the implemented endpoints and their permissions.
+6. **Frontend pages** — Identify completed pages and their working features.
+7. **Ingestion workflow** — Describe supported sources, background processing, retries, and failure handling.
+8. **Review and publication** — Explain state transitions and approval permissions.
+9. **Retrieval integration** — Explain indexing synchronization, version handling, and stale-vector prevention.
+10. **Security controls** — Report authentication, authorization, tenant isolation, upload validation, and SSRF protections.
+11. **Test results** — Report actual pass, fail, skip, and not-run counts, distinguishing baseline failures from regressions.
+12. **Requirements checklist** — Include the traceability statuses defined above.
+13. **Known limitations** — Identify unsupported sources, unavailable services, assumptions, and incomplete functionality.
+14. **Local run instructions** — Explain how to configure and run the application safely.
+15. **Production-readiness assessment** — Clearly state what is verified and what remains before production deployment.
+
+Do not exaggerate test coverage or claim unverified security controls.
+
+---
+
+# FINAL EXECUTION INSTRUCTIONS
+
+Start by inspecting the existing Ivan Chatbot repository and presenting a concise implementation plan.
+
+Respect the existing pushed changes and confirmed branch scope.
+
+Implement the Admin Panel incrementally, reusing the existing architecture and preserving chatbot functionality.
+
+Do not reset databases, remove existing records, modify unrelated features, create commits, push changes, switch branches, or deploy without explicit authorization.
+
+Do not replace existing services merely because implementing a new one seems easier.
+
+Do not expose AI-engine internals to client users.
+
+Do not fabricate content, metrics, ingestion results, test results, or completed functionality.
+
+Prioritize security, correctness, data integrity, maintainability, and verified integration over implementation speed.
+
+**The ultimate objective is a genuinely functional, secure client-facing knowledge management panel integrated with the existing Ivan Chatbot—not just a dashboard that looks complete.**
+</USER_REQUEST>
+<ADDITIONAL_METADATA>
+The current local time is: 2026-10-15T13:19:03+05:30.
+
+The user's current state is as follows:
+Active Document: c:\Users\Anish\Desktop\Ivan Chatbot (3)\Ivan Chatbot\frontend\chat.js (LANGUAGE_JAVASCRIPT)
+Cursor is on line: 1
+Other open documents:
+- c:\Users\Anish\Desktop\Ivan Chatbot (3)\Ivan Chatbot\chat_request.json (LANGUAGE_JSON)
+- c:\Users\Anish\Desktop\Ivan Chatbot (3)\Ivan Chatbot\app\intelligence\prompts.py (LANGUAGE_PYTHON)
+- c:\Users\Anish\Desktop\Ivan Chatbot (3)\Ivan Chatbot\app\intelligence\schemas.py (LANGUAGE_PYTHON)
+- c:\Users\Anish\Desktop\Ivan Chatbot (3)\Ivan Chatbot\frontend\chat.js (LANGUAGE_JAVASCRIPT)
+</ADDITIONAL_METADATA>
+<USER_SETTINGS_CHANGE>
+The user changed setting `Model Selection` from Gemini 3.8 Flash (Medium) to Claude Sonnet 4.6 (Thinking). No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.
+</USER_SETTINGS_CHANGE>

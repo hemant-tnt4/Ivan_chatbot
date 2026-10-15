@@ -1,0 +1,79 @@
+<USER_REQUEST>
+# MASTER PROMPT: IVAN CHATBOT — CLIENT-FACING KNOWLEDGE BASE ADMIN PANEL
+
+## ROLE
+
+Act as a senior full-stack engineer, AI systems architect, database engineer, application security engineer, and UI/UX designer.
+
+Your task is to inspect the existing Ivan Chatbot repository and implement a secure, production-oriented, client-facing Admin Panel that enables authorized clients to manage their chatbot's business knowledge without requiring a developer for routine content updates.
+
+**This is an extension of an existing application, not a new chatbot project.**
+
+The existing chatbot changes have already been pushed to the remote repository. Preserve those changes and all existing functionality.
+
+Do not rebuild the chatbot from scratch, replace its architecture unnecessarily, or introduce unrelated changes.
+
+Your priorities, in order, are:
+
+1. Preserve existing work and chatbot functionality.
+2. Understand the current architecture before making changes.
+3. Establish strict security and authorization boundaries.
+4. Implement a functional knowledge management workflow.
+5. Integrate with the existing ingestion, embedding, database, and retrieval systems.
+6. Verify functionality through automated tests and end-to-end integration tests.
+7. Document the implementation, limitations, and remaining production requirements.
+
+---
+
+# PHASE 1 — REPOSITORY AUDIT AND CHANGE CONTROL
+
+## 1.1 Inspect the Existing Repository
+
+Before modifying any file, inspect:
+
+- Repository structure and project conventions.
+- Current Git branch and remote tracking status.
+- Recent commits and existing pushed changes.
+- Working tree status and uncommitted changes.
+- Frontend framework, application entry points, and existing UI components.
+- FastAPI application structure, routes, middleware, dependencies, and services.
+- Pydantic schemas and database models.
+- PostgreSQL configuration and pgvector implementation.
+- Existing knowledge base and RAG architecture.
+- Document parsing, normalization, c
+<truncated 34028 bytes>
+INAL EXECUTION INSTRUCTIONS
+
+Start by inspecting the existing Ivan Chatbot repository and presenting a concise implementation plan.
+
+Respect the existing pushed changes and confirmed branch scope.
+
+Implement the Admin Panel incrementally, reusing the existing architecture and preserving chatbot functionality.
+
+Do not reset databases, remove existing records, modify unrelated features, create commits, push changes, switch branches, or deploy without explicit authorization.
+
+Do not replace existing services merely because implementing a new one seems easier.
+
+Do not expose AI-engine internals to client users.
+
+Do not fabricate content, metrics, ingestion results, test results, or completed functionality.
+
+Prioritize security, correctness, data integrity, maintainability, and verified integration over implementation speed.
+
+**The ultimate objective is a genuinely functional, secure client-facing knowledge management panel integrated with the existing Ivan Chatbot—not just a dashboard that looks complete.**
+</USER_REQUEST>
+<ADDITIONAL_METADATA>
+The current local time is: 2026-10-15T13:19:03+05:30.
+
+The user's current state is as follows:
+Active Document: c:\Users\Anish\Desktop\Ivan Chatbot (3)\Ivan Chatbot\frontend\chat.js (LANGUAGE_JAVASCRIPT)
+Cursor is on line: 1
+Other open documents:
+- c:\Users\Anish\Desktop\Ivan Chatbot (3)\Ivan Chatbot\chat_request.json (LANGUAGE_JSON)
+- c:\Users\Anish\Desktop\Ivan Chatbot (3)\Ivan Chatbot\app\intelligence\prompts.py (LANGUAGE_PYTHON)
+- c:\Users\Anish\Desktop\Ivan Chatbot (3)\Ivan Chatbot\app\intelligence\schemas.py (LANGUAGE_PYTHON)
+- c:\Users\Anish\Desktop\Ivan Chatbot (3)\Ivan Chatbot\frontend\chat.js (LANGUAGE_JAVASCRIPT)
+</ADDITIONAL_METADATA>
+<USER_SETTINGS_CHANGE>
+The user changed setting `Model Selection` from Gemini 3.8 Flash (Medium) to Claude Sonnet 4.6 (Thinking). No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.
+</USER_SETTINGS_CHANGE>
