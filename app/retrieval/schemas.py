@@ -57,3 +57,43 @@ class RerankerStrategy(str, Enum):
     NONE = "none"
     RECIPROCAL_RANK_FUSION = "rrf"
     SCORE_NORMALIZATION = "normalize"
+
+
+class EvaluationQuery(BaseModel):
+    """Single query in the evaluation dataset."""
+    query_text: str
+    expected_document: str
+    expected_knowledge_base: Optional[str] = None
+    expected_section: Optional[str] = None
+    expected_subsection: Optional[str] = None
+    expected_chunk_id: Optional[str] = None
+    query_category: Optional[str] = None  # For grouping queries
+
+
+class EvaluationResult(BaseModel):
+    """Result of evaluating a single query."""
+    query: EvaluationQuery
+    retrieved_at_k5: List[RetrievedEvidence] = Field(default_factory=list)
+    retrieved_at_k10: List[RetrievedEvidence] = Field(default_factory=list)
+    found_at_rank_k5: Optional[int] = None  # Rank where expected chunk was found (1-indexed)
+    found_at_rank_k10: Optional[int] = None
+    failure_category: Optional[str] = None  # Categorized failure reason
+    failure_notes: Optional[str] = None
+
+
+class EvaluationMetrics(BaseModel):
+    """Overall evaluation metrics."""
+    total_queries: int
+    recall_at_5: float
+    recall_at_10: float
+    mrr: float  # Mean Reciprocal Rank
+    avg_similarity_score: float
+    failure_categories: Dict[str, int] = Field(default_factory=dict)
+
+
+class EvaluationReport(BaseModel):
+    """Complete evaluation report."""
+    metrics: EvaluationMetrics
+    results: List[EvaluationResult]
+    failures: List[EvaluationResult] = Field(default_factory=list)
+    generated_at: str

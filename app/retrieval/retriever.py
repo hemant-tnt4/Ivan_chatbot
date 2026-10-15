@@ -1,18 +1,18 @@
-from typing import List, Optional, Dict, Any
-from sqlalchemy import select, or_, and_, text
+from typing import List, Optional
+
+from sqlalchemy import and_, not_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db.models import DocumentChunkModel, DocumentModel
 from app.retrieval.embeddings import BaseEmbeddingService
 from app.retrieval.schemas import (
+    RerankerStrategy,
     RetrievalQuery,
-    RetrievalScope,
-    RetrievedEvidence,
     RetrievalResult,
-    RerankerStrategy
+    RetrievedEvidence,
 )
-from app.core.logging import logger
+from app.retrieval.youtube_service import YouTubeEpisode, YouTubePodcastService
 
 
 class Retriever:
@@ -21,10 +21,12 @@ class Retriever:
     def __init__(
         self,
         session: AsyncSession,
-        embedding_service: BaseEmbeddingService
+        embedding_service: BaseEmbeddingService,
+        youtube_service: Optional[YouTubePodcastService] = None
     ):
         self.session = session
         self.embedding_service = embedding_service
+        self.youtube_service = youtube_service or YouTubePodcastService()
 
     async def retrieve(self, query: RetrievalQuery) -> RetrievalResult:
         """
@@ -43,14 +45,6 @@ class Retriever:
         )
 
         evidence = await self._retrieve_evidence(query, query_embedding)
-        fallback_reason = None
-
-        # Keep the former scope/source-type search as a compatibility fallback
-        # when topic routing selects bases that contain no usable evidence.
-        if query.knowledge_base_filters and not evidence:
-            fallback_reason = "no_usable_evidence_in_selected_knowledge_bases"
-            fallback_query = query.model_copy(update={"knowledge_base_filters": None})
-            evidence = await self._retrieve_evidence(fallback_query, query_embedding)
 
         return RetrievalResult(
             query=query.query_text,
@@ -69,8 +63,9 @@ class Retriever:
                 "matched_document_names": list(
                     dict.fromkeys(e.document_name for e in evidence)
                 ),
-                "knowledge_base_fallback_used": fallback_reason is not None,
-                "knowledge_base_fallback_reason": fallback_reason,
+                "knowledge_base_fallback_used": False,
+                "knowledge_base_fallback_reason": None,
+                "minimum_similarity_score": query.min_score,
                 "reranked": query.rerank
             }
         )
@@ -80,17 +75,420 @@ class Retriever:
         query: RetrievalQuery,
         query_embedding: List[float]
     ) -> List[RetrievedEvidence]:
-        """Run filtered vector search and prepare evidence for response generation."""
+        """Run metadata-aware authoritative lookups followed by filtered vector search."""
+        authoritative: List[RetrievedEvidence] = []
+
+        # 1. Exact episode number lookup (e.g. Episode 27, Episode 16, E27)
+        ep_evidence = await self._lookup_exact_episode(query.query_text)
+        if ep_evidence:
+            authoritative.append(ep_evidence)
+
+        # 2. Latest episode lookup (e.g. latest podcast, latest guest, recent show)
+        latest_ep = await self._lookup_latest_episode(query.query_text)
+        if latest_ep and not any(e.chunk_id == latest_ep.chunk_id for e in authoritative):
+            authoritative.append(latest_ep)
+
+        # 3. Latest column lookup (e.g. latest column, most recent column, link to latest column)
+        latest_col = await self._lookup_latest_column(query.query_text)
+        if latest_col and not any(e.chunk_id == latest_col.chunk_id for e in authoritative):
+            authoritative.append(latest_col)
+
+        # 4. Latest blog post lookup (e.g. latest blog, recent article)
+        latest_blog = await self._lookup_latest_blog(query.query_text)
+        if latest_blog and not any(e.chunk_id == latest_blog.chunk_id for e in authoritative):
+            authoritative.append(latest_blog)
+
+        # 5. Standard semantic vector search
         stmt = self._build_search_query(query, query_embedding)
         result = await self.session.execute(stmt)
         chunks = result.scalars().all()
 
-        evidence = self._chunks_to_evidence(chunks, query_embedding)
-        if query.rerank and len(evidence) > 1:
-            evidence = self._rerank(evidence, RerankerStrategy.RECIPROCAL_RANK_FUSION)
+        vector_evidence = self._chunks_to_evidence(chunks, query_embedding)
+        if query.rerank and len(vector_evidence) > 1:
+            vector_evidence = self._rerank(vector_evidence, RerankerStrategy.RECIPROCAL_RANK_FUSION)
         if query.min_score is not None:
-            evidence = [e for e in evidence if e.similarity_score >= query.min_score]
-        return evidence[:query.top_k]
+            vector_evidence = [e for e in vector_evidence if e.similarity_score >= query.min_score]
+
+        # Category isolation: exclude unrelated media recognitions, press releases, or opposite categories
+        import re
+        is_blog_specific = latest_blog is not None or (
+            bool(re.search(r'\b(?:blog|blogs)\b', query.query_text, re.IGNORECASE))
+            and not bool(re.search(r'\b(?:media|recognition|press\s+release|news)\b', query.query_text, re.IGNORECASE))
+        )
+        is_column_specific = latest_col is not None or (
+            bool(re.search(r'\b(?:column|columns)\b', query.query_text, re.IGNORECASE))
+            and not bool(re.search(r'\b(?:media|recognition|press\s+release|news)\b', query.query_text, re.IGNORECASE))
+        )
+        is_podcast_specific = (latest_ep is not None or ep_evidence is not None) or (
+            bool(re.search(r'\b(?:podcast|podcasts|episode|episodes)\b', query.query_text, re.IGNORECASE))
+            and not bool(re.search(r'\b(?:blog|blogs|column|columns)\b', query.query_text, re.IGNORECASE))
+        )
+
+        if is_blog_specific:
+            # Filter out non-blog content (media recognitions, press releases, columns) from vector evidence
+            vector_evidence = [
+                ve for ve in vector_evidence
+                if not (
+                    ve.metadata.get("content_kind") in ("column", "press_release", "media_recognition")
+                    or "/media-recognitions/" in (ve.metadata.get("canonical_url") or "")
+                    or "/press-releases/" in (ve.metadata.get("canonical_url") or "")
+                    or "/in-the-news/" in (ve.metadata.get("canonical_url") or "")
+                    or "/columns/" in (ve.metadata.get("canonical_url") or "")
+                )
+            ]
+        elif is_column_specific:
+            # Filter out non-column content (media recognitions, press releases, blogs) from vector evidence
+            vector_evidence = [
+                ve for ve in vector_evidence
+                if not (
+                    ve.metadata.get("content_kind") in ("blog_post", "press_release", "media_recognition")
+                    or "/media-recognitions/" in (ve.metadata.get("canonical_url") or "")
+                    or "/press-releases/" in (ve.metadata.get("canonical_url") or "")
+                    or "/in-the-news/" in (ve.metadata.get("canonical_url") or "")
+                    or "/blog/" in (ve.metadata.get("canonical_url") or "")
+                )
+            ]
+        elif is_podcast_specific:
+            # Filter out non-podcast content from vector evidence
+            vector_evidence = [
+                ve for ve in vector_evidence
+                if ve.metadata.get("content_kind") == "podcast_episode"
+                or "The Nav Thethi Show" in (ve.document_name or "")
+                or "Podcasts" in (ve.document_name or "")
+                or "The Nav Thethi Show" in (ve.section or "")
+            ]
+
+        # Combine authoritative records (at rank 1) with vector evidence, deduplicated by chunk_id and content
+        combined = list(authoritative)
+        seen_ids = {e.chunk_id for e in combined}
+        seen_content = {" ".join(e.content.split()) for e in combined if e.content}
+        for ve in vector_evidence:
+            content_norm = " ".join(ve.content.split()) if ve.content else ""
+            if ve.chunk_id not in seen_ids and (not content_norm or content_norm not in seen_content):
+                seen_ids.add(ve.chunk_id)
+                if content_norm:
+                    seen_content.add(content_norm)
+                combined.append(ve)
+
+        return combined[:query.top_k]
+
+    async def _lookup_exact_episode(self, query_text: str) -> Optional[RetrievedEvidence]:
+        """Looks up exact podcast episode by episode number using structured metadata or heading."""
+        import re
+        m = re.search(r'\b(?:episode|ep|e|number)\s*[:#]?\s*(\d+)\b', query_text, re.IGNORECASE)
+        if not m:
+            m = re.search(r'^\s*E\s*(\d+)\b', query_text, re.IGNORECASE)
+        if not m and re.match(r'^\s*(\d+)\.?\s*$', query_text):
+            m = re.match(r'^\s*(\d+)\.?\s*$', query_text)
+
+        if not m:
+            return None
+
+        ep_num = int(m.group(1))
+        stmt = (
+            select(DocumentChunkModel)
+            .options(selectinload(DocumentChunkModel.document))
+            .where(
+                or_(
+                    DocumentChunkModel.chunk_metadata["content_kind"].astext == "podcast_episode",
+                    DocumentChunkModel.heading_path.ilike("%Episode%")
+                )
+            )
+            .where(
+                or_(
+                    DocumentChunkModel.chunk_metadata["episode_number"].astext == str(ep_num),
+                    DocumentChunkModel.chunk_metadata["episode_number_normalized"].astext == str(ep_num),
+                    DocumentChunkModel.heading_path.ilike(f"%Episode {ep_num}:%"),
+                    DocumentChunkModel.heading_path.ilike(f"%Episode {ep_num} %"),
+                    DocumentChunkModel.content.ilike(f"%Episode {ep_num}:%")
+                )
+            )
+            .order_by(DocumentChunkModel.chunk_index.asc())
+            .limit(1)
+        )
+        res = await self.session.execute(stmt)
+        chunk = res.scalar_one_or_none()
+        if chunk:
+            ev = self._chunk_to_authoritative_evidence(chunk, score=1.0)
+            if not ev.metadata.get("title") and ev.metadata.get("episode_title"):
+                ev.metadata["title"] = ev.metadata.get("episode_title")
+            return ev
+
+        # Fallback to live YouTube episode lookup by episode number if not in DB
+        if self.youtube_service:
+            try:
+                live_ep = await self.youtube_service.get_episode_by_number(ep_num)
+                if live_ep:
+                    return self._youtube_episode_to_evidence(live_ep)
+            except Exception as e:
+                import logging
+                logging.getLogger(__name__).warning(f"Error looking up episode {ep_num} on YouTube: {e}")
+
+        return None
+
+    async def _lookup_latest_episode(self, query_text: str) -> Optional[RetrievedEvidence]:
+        """Finds the authoritative latest published podcast episode using live YouTube discovery with DB fallback."""
+        import re
+        is_latest_episode_query = bool(re.search(
+            r'\b(?:latest|most\s+recent|newest|recent|last)\b[^\.\?\!]*\b(?:episode|episodes|podcast|podcasts|show|interview)\b|\b(?:who\s+(?:is|was)\s+(?:the\s+)?(?:latest|last|most\s+recent|recent)\s+guest)\b|\b(?:last\s+guest|recent\s+guest)\b|\b(?:and\s+the\s+recent\s+one\??)\b|\b(?:give\s+me\s+the\s+(?:direct\s+)?link\s+to\s+the\s+latest\s+podcast)\b|\b(?:what\s+was\s+the\s+latest\s+episode\s+about)\b|\b(?:direct\s+link\s+to\s+the\s+latest\s+(?:episode|podcast))\b',
+            query_text,
+            re.IGNORECASE
+        ))
+        if not is_latest_episode_query:
+            return None
+
+        # 1. Attempt live resolution from YouTube
+        live_ep: Optional[YouTubeEpisode] = None
+        if self.youtube_service:
+            try:
+                live_ep = await self.youtube_service.get_latest_podcast_episode()
+            except Exception as e:
+                import logging
+                logging.getLogger(__name__).warning(f"Live YouTube podcast resolution failed: {e}")
+
+        if live_ep:
+            # Check if this live episode is already indexed in PostgreSQL
+            conditions = []
+            if live_ep.video_id:
+                conditions.append(DocumentChunkModel.chunk_metadata["watch_url"].astext.ilike(f"%{live_ep.video_id}%"))
+                conditions.append(DocumentChunkModel.chunk_metadata["canonical_url"].astext.ilike(f"%{live_ep.video_id}%"))
+            if live_ep.episode_number:
+                conditions.append(DocumentChunkModel.chunk_metadata["episode_number"].astext == str(live_ep.episode_number))
+                conditions.append(DocumentChunkModel.chunk_metadata["episode_number_normalized"].astext == str(live_ep.episode_number))
+
+            if conditions:
+                stmt = (
+                    select(DocumentChunkModel)
+                    .options(selectinload(DocumentChunkModel.document))
+                    .where(
+                        DocumentChunkModel.chunk_metadata["content_kind"].astext == "podcast_episode",
+                        or_(*conditions)
+                    )
+                    .order_by(DocumentChunkModel.chunk_index.asc())
+                    .limit(1)
+                )
+                res = await self.session.execute(stmt)
+                chunk = res.scalar_one_or_none()
+                if chunk:
+                    evidence = self._chunk_to_authoritative_evidence(chunk, score=1.0)
+                    evidence.metadata["live_verified"] = True
+                    evidence.metadata["live_source"] = live_ep.live_source
+                    if live_ep.title:
+                        evidence.metadata["title"] = live_ep.title
+                    if live_ep.canonical_url:
+                        evidence.metadata["canonical_url"] = live_ep.canonical_url
+                        evidence.metadata["watch_url"] = live_ep.canonical_url
+                    if live_ep.published_date:
+                        evidence.metadata["publication_date"] = live_ep.published_date
+                    if live_ep.description and len(live_ep.description) > len(evidence.content):
+                        evidence.content = (
+                            f"#### Episode {live_ep.episode_number or evidence.metadata.get('episode_number')}: {live_ep.title}\n\n"
+                            f"- **Show:** The Nav Thethi Show\n"
+                            f"- **Episode Number:** {live_ep.episode_number or evidence.metadata.get('episode_number')}\n"
+                            f"- **Publication Date:** {live_ep.published_date}\n"
+                            f"- **Guest:** {live_ep.guest_name or evidence.metadata.get('guest_name')}"
+                            + (f", {live_ep.guest_role}" if live_ep.guest_role else "") + "\n"
+                            f"- **Direct Watch URL:** [Watch on YouTube]({live_ep.canonical_url})\n\n"
+                            f"{live_ep.description}"
+                        )
+                    return evidence
+
+            # Brand new episode on YouTube not yet indexed in database
+            return self._youtube_episode_to_evidence(live_ep)
+
+        # 2. Fallback to existing verified podcast archive in PostgreSQL
+        return await self._lookup_latest_episode_from_db()
+
+    def _youtube_episode_to_evidence(self, live_ep: YouTubeEpisode) -> RetrievedEvidence:
+        """Convert a live YouTube episode into a RetrievedEvidence object."""
+        guest_display = live_ep.guest_name or "Special Guest"
+        if live_ep.guest_role:
+            guest_display += f", {live_ep.guest_role}"
+
+        ep_num_str = str(live_ep.episode_number) if live_ep.episode_number is not None else "Latest"
+
+        content_str = (
+            f"#### Episode {ep_num_str}: {live_ep.title}\n\n"
+            f"- **Show:** The Nav Thethi Show\n"
+            f"- **Episode Number:** {ep_num_str}\n"
+            f"- **Publication Date:** {live_ep.published_date}\n"
+            f"- **Guest:** {guest_display}\n"
+            f"- **Direct Watch URL:** [Watch on YouTube]({live_ep.canonical_url})\n\n"
+            f"{live_ep.description}"
+        )
+
+        return RetrievedEvidence(
+            chunk_id=f"youtube-live-{live_ep.video_id}",
+            document_id=f"youtube-doc-{live_ep.video_id}",
+            document_name="The Nav Thethi Show (YouTube Live)",
+            content=content_str,
+            similarity_score=1.0,
+            token_count=len(content_str.split()),
+            source_type="PUBLISHED_CONTENT",
+            scope_type="shared",
+            section="The Nav Thethi Show",
+            heading_path=f"The Nav Thethi Show > Episode {ep_num_str}",
+            metadata={
+                "content_kind": "podcast_episode",
+                "title": live_ep.title,
+                "episode_number": live_ep.episode_number,
+                "guest_name": live_ep.guest_name,
+                "guest_role": live_ep.guest_role,
+                "publication_date": live_ep.published_date,
+                "canonical_url": live_ep.canonical_url,
+                "watch_url": live_ep.canonical_url,
+                "live_verified": True,
+                "live_source": live_ep.live_source,
+                "video_id": live_ep.video_id
+            }
+        )
+
+    async def _lookup_latest_episode_from_db(self) -> Optional[RetrievedEvidence]:
+        """Fallback lookup for the latest podcast episode using PostgreSQL indexed records."""
+        stmt = (
+            select(DocumentChunkModel)
+            .options(selectinload(DocumentChunkModel.document))
+            .where(
+                DocumentChunkModel.chunk_metadata["content_kind"].astext == "podcast_episode"
+            )
+            .where(
+                DocumentChunkModel.chunk_metadata["publication_date"].astext.isnot(None),
+                DocumentChunkModel.chunk_metadata["publication_date"].astext != ""
+            )
+            .order_by(
+                DocumentChunkModel.chunk_metadata["publication_date"].astext.desc(),
+                DocumentChunkModel.chunk_metadata["episode_number"].astext.desc().nullslast(),
+                DocumentChunkModel.chunk_metadata["raw_publication_date"].astext.desc().nullslast(),
+                DocumentChunkModel.chunk_index.asc()
+            )
+            .limit(1)
+        )
+        res = await self.session.execute(stmt)
+        chunk = res.scalar_one_or_none()
+        if chunk:
+            evidence = self._chunk_to_authoritative_evidence(chunk, score=1.0)
+            evidence.metadata["live_verified"] = False
+            evidence.metadata["live_source"] = "database_archive"
+            return evidence
+        return None
+
+
+    async def _lookup_latest_column(self, query_text: str) -> Optional[RetrievedEvidence]:
+        """Finds the authoritative newest published column using official publication dates."""
+        import re
+        is_latest_column_query = bool(re.search(
+            r'\b(?:latest|most\s+recent|newest|recent|last)\b[^\.\?\!]*\b(?:column|columns)\b|\b(?:give\s+me\s+the\s+(?:direct\s+)?link\s+to\s+the\s+latest\s+column)\b|\b(?:summarize\s+that\s+column|summarize\s+the\s+latest\s+column)\b',
+            query_text,
+            re.IGNORECASE
+        ))
+        if not is_latest_column_query:
+            return None
+
+        stmt = (
+            select(DocumentChunkModel)
+            .options(selectinload(DocumentChunkModel.document))
+            .where(
+                or_(
+                    DocumentChunkModel.chunk_metadata["content_kind"].astext == "column",
+                    DocumentChunkModel.chunk_metadata["canonical_url"].astext.ilike("%/columns/%")
+                )
+            )
+            .where(
+                and_(
+                    not_(DocumentChunkModel.chunk_metadata["canonical_url"].astext.ilike("%/media-recognitions/%")),
+                    not_(DocumentChunkModel.chunk_metadata["canonical_url"].astext.ilike("%/press-releases/%")),
+                    not_(DocumentChunkModel.chunk_metadata["canonical_url"].astext.ilike("%/in-the-news/%")),
+                    not_(DocumentChunkModel.chunk_metadata["canonical_url"].astext.ilike("%/blog/%"))
+                )
+            )
+            .where(
+                DocumentChunkModel.chunk_metadata["publication_date"].astext.isnot(None),
+                DocumentChunkModel.chunk_metadata["publication_date"].astext != ""
+            )
+            .order_by(
+                DocumentChunkModel.chunk_metadata["publication_date"].astext.desc(),
+                DocumentChunkModel.chunk_metadata["raw_publication_date"].astext.desc().nullslast(),
+                DocumentChunkModel.chunk_index.asc(),
+                DocumentChunkModel.chunk_metadata["canonical_url"].astext.asc()
+            )
+            .limit(1)
+        )
+        res = await self.session.execute(stmt)
+        chunk = res.scalar_one_or_none()
+        if chunk:
+            return self._chunk_to_authoritative_evidence(chunk, score=1.0)
+        return None
+
+    async def _lookup_latest_blog(self, query_text: str) -> Optional[RetrievedEvidence]:
+        """Finds the authoritative newest published blog post using official publication dates."""
+        import re
+        is_latest_blog_query = bool(re.search(
+            r'\b(?:latest|most\s+recent|newest|recent|last)\b[^\.\?\!]*\b(?:blog|blogs|blog\s+posts?|articles?|posts?)\b|\b(?:give\s+me\s+the\s+(?:direct\s+)?link\s+to\s+the\s+latest\s+(?:blog|article|post))\b|\b(?:summarize\s+that\s+blog|summarize\s+the\s+latest\s+blog)\b',
+            query_text,
+            re.IGNORECASE
+        ))
+        # If query is specifically about columns, do not treat as blog
+        if re.search(r'\b(?:column|columns)\b', query_text, re.IGNORECASE):
+            return None
+        # If query is specifically about podcasts/episodes, do not treat as blog
+        if re.search(r'\b(?:episode|episodes|podcast|podcasts|show|guest)\b', query_text, re.IGNORECASE):
+            return None
+
+        if not is_latest_blog_query:
+            return None
+
+        stmt = (
+            select(DocumentChunkModel)
+            .options(selectinload(DocumentChunkModel.document))
+            .where(
+                or_(
+                    DocumentChunkModel.chunk_metadata["content_kind"].astext == "blog_post",
+                    DocumentChunkModel.chunk_metadata["canonical_url"].astext.ilike("%/blog/%")
+                )
+            )
+            .where(
+                and_(
+                    not_(DocumentChunkModel.chunk_metadata["canonical_url"].astext.ilike("%/media-recognitions/%")),
+                    not_(DocumentChunkModel.chunk_metadata["canonical_url"].astext.ilike("%/press-releases/%")),
+                    not_(DocumentChunkModel.chunk_metadata["canonical_url"].astext.ilike("%/in-the-news/%")),
+                    not_(DocumentChunkModel.chunk_metadata["canonical_url"].astext.ilike("%/columns/%"))
+                )
+            )
+            .where(
+                DocumentChunkModel.chunk_metadata["publication_date"].astext.isnot(None),
+                DocumentChunkModel.chunk_metadata["publication_date"].astext != ""
+            )
+            .order_by(
+                DocumentChunkModel.chunk_metadata["publication_date"].astext.desc(),
+                DocumentChunkModel.chunk_metadata["raw_publication_date"].astext.desc().nullslast(),
+                DocumentChunkModel.chunk_index.asc(),
+                DocumentChunkModel.chunk_metadata["canonical_url"].astext.asc()
+            )
+            .limit(1)
+        )
+        res = await self.session.execute(stmt)
+        chunk = res.scalar_one_or_none()
+        if chunk:
+            return self._chunk_to_authoritative_evidence(chunk, score=1.0)
+        return None
+
+    def _chunk_to_authoritative_evidence(self, chunk: DocumentChunkModel, score: float = 1.0) -> RetrievedEvidence:
+        """Converts chunk model to high-priority authoritative evidence."""
+        return RetrievedEvidence(
+            chunk_id=str(chunk.id),
+            document_id=str(chunk.document_id),
+            document_name=chunk.document.name if chunk.document else "Knowledge Base",
+            content=chunk.content,
+            heading_path=chunk.heading_path,
+            section=chunk.section,
+            subsection=chunk.subsection,
+            source_type=chunk.source_type,
+            scope_type=chunk.scope_type,
+            persona_id=chunk.persona_id,
+            token_count=chunk.token_count,
+            similarity_score=score,
+            metadata=chunk.chunk_metadata
+        )
 
     def _build_search_query(self, query: RetrievalQuery, query_embedding: List[float]):
         """Build SQLAlchemy query with metadata filters and vector similarity."""

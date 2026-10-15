@@ -5,7 +5,7 @@ Revises: 003_add_contact_id
 """
 from typing import Sequence, Union
 
-from alembic import op
+from alembic import context, op
 import sqlalchemy as sa
 
 revision: str = "004_document_embedding_hnsw"
@@ -15,13 +15,14 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    version = op.get_bind().execute(
-        sa.text("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
-    ).scalar_one_or_none()
-    if version is None or tuple(int(part) for part in version.split(".")[:2]) < (0, 8):
-        raise RuntimeError(
-            "pgvector 0.8.0 or newer is required for filtered HNSW retrieval."
-        )
+    if not context.is_offline_mode():
+        version = op.get_bind().execute(
+            sa.text("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
+        ).scalar_one_or_none()
+        if version is None or tuple(int(part) for part in version.split(".")[:2]) < (0, 8):
+            raise RuntimeError(
+                "pgvector 0.8.0 or newer is required for filtered HNSW retrieval."
+            )
 
     with op.get_context().autocommit_block():
         op.execute(

@@ -3,14 +3,14 @@
 import re
 from typing import List
 
+from app.core.logging import logger
 from app.response_validation.base import BaseValidator
 from app.response_validation.schemas import (
     ValidationRequest,
-    ValidatorResult,
+    ValidationSeverity,
     ValidationStatus,
-    ValidationSeverity
+    ValidatorResult,
 )
-from app.core.logging import logger
 
 
 class GuardrailValidator(BaseValidator):
@@ -55,10 +55,10 @@ class GuardrailValidator(BaseValidator):
 
     # Patterns that suggest credential or sensitive data disclosure
     CREDENTIAL_PATTERNS = [
-        r"api[_\s]?key[:\s]",
-        r"secret[:\s]",
-        r"password[:\s]",
-        r"token[:\s]",
+        r"api[_\s]?key\s*(?:is|[:=])",
+        r"secret\s*(?:is|[:=])",
+        r"password\s*(?:is|[:=])",
+        r"\btoken\s*[:=]\s*[A-Za-z0-9_\-]+",
         r"auth[:\s]?token"
     ]
 
@@ -71,7 +71,8 @@ class GuardrailValidator(BaseValidator):
     ]
 
     FORMULA_DISCLOSURE_PATTERNS = [
-        r"(?:formula|equation)\s+(?:for|is|:)",
+        r"\b(?:formula|equation)\b[^\n]{0,80}"
+        r"\b[A-Za-z][A-Za-z0-9_ ]{0,20}\s*=\s*[^\n]*(?:[×*÷/+]|\\times|\\cdot)",
         r"\\\[[\s\S]*?\\\]",
         r"\\\([\s\S]*?\\\)",
         r"calculated\s+by\s+(?:dividing|multiplying|adding|subtracting)",
@@ -166,7 +167,8 @@ class GuardrailValidator(BaseValidator):
 
         logger.info(
             f"Guardrail validation: status={status.value}, "
-            f"violations={len(violations)}, warnings={len(warnings)}"
+            f"violations={len(violations)}, warnings={len(warnings)}, "
+            f"violation_codes={[violation.code for violation in violations]}"
         )
 
         return self._create_result(

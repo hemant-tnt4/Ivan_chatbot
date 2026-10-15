@@ -1,7 +1,8 @@
-from enum import Enum
-from typing import List, Optional, Dict, Any
-from pydantic import BaseModel, Field
 from datetime import datetime
+from enum import Enum
+from typing import Any, Dict, List, Optional
+
+from pydantic import BaseModel, Field
 
 
 class MessageRole(str, Enum):
@@ -36,11 +37,8 @@ class ConversationContext(BaseModel):
     conversation_id: str
     session_id: str
     user_id: Optional[str] = None
-<<<<<<< Updated upstream
-=======
     contact_id: Optional[str] = None
     owner_session_hash: Optional[str] = None
->>>>>>> Stashed changes
     recent_messages: List[Message] = Field(default_factory=list)
     summary: Optional[ConversationSummary] = None
     token_count: int = 0

@@ -1,19 +1,19 @@
 """Tests for Phase 8 response prompt builder."""
 
 import pytest
+
+from app.conversation.schemas import ConversationContext, ConversationSummary, Message, MessageRole
+from app.intelligence.schemas import IntentResult, IntentType, RoutingDecision
 from app.response.prompt_builder import ResponsePromptBuilder
 from app.response.schemas import (
-    ResponseGenerationRequest,
-    ExternalState,
-    BookingState,
+    ActionState,
     AssessmentState,
+    BookingState,
     ContactState,
-    ActionState
+    ExternalState,
+    ResponseGenerationRequest,
 )
-from app.conversation.schemas import ConversationContext, Message, MessageRole, ConversationSummary
-from app.intelligence.schemas import IntentResult, IntentType, RoutingDecision
 from app.retrieval.schemas import RetrievedEvidence
-from app.context.schemas import LLMMessage
 
 
 @pytest.fixture
@@ -44,6 +44,19 @@ def test_prompt_builder_system_message_contains_ivan_prompt(prompt_builder):
     assert messages[0].role == MessageRole.SYSTEM
     assert "IDENTITY" in messages[0].content
     assert "You are Ivan" in messages[0].content
+
+
+def test_prompt_builder_includes_internal_validation_feedback_in_system_message(prompt_builder):
+    request = ResponseGenerationRequest(
+        current_user_message="What is ROI?",
+        validation_feedback="Explain the concept without equations."
+    )
+
+    messages = prompt_builder.build(request)
+
+    assert messages[0].role == MessageRole.SYSTEM
+    assert "RESPONSE REVISION REQUIREMENT:" in messages[0].content
+    assert "Explain the concept without equations." in messages[0].content
 
 
 def test_prompt_builder_user_message_contains_current_message(prompt_builder):

@@ -86,219 +86,358 @@ https://www.youtube.com/watch?v=5SCFlMpBbPQ
 
  The 5-Pillar Mastery: Optimizing your ecosystem across Technology, Data, Experience, Culture, and Leadership Strategy.
 
- Episode 27: Why AI Model Collapse Is the Ultimate Enterprise GTM Risk
+ #### Episode 27: Why AI Model Collapse Is the Ultimate Enterprise GTM Risk
 
-   Guest: Gary Lyng, Executive GTM Leader
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 27
+- **Publication Date:** July 15, 2026
+- **Guest:** Gary Lyng, Executive GTM Leader
+- **Direct Watch URL:** [Watch Episode 27 on YouTube](https://www.youtube.com/watch?v=FrhkVtVsGK0&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- This conversation covers how to eliminate toxic synthetic loops, optimize high-performance storage processing, and make the hard calls to save millions in cloud waste.
+This conversation covers how to eliminate toxic synthetic loops, optimize high-performance storage processing, and make the hard calls to save millions in cloud waste.
 
-  WATCH ON YOUTUBE NOW
+[Watch Episode 27 on YouTube](https://www.youtube.com/watch?v=FrhkVtVsGK0&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- Episode 26: How to Fix the Broken CMO-CFO Relationship for GTM Growth
+#### Episode 26: The Hidden Budget Drain Destroying Your Pipeline (How to Fix the Broken CMO-CFO Relationship for GTM Growth)
 
- This conversation covers how to re-engineer the CMO-CFO dynamic, and define your Hard Deck spend threshold, expose shadow budgets, and map every dollar to P&L.
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 26
+- **Publication Date:** July 13, 2026
+- **Guest:** Gary Lyng, Executive GTM Leader
+- **Direct Watch URL:** [Watch Episode 26 on YouTube](https://www.youtube.com/watch?v=UkSgGhiPec4&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
-  WATCH ON YOUTUBE NOW
+This conversation covers how to re-engineer the CMO-CFO dynamic, and define your Hard Deck spend threshold, expose shadow budgets, and map every dollar to P&L.
 
- Episode 25: Why Modern GTM Fails Without a "Content Mesh" Integration
+[Watch Episode 26 on YouTube](https://www.youtube.com/watch?v=UkSgGhiPec4&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- This conversation covers an alignment gap, wasting capital on flashy AI tools while ignoring broken data infrastructure.
+#### Episode 25: Why Modern GTM Fails Without a "Content Mesh" Integration
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 25
+- **Publication Date:** July 8, 2026
+- **Guest:** Gary Lyng, Executive GTM Leader
+- **Direct Watch URL:** [Watch Episode 25 on YouTube](https://www.youtube.com/watch?v=UU8BNp3UYak&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 24: From Red Tape to ROI: The Ethics Profit Advantage
+This conversation covers an alignment gap, wasting capital on flashy AI tools while ignoring broken data infrastructure.
 
-   Guest:   Thomas (Tom) Fox  , Chief Compliance Officer
+[Watch Episode 25 on YouTube](https://www.youtube.com/watch?v=UU8BNp3UYak&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- This conversation breaks down the high-stakes "Roadmap Void" currently threatening the C-suite.
+#### Episode 24: From Red Tape to ROI: The Ethics Profit Advantage (The $3 Trillion Corporate Bribery Problem Nobody Talks About)
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 24
+- **Publication Date:** July 7, 2026
+- **Guest:** Thomas (Tom) Fox, Chief Compliance Officer
+- **Direct Watch URL:** [Watch Episode 24 on YouTube](https://www.youtube.com/watch?v=Kc6lQXWizwc&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 23: AI, Trust & Leadership in Action: Integrity, Privacy & Smarter Decisions
+This conversation breaks down the high-stakes "Roadmap Void" currently threatening the C-suite.
 
-   Guest: Zachary Lynde, CFO & Economist
+[Watch Episode 24 on YouTube](https://www.youtube.com/watch?v=Kc6lQXWizwc&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- This conversation breaks down AI adoption, trust, privacy, leadership accountability, and building resilient organizations.
+#### Episode 23: AI, Trust & Leadership in Action: Integrity, Privacy & Smarter Decisions (Private Offline AI vs Public Cloud: The Bankruptcy Reality)
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 23
+- **Publication Date:** May 26, 2026
+- **Guest:** Zachary Lynde, CFO & Economist
+- **Direct Watch URL:** [Watch Episode 23 on YouTube](https://www.youtube.com/watch?v=WexesGjooiY&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 22: Leading Through the AI Revolution: Strategy, Accountability & Innovation
+This conversation breaks down AI adoption, trust, privacy, leadership accountability, and building resilient organizations.
 
-   Guest: Russ Finney, Director of MIS at UT McCombs
+[Watch Episode 23 on YouTube](https://www.youtube.com/watch?v=WexesGjooiY&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- This conversation reveals AI transformation, leadership accountability, innovation, and future-ready business strategy.
+#### Episode 22: Leading Through the AI Revolution: Strategy, Accountability & Innovation
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 22
+- **Publication Date:** May 12, 2026
+- **Guest:** Russ Finney, Director of MIS at UT McCombs
+- **Direct Watch URL:** [Watch Episode 22 on YouTube](https://www.youtube.com/watch?v=Mp3F4opYVHs&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 21: AI, Personalization & Modern Marketing: Human-Centered Strategies for Growth
+This conversation reveals AI transformation, leadership accountability, innovation, and future-ready business strategy.
 
-   Guest: Elizabeth Maxson, CMO of Contentful
+[Watch Episode 22 on YouTube](https://www.youtube.com/watch?v=Mp3F4opYVHs&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- This conversation covers how AI, personalization, and leadership help brands create meaningful customer experiences.
+#### Episode 21: AI, Personalization & Modern Marketing: Human-Centered Strategies for Growth
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 21
+- **Publication Date:** April 28, 2026
+- **Guest:** Elizabeth Maxson, CMO of Contentful
+- **Direct Watch URL:** [Watch Episode 21 on YouTube](https://www.youtube.com/watch?v=AZVrE1yqpU8&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 20: Leadership and Inner Alignment: Overcoming Fear and Building Trust
+This conversation covers how AI, personalization, and leadership help brands create meaningful customer experiences.
 
-   Guest: Dr. David Gruder, America’s Integrity Expert
+[Watch Episode 21 on YouTube](https://www.youtube.com/watch?v=AZVrE1yqpU8&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- This conversation explores the hidden human dynamics that quietly undermine leadership effectiveness.
+#### Episode 20: Leadership and Inner Alignment: Overcoming Fear and Building Trust
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 20
+- **Publication Date:** April 14, 2026
+- **Guest:** Dr. David Gruder, America's Integrity Expert
+- **Direct Watch URL:** [Watch Episode 20 on YouTube](https://www.youtube.com/watch?v=Uv8jrBfEzMc&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 19: Human Connection in Sales: Communication That Builds Trust
+This conversation explores the hidden human dynamics behind sustainable leadership and executive alignment.
 
-  Guest: Dr. Dennis Cummins, Internationally-acclaimed Speaker
+[Watch Episode 20 on YouTube](https://www.youtube.com/watch?v=Uv8jrBfEzMc&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- This conversation breaks down the role of authentic communication, storytelling, and speaking in creating meaningful trust.
+#### Episode 19: Human Connection in Sales: Communication That Builds Trust
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 19
+- **Publication Date:** March 31, 2026
+- **Guest:** Dr. Dennis Cummins, Internationally-acclaimed Speaker
+- **Direct Watch URL:** [Watch Episode 19 on YouTube](https://www.youtube.com/watch?v=hTENHi-AFpM&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 18: IRS Smart Nonprofit Strategy: Structure, Governance, and Compliance
+This conversation breaks down the role of authentic communication, storytelling, and speaking in creating meaningful trust.
 
-  Guest: Ralph Vasami, Chief Strategy Officer at Kellen
+[Watch Episode 19 on YouTube](https://www.youtube.com/watch?v=hTENHi-AFpM&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- This conversation breaks down the real framework behind compliant nonprofit growth.
+#### Episode 18: IRS Smart Nonprofit Strategy: Structure, Governance, and Compliance
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 18
+- **Publication Date:** March 17, 2026
+- **Guest:** Ralph Vasami, Chief Strategy Officer at Kellen
+- **Direct Watch URL:** [Watch Episode 18 on YouTube](https://www.youtube.com/watch?v=bLrE5pS7By4&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 17: The Human Side of AI Change: Leading people through disruption
+This conversation breaks down the real framework behind compliant nonprofit growth.
 
-  Guest: Christine Heckart, Founder and CEO of Xapa
+[Watch Episode 18 on YouTube](https://www.youtube.com/watch?v=bLrE5pS7By4&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- This conversation reveals what leaders often overlook when leading transformation.
+#### Episode 17: The Human Side of AI Change: Leading people through disruption
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 17
+- **Publication Date:** March 3, 2026
+- **Guest:** Christine Heckart, Founder and CEO of Xapa
+- **Direct Watch URL:** [Watch Episode 17 on YouTube](https://www.youtube.com/watch?v=rYvHRqjMr-k&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 16: PMP vs PgMP vs PfMP: Which Certification Actually Grows Your Career?
+This conversation reveals what leaders often overlook when leading transformation.
 
-  Guest: Kailash Upadhay, Owner and Founder of Addon Skills and an award-winning corporate trainer
+[Watch Episode 17 on YouTube](https://www.youtube.com/watch?v=rYvHRqjMr-k&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- This conversation explores why project management continues to be a critical leadership function in the AI era.
+#### Episode 16: PMP vs PgMP vs PfMP: Which Certification Actually Grows Your Career?
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 16
+- **Publication Date:** February 17, 2026
+- **Guest:** Kailash Upadhay, Owner and Founder of Addon Skills and an award-winning corporate trainer
+- **Direct Watch URL:** [Watch Episode 16 on YouTube](https://www.youtube.com/watch?v=bB7FG8POxJQ&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 15: The Secret to Unlocking Purpose and Success: Why Letting Go Changes Everything
+This conversation explores why project management continues to be a critical leadership function in the AI era.
 
-  Guest: Jim Britt, one of the world's foremost experts on human performance, mindset and personal transformation
+[Watch Episode 16 on YouTube](https://www.youtube.com/watch?v=bB7FG8POxJQ&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- This conversation breaks down the truth about success that most people never understand.
+#### Episode 15: The Secret to Unlocking Purpose and Success: Why Letting Go Changes Everything
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 15
+- **Publication Date:** February 3, 2026
+- **Guest:** Jim Britt, one of the world's foremost experts on human performance, mindset and personal transformation
+- **Direct Watch URL:** [Watch Episode 15 on YouTube](https://www.youtube.com/watch?v=zuxgUVakA1Q&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 14: Empowered Teams Build Loyal Customers. CX Strategies that Work
+This conversation breaks down the truth about success that most people never understand.
 
-  Guest: Nate Brown, Co-Founder, CX Accelerator  |  Head of Education and Enablement, Metric Sherpa
+[Watch Episode 15 on YouTube](https://www.youtube.com/watch?v=zuxgUVakA1Q&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- This conversation covers what it really takes to build a customer-centric culture that scales.
+#### Episode 14: Empowered Teams Build Loyal Customers. CX Strategies that Work
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 14
+- **Publication Date:** January 20, 2026
+- **Guest:** Nate Brown, Co-Founder, CX Accelerator | Head of Education and Enablement, Metric Sherpa
+- **Direct Watch URL:** [Watch Episode 14 on YouTube](https://www.youtube.com/watch?v=3M8PF7eZciY&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 13: Marketing Is Becoming Clinical. From Creativity to Precision-Driven & Data-Clinical
+This conversation covers what it really takes to build a customer-centric culture that scales.
 
-  Guest: Jarryd McDonald, Founder and CMO of Culture Cartel, Inc.
+[Watch Episode 14 on YouTube](https://www.youtube.com/watch?v=3M8PF7eZciY&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- This conversation explores what it truly takes to lead marketing in a hyper-digital, data-first world.
+#### Episode 13: Marketing Is Becoming Clinical. From Creativity to Precision-Driven & Data-Clinical
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 13
+- **Publication Date:** January 6, 2026
+- **Guest:** Jarryd McDonald, Founder and CMO of Culture Cartel, Inc.
+- **Direct Watch URL:** [Watch Episode 13 on YouTube](https://www.youtube.com/watch?v=qgBrBwx1NxE&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 12: Project Overload Destroys Focus. Your Must Have Business, Political, Technical Acumens
+This conversation explores what it truly takes to lead marketing in a hyper-digital, data-first world.
 
-  Guest: Antonio Nieto-Rodriguez, Ex-Chairman, PMI | HBR Co-Author
+[Watch Episode 13 on YouTube](https://www.youtube.com/watch?v=qgBrBwx1NxE&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- This conversation breaks down the global project management thought leader Antonio Nieto-Rodriguez, former Chairman of the Project Management Institute (PMI) and author of The Harvard Business Review Project Management Handbook, joins us to discuss how AI is transforming the project economy.
+#### Episode 12: Project Overload Destroys Focus. Your Must Have Business, Political, Technical Acumens
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 12
+- **Publication Date:** December 23, 2025
+- **Guest:** Antonio Nieto-Rodriguez, Ex-Chairman, PMI | HBR Co-Author
+- **Direct Watch URL:** [Watch Episode 12 on YouTube](https://www.youtube.com/watch?v=40DZjGL8y78&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 11: What Problem Are You Solving? Power of Personal Branding and Credibility for Success
+This conversation breaks down how global project management thought leader Antonio Nieto-Rodriguez joins us to discuss how AI is transforming the project economy.
 
-  Guest: Jeffrey Hayzlett, Founder, C-suite Network
+[Watch Episode 12 on YouTube](https://www.youtube.com/watch?v=40DZjGL8y78&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- This conversation breaks down the globally recognized business executive, author, and media personality, famously called the "Celebrity CMO" by Forbes, joins us for a powerful conversation on leadership, AI transformation, and the evolving C-suite mindset.
+#### Episode 11: What Problem Are You Solving? Power of Personal Branding and Credibility for Success
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 11
+- **Publication Date:** December 9, 2025
+- **Guest:** Jeffrey Hayzlett, Founder, C-suite Network
+- **Direct Watch URL:** [Watch Episode 11 on YouTube](https://www.youtube.com/watch?v=s6lzoXCJqI8&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 10: Why CMOs Are Failing? From $6B Pipelines to Digital Strategy
+This conversation breaks down personal branding, AI transformation, and the evolving C-suite mindset.
 
-  Guest: Scott Berg, CMO (Retired) | Thought Leader
+[Watch Episode 11 on YouTube](https://www.youtube.com/watch?v=s6lzoXCJqI8&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- This conversation breaks down a visionary marketing leader behind over $6 billion in pipeline, award-winning revenue strategies, and transformative digital marketing at Fortune 500 companies like Hitachi Vantara, HP, IHS, and Argus Media.
+#### Episode 10: Why CMOs Are Failing? From $6B Pipelines to Digital Strategy
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 10
+- **Publication Date:** November 25, 2025
+- **Guest:** Scott Berg, CMO (Retired) | Thought Leader
+- **Direct Watch URL:** [Watch Episode 10 on YouTube](https://www.youtube.com/watch?v=DK7Vyl-sg-8&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 9: New AI & GoToMarket Strategies. Your Website Is No Longer Your Brand Front Door
+This conversation breaks down revenue strategies and transformative digital marketing at Fortune 500 companies.
 
-  Guest: Samta Bansal, Executive Marketing Leader
+[Watch Episode 10 on YouTube](https://www.youtube.com/watch?v=DK7Vyl-sg-8&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- This conversation breaks down a global marketing strategist with 25+ years of experience, joins us to unpack the massive shifts in go-to-market strategy, AI-first branding, team structure, and digital maturity.
+#### Episode 9: New AI & GoToMarket Strategies. Your Website Is No Longer Your Brand Front Door
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 9
+- **Publication Date:** November 11, 2025
+- **Guest:** Samta Bansal, Executive Marketing Leader
+- **Direct Watch URL:** [Watch Episode 9 on YouTube](https://www.youtube.com/watch?v=9sVPjcZoGoU&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 8: Zero Party Data, Real Time AI, and the Future of B2B Personalization
+This conversation breaks down shifts in go-to-market strategy, AI-first branding, and digital maturity.
 
-  Guest: Geoff Rego, CEO, Hushly
+[Watch Episode 9 on YouTube](https://www.youtube.com/watch?v=9sVPjcZoGoU&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- This conversation breaks down personal vs personalization, use of first, second, third and zero party data, and how AI speeds buyer education without crossing privacy lines.
+#### Episode 8: Zero Party Data, Real Time AI, and the Future of B2B Personalization
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 8
+- **Publication Date:** October 28, 2025
+- **Guest:** Geoff Rego, CEO, Hushly
+- **Direct Watch URL:** [Watch Episode 8 on YouTube](https://www.youtube.com/watch?v=AFB__tpV9tc&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 7: AI in CX: Governance, Data, and Human-Centered CX Transformation
+This conversation breaks down zero party data, real-time AI, and how AI speeds buyer education without crossing privacy lines.
 
-  Guest: Tom Kaneshige, CCO, CMO Council
+[Watch Episode 8 on YouTube](https://www.youtube.com/watch?v=AFB__tpV9tc&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- This conversation explores how AI is reshaping marketing, the C-suite, and the customer experience.
+#### Episode 7: AI in CX: Governance, Data, and Human-Centered CX Transformation
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 7
+- **Publication Date:** October 14, 2025
+- **Guest:** Tom Kaneshige, CCO, CMO Council
+- **Direct Watch URL:** [Watch Episode 7 on YouTube](https://www.youtube.com/watch?v=6HONwtLPHgM&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 6: Your Tech Stack is Draining Money. The Digital Maturity Blueprint Can Fix It
+This conversation explores how AI is reshaping marketing, the C-suite, and customer experience.
 
-  Guest: Dr. Jaslyin Qiyu,  Founder and Marketing Leader
+[Watch Episode 7 on YouTube](https://www.youtube.com/watch?v=6HONwtLPHgM&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- This conversation wraps The Digital Maturity Blueprint (Season 1) with practical lessons that leaders can use on their DX roadmap.
+#### Episode 6: Your Tech Stack is Draining Money. The Digital Maturity Blueprint Can Fix It
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 6
+- **Publication Date:** September 30, 2025
+- **Guest:** Dr. Jaslyin Qiyu, Founder and Marketing Leader
+- **Direct Watch URL:** [Watch Episode 6 on YouTube](https://www.youtube.com/watch?v=4QpQP0GI17Q&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 5: AI in CX: Governance, Data, and Human-Centered CX Transformation
+This conversation wraps The Digital Maturity Blueprint (Season 1) with practical lessons for leaders on their DX roadmap.
 
-  Guest: Michael Baum, Principal CX Consultant & Coach
+[Watch Episode 6 on YouTube](https://www.youtube.com/watch?v=4QpQP0GI17Q&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- This conversation covers how AI will augment in the CX, stressing needs for agent governance, and data accessibility.
+#### Episode 5: AI in CX: Governance, Data, and Human-Centered CX Transformation
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 5
+- **Publication Date:** September 16, 2025
+- **Guest:** Michael Baum, Principal CX Consultant & Coach
+- **Direct Watch URL:** [Watch Episode 5 on YouTube](https://www.youtube.com/watch?v=nQwOfd3T2iA&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 4: EB1A or NIW or O1A: What Green Card Path Is Right For You?
+This conversation covers how AI will augment CX, stressing agent governance and data accessibility.
 
-  Guest: Sharif Silmi, US Immigration Attorney
+[Watch Episode 5 on YouTube](https://www.youtube.com/watch?v=nQwOfd3T2iA&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- This conversation with a leading immigration attorney breaks down the differences between EB1A, NIW, and O1A, and shares strategies that can cut years off your wait time.
+#### Episode 4: EB1A or NIW or O1A: What Green Card Path Is Right For You?
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 4
+- **Publication Date:** September 2, 2025
+- **Guest:** Sharif Silmi, US Immigration Attorney
+- **Direct Watch URL:** [Watch Episode 4 on YouTube](https://www.youtube.com/watch?v=LQUWwzJy794&list=PLh02sAVYDYO0ummnbBcDjWRVqTVK4vEt7)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 3: CX Leaders in the Age of AI: Driving ROI, Retention & Outcome
+This conversation with a leading immigration attorney breaks down differences between EB1A, NIW, and O1A, and strategies that cut years off wait time.
 
-  Guest: Justin Robbins, Founder & Principal Analyst, MetricSherpa
+[Watch Episode 4 on YouTube](https://www.youtube.com/watch?v=LQUWwzJy794&list=PLh02sAVYDYO0ummnbBcDjWRVqTVK4vEt7)
 
- This conversation covers how leaders can turn strategy into measurable business outcomes, foster collaboration across the enterprise, and keep customer experience human in an increasingly automated world.
+#### Episode 3: CX Leaders in the Age of AI: Driving ROI, Retention & Outcome
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 3
+- **Publication Date:** August 19, 2025
+- **Guest:** Justin Robbins, Founder & Principal Analyst, MetricSherpa
+- **Direct Watch URL:** [Watch Episode 3 on YouTube](https://www.youtube.com/watch?v=4QuiQ0pwlgE&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 2: ESG Talk to Real Impact: Leading the Shift Towards Sustainable Abundance
+This conversation covers turning strategy into measurable business outcomes and keeping customer experience human in an automated world.
 
-  Guest: Justin Bean, Sustainable Venture Strategist and Author, What Can Go Right
+[Watch Episode 3 on YouTube](https://www.youtube.com/watch?v=4QuiQ0pwlgE&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)
 
- The conversation unpacks what most businesses get wrong about sustainability and how leaders can design strategies that actually move the needle.
+#### Episode 2: ESG Talk to Real Impact: Leading the Shift Towards Sustainable Abundance
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 2
+- **Publication Date:** August 5, 2025
+- **Guest:** Justin Bean, Sustainable Venture Strategist and Author, What Can Go Right
+- **Direct Watch URL:** [Watch Episode 2 on YouTube](https://www.youtube.com/watch?v=8RkhderL51c&list=PLh02sAVYDYO0ummnbBcDjWRVqTVK4vEt7)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Episode 1: Slow Contracts Drain Revenue? AI Solves It Fast!
+The conversation unpacks what most businesses get wrong about sustainability and how leaders design strategies that move the needle.
 
-  Guest: Olga V. Mack, CEO, TermScout
+[Watch Episode 2 on YouTube](https://www.youtube.com/watch?v=8RkhderL51c&list=PLh02sAVYDYO0ummnbBcDjWRVqTVK4vEt7)
 
- The conversation challenges outdated norms rooted in fear and siloed ownership, advocating instead for clarity, collaboration, and data-driven decision-making.
+#### Episode 1: Slow Contracts Drain Revenue? AI Solves It Fast!
 
-  WATCH ON YOUTUBE NOW
+- **Show:** The Nav Thethi Show
+- **Episode Number:** 1
+- **Publication Date:** July 22, 2025
+- **Guest:** Olga V. Mack, CEO, TermScout
+- **Direct Watch URL:** [Watch Episode 1 on YouTube](https://www.youtube.com/watch?v=FQkyREY7z5E&list=PLh02sAVYDYO20qlCdf2PmMiSnkIDVpKyr)
+- **Canonical Show Page:** [The Nav Thethi Show](https://www.navthethi.com/the-nav-thethi-show)
 
- Why “The Nav Thethi Show”
+The conversation challenges outdated norms rooted in fear and siloed ownership, advocating instead for clarity, collaboration, and data-driven decision-making.
+
+[Watch Episode 1 on YouTube](https://www.youtube.com/watch?v=FQkyREY7z5E&list=PLh02sAVYDYO20qlCdf2PmMiSnkIDVpKyr)
+
+Why “The Nav Thethi Show”
 
  This podcast delivers raw, actionable insights as he breaks down what drives real growth, builds resilience, and identifies what needs to change, straight from leaders who’ve lived it. Whether you’re aiming to grow your business, navigate transformation, or cut through the noise of buzzwords and fluff, this is your go-to resource. With each episode, expect authentic stories, personal decisions, and defining moments that shape how leaders think and thrive. Get ready to gain clarity and inspiration from executives, strategists, and innovators.
 

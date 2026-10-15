@@ -28,23 +28,110 @@ from ingestion.schemas import KnowledgeSourceType, ScopeType
 
 
 # ============================================================================
+# Official Seed Registry and Configuration
+# ============================================================================
+
+OFFICIAL_SEED_REGISTRY: List[Dict[str, Any]] = [
+    {
+        "url": "https://www.navthethi.com",
+        "name": "Nav Thethi Main Website",
+        "type": "website",
+        "target_filename": "Website.md",
+        "knowledge_base": "Website Export",
+        "max_depth": 2,
+        "max_pages": 50,
+        "is_seed": True,
+    },
+    {
+        "url": "https://www.navthethi.com/insights",
+        "name": "Nav Thethi Insights & Podcast Listing",
+        "type": "insights",
+        "target_filename": "Website.md",
+        "knowledge_base": "Website Export",
+        "max_depth": 2,
+        "max_pages": 25,
+        "is_seed": True,
+    },
+    {
+        "url": "https://www.navthethi.com/the-nav-thethi-show",
+        "name": "The Nav Thethi Show Official Page",
+        "type": "podcast_show",
+        "target_filename": "Podcasts.md",
+        "knowledge_base": "Podcasts",
+        "max_depth": 2,
+        "max_pages": 30,
+        "is_seed": True,
+    },
+    {
+        "url": "https://go.navthethi.com",
+        "name": "Nav Thethi Link Hub",
+        "type": "link_hub",
+        "target_filename": "Website.md",
+        "knowledge_base": "Website Export",
+        "max_depth": 1,
+        "max_pages": 10,
+        "is_seed": True,
+    },
+    {
+        "url": "https://www.navthethi.com/blog",
+        "name": "Nav Thethi Blog Archive",
+        "type": "blog_archive",
+        "target_filename": "Website.md",
+        "knowledge_base": "Website Export",
+        "max_depth": 2,
+        "max_pages": 50,
+        "is_seed": True,
+    },
+    {
+        "url": "https://www.navthethi.com/columns",
+        "name": "Nav Thethi Columns Archive",
+        "type": "columns_archive",
+        "target_filename": "Website.md",
+        "knowledge_base": "Website Export",
+        "max_depth": 2,
+        "max_pages": 50,
+        "is_seed": True,
+    },
+    {
+        "url": "https://www.youtube.com/@TheNavThethiShow",
+        "name": "The Nav Thethi Show YouTube Channel",
+        "type": "youtube_channel",
+        "target_filename": "Website.md",
+        "knowledge_base": "Website Export",
+        "max_depth": 1,
+        "max_pages": 1,
+        "is_seed": True,
+    },
+]
+
+DEFAULT_SEED_URLS: List[str] = [s["url"] for s in OFFICIAL_SEED_REGISTRY]
+SOCIAL_OR_LEAF_DOMAINS: Set[str] = {
+    "youtube.com", "youtu.be", "linkedin.com", "x.com", "twitter.com",
+    "instagram.com", "facebook.com"
+}
+
+
+# ============================================================================
 # Schemas
 # ============================================================================
 
 class CrawlConfig(BaseModel):
     """Configuration options for web crawling and scraping."""
-    urls: List[str] = Field(..., description="List of seed URLs to crawl/scrape")
+    urls: List[str] = Field(
+        default_factory=lambda: list(DEFAULT_SEED_URLS),
+        description="List of seed URLs to crawl/scrape (defaults to official Nav Thethi seeds)"
+    )
     max_depth: int = Field(default=1, ge=1, le=5, description="Crawl depth (1 = seed URLs only)")
     max_pages: int = Field(default=20, ge=1, le=200, description="Maximum total pages to scrape")
     allowed_domains: Optional[List[str]] = Field(default=None, description="Allowed domains (defaults to seed domains)")
     request_delay: float = Field(default=0.3, ge=0.0, le=5.0, description="Polite delay between requests (seconds)")
     timeout_seconds: float = Field(default=15.0, ge=3.0, le=60.0, description="HTTP request timeout")
     concurrency: int = Field(default=4, ge=1, le=10, description="Concurrent crawler workers")
-    target_filename: Optional[str] = Field(default=None, description="Output filename in knowledge_base/ (e.g. Scraped_Site.md)")
+    target_filename: Optional[str] = Field(default=None, description="Output filename in knowledge_base/ (e.g. Scraped_Site.md or Website.md)")
     append_mode: bool = Field(default=False, description="Append to target file if it already exists")
     auto_ingest: bool = Field(default=True, description="Immediately ingest into vector database")
     kb_dir: str = Field(default="knowledge_base", description="Target knowledge base directory")
-    min_content_length: int = Field(default=80, description="Minimum characters for a valid page")
+    min_content_length: int = Field(default=50, description="Minimum characters for a valid page")
 
 
 class ScrapedPage(BaseModel):
@@ -125,15 +212,16 @@ class HTMLContentExtractor:
 
         # 3. Locate Main Content Container
         content_container = cls._find_main_container(soup)
-        if not content_container:
-            return None
-
-        # 4. Convert DOM to clean Markdown
-        markdown_body = cls._dom_to_markdown(content_container, base_url)
+        markdown_body = cls._dom_to_markdown(content_container, base_url) if content_container else ""
         clean_markdown = cls._clean_whitespace(markdown_body)
 
+        # 4. If body content is insufficient, attempt metadata and OpenGraph extraction fallback
         if len(clean_markdown.strip()) < 50:
-            return None
+            fallback_md = cls._extract_metadata_fallback(soup, base_url, title)
+            if fallback_md and len(fallback_md.strip()) >= 50:
+                clean_markdown = fallback_md
+            else:
+                return None
 
         return ScrapedPage(
             url=base_url,
@@ -272,10 +360,27 @@ class HTMLContentExtractor:
                 if code_text.strip():
                     lines.append(f"\n```\n{code_text.strip()}\n```\n")
 
+            elif tag_name == "a":
+                a_text = child.get_text(strip=True)
+                href = child.get("href", "").strip()
+                if href:
+                    href = urljoin(base_url, href)
+                    lines.append(f"\n[{a_text or href}]({href})\n")
+                elif a_text:
+                    lines.append(f"\n{a_text}\n")
+
             elif tag_name in ("div", "section", "article"):
-                nested = cls._dom_to_markdown(child, base_url)
-                if nested.strip():
-                    lines.append(nested)
+                btn_link = child.find("a", href=True)
+                classes = child.get("class", [])
+                class_str = " ".join(classes) if isinstance(classes, list) else str(classes)
+                if ("wp-block-button" in class_str or "button" in class_str) and btn_link:
+                    btn_text = btn_link.get_text(strip=True)
+                    btn_href = urljoin(base_url, btn_link["href"].strip())
+                    lines.append(f"\n[{btn_text or btn_href}]({btn_href})\n")
+                else:
+                    nested = cls._dom_to_markdown(child, base_url)
+                    if nested.strip():
+                        lines.append(nested)
 
         return "\n".join(lines)
 
@@ -353,8 +458,57 @@ class HTMLContentExtractor:
         return "\n".join(lines)
 
     @classmethod
+    def _extract_metadata_fallback(cls, soup: BeautifulSoup, base_url: str, title: str) -> Optional[str]:
+        """Extracts structured Markdown from meta tags, OpenGraph, JSON-LD, and verified links."""
+        desc_meta = (
+            soup.find("meta", property="og:description")
+            or soup.find("meta", {"name": "description"})
+            or soup.find("meta", {"name": "twitter:description"})
+        )
+        description = desc_meta.get("content", "").strip() if desc_meta else ""
+
+        canon_meta = soup.find("link", rel="canonical")
+        canonical_url = canon_meta.get("href", "").strip() if canon_meta else base_url
+
+        # Check for links in HTML
+        links = []
+        for a in soup.find_all("a", href=True):
+            href = a["href"].strip()
+            text = a.get_text(strip=True)
+            if "youtube.com/redirect" in href and "q=" in href:
+                parsed_q = re.search(r"[?&]q=([^&]+)", href)
+                if parsed_q:
+                    from urllib.parse import unquote
+                    href = unquote(parsed_q.group(1))
+                    if not href.startswith("http"):
+                        href = "https://" + href
+            if href.startswith("http") and not any(href.startswith(p) for p in ("https://accounts.google", "https://policies.google")):
+                links.append((text or href, href))
+
+        if not description and not links:
+            return None
+
+        lines = [f"# {title}", ""]
+        if description:
+            lines.extend(["## Overview", description, ""])
+        if canonical_url:
+            lines.extend([f"**Canonical URL:** [{canonical_url}]({canonical_url})", ""])
+        if links:
+            unique_links = list(dict.fromkeys(links))[:15]
+            lines.append("## Verified Official Links & Resources")
+            for text, href in unique_links:
+                lines.append(f"- [{text}]({href})")
+            lines.append("")
+
+        result = "\n".join(lines).strip()
+        return result if len(result) >= 50 else None
+
+    @classmethod
     def _clean_whitespace(cls, text: str) -> str:
-        """Removes extraneous blank lines and spaces."""
+        """Removes extraneous blank lines, spaces, and Vue hydration artifacts."""
+        text = re.sub(r"teleport\s+(?:start|end)\s*(?:anchor)?", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"(?:\[\s*){3,}", "", text)
+        text = re.sub(r"(?:\s*\]){3,}", "", text)
         text = re.sub(r"[ \t]+", " ", text)
         text = re.sub(r"\n{3,}", "\n\n", text)
         return text.strip()
@@ -389,6 +543,20 @@ class AsyncWebCrawler:
             normalized = self._normalize_url(url)
             if normalized:
                 await queue.put((normalized, 1))
+
+        # Probe automated discovery endpoints (sitemaps, RSS feeds) for root domains (excluding social/leaf domains)
+        seen_hosts = set()
+        for url in self.config.urls:
+            p = urlparse(url)
+            host = p.netloc.lower()
+            is_social = any(s in host for s in SOCIAL_OR_LEAF_DOMAINS)
+            if host and host not in seen_hosts and not is_social:
+                seen_hosts.add(host)
+                base = f"{p.scheme or 'https'}://{host}"
+                for path in ("/sitemap.xml", "/sitemap_index.xml", "/feed", "/rss.xml", "/blog/feed", "/columns/feed"):
+                    probe_url = self._normalize_url(f"{base}{path}")
+                    if probe_url and probe_url not in self.visited:
+                        await queue.put((probe_url, 1))
 
         headers = {
             "User-Agent": (
@@ -482,6 +650,23 @@ class AsyncWebCrawler:
             return
 
         content_type = response.headers.get("content-type", "").lower()
+        is_xml_or_feed = (
+            "xml" in content_type
+            or url.endswith(".xml")
+            or url.endswith("/feed")
+            or url.endswith("/rss")
+            or url.endswith("/rss.xml")
+        )
+
+        if is_xml_or_feed:
+            discovered = self._extract_xml_urls(response.text, str(response.url))
+            if discovered:
+                logger.info(f"Discovered {len(discovered)} URLs from sitemap/feed at {url}")
+                for link in discovered:
+                    if link not in self.visited and len(self.visited) + queue.qsize() < self.config.max_pages * 2:
+                        await queue.put((link, 1))
+            return
+
         if "text/html" not in content_type and "application/xhtml" not in content_type:
             logger.debug(f"Skipping non-HTML content-type '{content_type}' at {url}")
             return
@@ -495,8 +680,10 @@ class AsyncWebCrawler:
         else:
             logger.debug(f"Page at {url} had insufficient text or could not be parsed.")
 
-        # If we have reached max_depth or max_pages, stop discovering links
-        if depth >= self.config.max_depth or len(self.scraped_pages) >= self.config.max_pages:
+        # If URL belongs to social or leaf domains, do not recurse deeper
+        domain = urlparse(url).netloc.lower()
+        is_leaf = any(s in domain for s in SOCIAL_OR_LEAF_DOMAINS)
+        if is_leaf or depth >= self.config.max_depth or len(self.scraped_pages) >= self.config.max_pages:
             return
 
         # Extract internal links for next depth level
@@ -504,6 +691,74 @@ class AsyncWebCrawler:
         for link in new_links:
             if link not in self.visited and len(self.visited) + queue.qsize() < self.config.max_pages * 2:
                 await queue.put((link, depth + 1))
+
+    def _extract_xml_urls(self, xml_text: str, base_url: str) -> List[str]:
+        """
+        Extracts URLs from XML sitemaps (<loc>), nested sitemap indexes,
+        or RSS/Atom feeds (<link>, <guid>, <link href="...">).
+        """
+        urls = []
+        try:
+            # 1. Structured ElementTree parsing
+            import xml.etree.ElementTree as ET
+            clean_xml = re.sub(r'\sxmlns(:\w+)?="[^"]+"', '', xml_text, count=1)
+            try:
+                root = ET.fromstring(clean_xml)
+                # Matches <loc> inside <url> or <sitemap> in sitemap indexes
+                for loc in root.iter("loc"):
+                    if loc.text and loc.text.strip():
+                        norm = self._normalize_url(loc.text.strip())
+                        if norm and self._is_allowed_domain(norm):
+                            urls.append(norm)
+
+                # Matches RSS <item> links
+                for item in root.iter("item"):
+                    link_elem = item.find("link")
+                    if link_elem is not None and link_elem.text:
+                        norm = self._normalize_url(link_elem.text.strip())
+                        if norm and self._is_allowed_domain(norm):
+                            urls.append(norm)
+                    guid_elem = item.find("guid")
+                    if guid_elem is not None and guid_elem.text and guid_elem.text.startswith("http"):
+                        norm = self._normalize_url(guid_elem.text.strip())
+                        if norm and self._is_allowed_domain(norm):
+                            urls.append(norm)
+
+                # Matches Atom <entry> links
+                for entry in root.iter("entry"):
+                    for link in entry.iter("link"):
+                        href = link.attrib.get("href")
+                        if href and href.startswith("http"):
+                            norm = self._normalize_url(href.strip())
+                            if norm and self._is_allowed_domain(norm):
+                                urls.append(norm)
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+        # 2. Regex fallback for standard and nested sitemaps (<loc>)
+        loc_matches = re.findall(r"<loc>(https?://[^<]+)</loc>", xml_text, re.IGNORECASE)
+        for raw in loc_matches:
+            norm = self._normalize_url(raw.strip())
+            if norm and self._is_allowed_domain(norm):
+                urls.append(norm)
+
+        # Regex fallback for RSS feeds (<link>, <guid>)
+        feed_matches = re.findall(r"<(?:link|guid)[^>]*>(https?://[^<]+)</(?:link|guid)>", xml_text, re.IGNORECASE)
+        for raw in feed_matches:
+            norm = self._normalize_url(raw.strip())
+            if norm and self._is_allowed_domain(norm):
+                urls.append(norm)
+
+        # Regex fallback for Atom feeds (<link ... href="..."/>)
+        atom_href_matches = re.findall(r"<link[^>]+href=[\"'](https?://[^\"']+)[\"']", xml_text, re.IGNORECASE)
+        for raw in atom_href_matches:
+            norm = self._normalize_url(raw.strip())
+            if norm and self._is_allowed_domain(norm):
+                urls.append(norm)
+
+        return list(dict.fromkeys(urls))
 
     def _extract_links(self, html_text: str, base_url: str) -> List[str]:
         """Discovers internal links matching allowed domains."""
@@ -523,6 +778,16 @@ class AsyncWebCrawler:
             if normalized and self._is_allowed_domain(normalized):
                 links.append(normalized)
 
+        # Also discover feed and sitemap references in <head>
+        for link_tag in soup.find_all("link", href=True):
+            rel = [r.lower() for r in link_tag.get("rel", [])] if isinstance(link_tag.get("rel"), list) else [str(link_tag.get("rel", "")).lower()]
+            if any(r in rel for r in ("alternate", "sitemap", "feed", "next", "prev")):
+                raw_href = link_tag["href"].strip()
+                full_url = urljoin(base_url, raw_href)
+                normalized = self._normalize_url(full_url)
+                if normalized and self._is_allowed_domain(normalized):
+                    links.append(normalized)
+
         return links
 
     def _normalize_url(self, url: str) -> Optional[str]:
@@ -533,6 +798,16 @@ class AsyncWebCrawler:
         if parsed.scheme not in ("http", "https"):
             return None
 
+        # Unwrap YouTube and other redirect wrappers
+        if "youtube.com/redirect" in clean_url and "q=" in clean_url:
+            from urllib.parse import parse_qs, unquote
+            qs = parse_qs(parsed.query)
+            if "q" in qs and qs["q"]:
+                dest = unquote(qs["q"][0])
+                if not dest.startswith("http"):
+                    dest = "https://" + dest
+                return self._normalize_url(dest)
+
         # Check binary file extension
         path_lower = parsed.path.lower()
         if any(path_lower.endswith(ext) for ext in HTMLContentExtractor.BINARY_EXTENSIONS):
@@ -541,8 +816,23 @@ class AsyncWebCrawler:
         # Normalize domain to lowercase
         netloc = parsed.netloc.lower()
         path = parsed.path or "/"
+        if len(path) > 1 and path.endswith("/"):
+            path = path.rstrip("/")
 
-        return f"{parsed.scheme}://{netloc}{path}"
+        # Filter out tracking query parameters (utm_*, fbclid, etc.)
+        clean_params = []
+        if parsed.query:
+            from urllib.parse import parse_qsl, urlencode
+            tracking_keys = {
+                "utm_source", "utm_medium", "utm_campaign", "utm_term",
+                "utm_content", "fbclid", "gclid", "ref", "source", "redir_token"
+            }
+            for k, v in parse_qsl(parsed.query):
+                if k.lower() not in tracking_keys:
+                    clean_params.append((k, v))
+        query = f"?{urlencode(clean_params)}" if clean_params else ""
+
+        return f"{parsed.scheme}://{netloc}{path}{query}"
 
     def _is_allowed_domain(self, url: str) -> bool:
         """Checks if URL domain is within allowed domains."""
@@ -580,33 +870,82 @@ class KBWriter:
         if os.path.exists(file_path) and append_mode:
             with open(file_path, "r", encoding="utf-8") as f:
                 content = f.read()
-                # Find all existing Source URLs
-                existing_urls = set(re.findall(r"Source URL:\s*(https?://[^\s\n]+)", content))
-                # Find highest source_entry number
-                entries = [int(m) for m in re.findall(r"source_entry:\s*(\d+)", content)]
-                if entries:
-                    start_entry_num = max(entries) + 1
 
-        # Filter out duplicates if appending
-        new_pages = [p for p in pages if p.url not in existing_urls]
-        if not new_pages and append_mode:
-            logger.info(f"All {len(pages)} pages already present in '{file_path}'. Nothing new to append.")
+            entries = [int(m) for m in re.findall(r"source_entry:\s*(\d+)", content)]
+            start_entry_num = max(entries) + 1 if entries else 1
+
+            updated_content = content
+            appended_pages = []
+
+            for page in pages:
+                url_pattern = re.compile(
+                    rf"(---\s*\nsource_entry:\s*(\d+)\s*\nsource_title:[^\n]*\nretrieval_status:[^\n]*\nsource_of_truth:[^\n]*\n---\s*\n\n###\s*Website Entry\s*\d+:[^\n]*\nSource URL:\s*{re.escape(page.url)}[^\n]*\n[\s\S]*?)(?=\n---\s*\nsource_entry|\Z)",
+                    re.IGNORECASE
+                )
+                m = url_pattern.search(updated_content)
+                if m:
+                    entry_num = m.group(2)
+                    published_line = f"Published: {page.published_date}\n" if page.published_date else ""
+                    new_entry_block = (
+                        f"---\n"
+                        f"source_entry: {entry_num}\n"
+                        f"source_title: {page.title}\n"
+                        f"retrieval_status: RETRIEVAL_ELIGIBLE\n"
+                        f"source_of_truth: web_crawler\n"
+                        f"---\n\n"
+                        f"### Website Entry {entry_num}: {page.title}\n"
+                        f"Source URL: {page.url}\n"
+                        f"Crawled: {page.crawled_at}\n"
+                        f"{published_line}"
+                        f"Categories: {page.category or 'General'}\n\n"
+                        f"{page.content_markdown}\n\n"
+                        f"---"
+                    )
+                    updated_content = updated_content[:m.start(1)] + new_entry_block + updated_content[m.end(1):]
+                    logger.info(f"Refreshed existing entry {entry_num} for URL: {page.url}")
+                else:
+                    appended_pages.append(page)
+
+            if appended_pages:
+                curr_num = start_entry_num
+                for page in appended_pages:
+                    published_line = f"Published: {page.published_date}\n" if page.published_date else ""
+                    new_block = (
+                        f"\n\n---\n"
+                        f"source_entry: {curr_num}\n"
+                        f"source_title: {page.title}\n"
+                        f"retrieval_status: RETRIEVAL_ELIGIBLE\n"
+                        f"source_of_truth: web_crawler\n"
+                        f"---\n\n"
+                        f"### Website Entry {curr_num}: {page.title}\n"
+                        f"Source URL: {page.url}\n"
+                        f"Crawled: {page.crawled_at}\n"
+                        f"{published_line}"
+                        f"Categories: {page.category or 'General'}\n\n"
+                        f"{page.content_markdown}\n\n"
+                        f"---"
+                    )
+                    updated_content += new_block
+                    curr_num += 1
+
+            with open(file_path, "w", encoding="utf-8") as f:
+                f.write(updated_content)
+
+            logger.info(f"Updated '{file_path}': Refreshed existing entries and appended {len(appended_pages)} new pages.")
             return file_path
 
-        mode = "a" if (os.path.exists(file_path) and append_mode) else "w"
         site_name = target_filename.replace(".md", "").replace("Scraped_", "").replace("_", " ")
 
-        with open(file_path, mode, encoding="utf-8") as f:
-            if mode == "w":
-                f.write(f"# Web Knowledge: {site_name}\n\n")
-                f.write(f"## Purpose\n")
-                f.write(f"Knowledge crawled from web sources for question answering and conversational context.\n\n")
-                f.write(f"## Source boundary\n")
-                f.write(f"Contains scraped web content converted to canonical Markdown entries.\n\n")
-                f.write(f"## Entries\n\n")
+        with open(file_path, "w", encoding="utf-8") as f:
+            f.write(f"# Web Knowledge: {site_name}\n\n")
+            f.write(f"## Purpose\n")
+            f.write(f"Knowledge crawled from web sources for question answering and conversational context.\n\n")
+            f.write(f"## Source boundary\n")
+            f.write(f"Contains scraped web content converted to canonical Markdown entries.\n\n")
+            f.write(f"## Entries\n\n")
 
-            current_num = start_entry_num
-            for page in (new_pages if append_mode else pages):
+            current_num = 1
+            for page in pages:
                 f.write("---\n")
                 f.write(f"source_entry: {current_num}\n")
                 f.write(f"source_title: {page.title}\n")
@@ -623,7 +962,7 @@ class KBWriter:
                 f.write("---\n\n")
                 current_num += 1
 
-        logger.info(f"Saved {len(new_pages if append_mode else pages)} pages to '{file_path}'.")
+        logger.info(f"Saved {len(pages)} pages to '{file_path}'.")
         return file_path
 
 
@@ -637,11 +976,18 @@ class WebCrawlerService:
     @classmethod
     async def run(cls, config: CrawlConfig) -> CrawlReport:
         """Executes crawl -> save to KB -> optionally ingest into database."""
-        # 1. Determine Target File Name
+        # 1. Determine Target File Name and Append Mode
         target_filename = config.target_filename
+        append_mode = config.append_mode
+
+        is_official_seed = any("navthethi" in u for u in config.urls)
         if not target_filename:
-            first_domain = urlparse(config.urls[0]).netloc.replace(".", "_").replace(":", "_")
-            target_filename = f"Scraped_{first_domain}.md"
+            if is_official_seed:
+                target_filename = "Website.md"
+                append_mode = True
+            else:
+                first_domain = urlparse(config.urls[0]).netloc.replace(".", "_").replace(":", "_") if config.urls else "website"
+                target_filename = f"Scraped_{first_domain}.md"
 
         if not target_filename.endswith(".md"):
             target_filename += ".md"
@@ -669,7 +1015,7 @@ class WebCrawlerService:
             pages=pages,
             target_filename=target_filename,
             kb_dir=config.kb_dir,
-            append_mode=config.append_mode
+            append_mode=append_mode
         )
 
         total_chars = sum(p.char_count for p in pages)

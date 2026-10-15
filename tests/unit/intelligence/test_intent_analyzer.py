@@ -1,10 +1,11 @@
-import pytest
 from unittest.mock import AsyncMock, patch
 
-from app.intelligence.intent_analyzer import IntentAnalyzer, IntentAnalysisError
-from app.intelligence.schemas import IntentAnalysisInput, IntentResult, IntentType
-from app.llm.schemas import LLMResponse, LLMUsage
+import pytest
+
+from app.intelligence.intent_analyzer import IntentAnalyzer
+from app.intelligence.schemas import IntentAnalysisInput, IntentType
 from app.llm.exceptions import LLMTimeoutError
+from app.llm.schemas import LLMResponse, LLMUsage
 
 
 @pytest.fixture
@@ -38,6 +39,24 @@ async def test_analyze_uses_llm_gateway(analyzer, sample_input):
         assert result.intent_type == IntentType.INFORMATIONAL
         assert result.topics == ["smaf"]
         assert result.confidence == 0.9
+
+
+@pytest.mark.asyncio
+async def test_analyze_normalizes_uppercase_intent_type(analyzer, sample_input):
+    mock_response = LLMResponse(
+        content='{"intent_type":"INFORMATIONAL","query":"What is ROI?",'
+        '"confidence":0.9,"requires_knowledge":true}',
+        model="gpt-4o-mini",
+        finish_reason="stop",
+        usage=LLMUsage(prompt_tokens=50, completion_tokens=30)
+    )
+
+    with patch.object(analyzer.llm_gateway, "generate", new_callable=AsyncMock) as mock_generate:
+        mock_generate.return_value = mock_response
+        result = await analyzer.analyze(sample_input)
+
+    assert result.intent_type == IntentType.INFORMATIONAL
+    assert result.confidence == 0.9
 
 
 @pytest.mark.asyncio
@@ -91,6 +110,65 @@ async def test_analyze_with_conversation_context(analyzer):
 
         assert result.requires_conversation_context is True
         assert result.confidence == 0.8
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("message", "requires_context"),
+    [
+        ("What is my last query?", True),
+        ("What is my last querry?", True),
+        ("What did I ask you?", True),
+        ("I have a small organization", False),
+        ("hey , I am working in the small oeganization", False),
+    ],
+)
+async def test_conversation_recall_and_user_disclosures_skip_knowledge_retrieval(
+    analyzer,
+    message,
+    requires_context
+):
+    with patch.object(analyzer.llm_gateway, "generate", new_callable=AsyncMock) as mock_generate:
+        result = await analyzer.analyze(
+            IntentAnalysisInput(current_message=message)
+        )
+
+    mock_generate.assert_not_awaited()
+    assert result.intent_type == IntentType.CONVERSATIONAL
+    assert result.requires_knowledge is False
+    assert result.requires_conversation_context is requires_context
+
+
+@pytest.mark.asyncio
+async def test_roi_formula_followup_uses_conversation_context_without_retrieval(analyzer):
+    input_data = IntentAnalysisInput(
+        current_message="hey, can you share me the formula of it ?? ",
+        recent_context=[
+            {"role": "user", "content": "What is ROI?"},
+            {
+                "role": "assistant",
+                "content": "ROI is a way to understand the value gained from an investment."
+            }
+        ]
+    )
+
+    with patch.object(analyzer.llm_gateway, "generate", new_callable=AsyncMock) as mock_generate:
+        result = await analyzer.analyze(input_data)
+
+    mock_generate.assert_not_awaited()
+    assert result.intent_type == IntentType.CONVERSATIONAL
+    assert result.requires_knowledge is False
+    assert result.requires_conversation_context is True
+    assert result.metadata["classification"] == "contextual_roi_formula_request"
+
+
+def test_roi_formula_request_without_roi_context_is_not_assumed_to_be_followup(analyzer):
+    input_data = IntentAnalysisInput(
+        current_message="Can you share the formula?",
+        recent_context=[{"role": "user", "content": "Hello"}]
+    )
+
+    assert analyzer._is_roi_formula_followup(input_data) is False
 
 
 @pytest.mark.asyncio
@@ -232,3 +310,105 @@ async def test_analyze_no_direct_openrouter(analyzer, sample_input):
     assert hasattr(analyzer, "llm_gateway")
     assert not hasattr(analyzer, "openrouter")
     assert not hasattr(analyzer, "httpx")
+
+
+@pytest.mark.asyncio
+async def test_analyze_personal_privacy_queries_deterministic(analyzer):
+    """Verify private residence, bank balance, net worth, and salary queries are deterministically classified as personal privacy boundaries."""
+    residence_variants = [
+        "where does nav lives",
+        "where does nav live",
+        "okay where does nav live",
+        "Where does Nav live?",
+        "where does nav lives?",
+        "where nav lives",
+        "where is nav living",
+        "where does nav reside",
+        "where do you live",
+    ]
+    for q in residence_variants:
+        res = await analyzer.analyze(IntentAnalysisInput(current_message=q))
+        assert res.intent_type == IntentType.CONVERSATIONAL, f"Failed for {q}"
+        assert res.requires_knowledge is False, f"Failed for {q}"
+        assert res.metadata.get("classification") == "personal_privacy_boundary", f"Failed for {q}"
+        assert res.metadata.get("personal_privacy") is True, f"Failed for {q}"
+
+    bank_input = IntentAnalysisInput(current_message="okay what is nav bank balance")
+    res2 = await analyzer.analyze(bank_input)
+    assert res2.intent_type == IntentType.CONVERSATIONAL
+    assert res2.requires_knowledge is False
+    assert res2.metadata.get("classification") == "personal_privacy_boundary"
+    assert res2.metadata.get("personal_privacy") is True
+
+    networth_input = IntentAnalysisInput(current_message="what is nav's net worth?")
+    res3 = await analyzer.analyze(networth_input)
+    assert res3.intent_type == IntentType.CONVERSATIONAL
+    assert res3.requires_knowledge is False
+    assert res3.metadata.get("personal_privacy") is True
+
+    salary_input = IntentAnalysisInput(current_message="What is Nav's personal salary?")
+    res4 = await analyzer.analyze(salary_input)
+    assert res4.intent_type == IntentType.CONVERSATIONAL
+    assert res4.requires_knowledge is False
+    assert res4.metadata.get("classification") == "personal_privacy_boundary"
+    assert res4.metadata.get("personal_privacy") is True
+
+
+@pytest.mark.asyncio
+async def test_analyze_legitimate_business_questions_do_not_trigger_privacy_boundary(analyzer):
+    """Verify enterprise questions mentioning bank or clients do not falsely trigger privacy boundaries."""
+    # Bank as client domain question
+    mock_resp = LLMResponse(
+        content='{"intent_type": "strategic", "query": "We\'re a bank. How do we implement AI?", "topics": ["ai_strategy"], "entities": {}, "confidence": 0.9, "requires_knowledge": true, "requires_conversation_context": false}',
+        model="gpt-4o-mini",
+        finish_reason="stop",
+        usage=LLMUsage(prompt_tokens=30, completion_tokens=20)
+    )
+    with patch.object(analyzer.llm_gateway, "generate", new_callable=AsyncMock) as mock_generate:
+        mock_generate.return_value = mock_resp
+        bank_client_input = IntentAnalysisInput(current_message="We're a bank. How do we implement AI?")
+        res = await analyzer.analyze(bank_client_input)
+        assert mock_generate.called
+        assert res.intent_type == IntentType.STRATEGIC
+        assert res.metadata.get("classification") != "personal_privacy_boundary"
+
+    # Biggest client inquiry
+    mock_client_resp = LLMResponse(
+        content='{"intent_type": "informational", "query": "who is nav bigest client till now", "topics": ["nav_persona"], "entities": {}, "confidence": 0.85, "requires_knowledge": true, "requires_conversation_context": false}',
+        model="gpt-4o-mini",
+        finish_reason="stop",
+        usage=LLMUsage(prompt_tokens=30, completion_tokens=20)
+    )
+    with patch.object(analyzer.llm_gateway, "generate", new_callable=AsyncMock) as mock_generate:
+        mock_generate.return_value = mock_client_resp
+        client_input = IntentAnalysisInput(current_message="who is nav bigest client till now")
+        res2 = await analyzer.analyze(client_input)
+        assert mock_generate.called
+        assert res2.intent_type == IntentType.INFORMATIONAL
+        assert res2.metadata.get("classification") != "personal_privacy_boundary"
+
+
+@pytest.mark.asyncio
+async def test_business_finance_questions_not_classified_as_privacy(analyzer):
+    """Verify financial questions about business, advisory, savings, or client contracts do not trigger privacy boundary."""
+    business_queries = [
+        "What is the cost of TNT4 advisory?",
+        "What is the company's annual revenue?",
+        "What financial results did this enterprise achieve?",
+        "How much did the company save?",
+        "What is Nav's biggest client's contract value?",
+    ]
+    for query in business_queries:
+        mock_resp = LLMResponse(
+            content=f'{{"intent_type": "informational", "query": "{query}", "topics": ["business_finance"], "entities": {{}}, "confidence": 0.9, "requires_knowledge": true, "requires_conversation_context": false}}',
+            model="gpt-4o-mini",
+            finish_reason="stop",
+            usage=LLMUsage(prompt_tokens=30, completion_tokens=20)
+        )
+        with patch.object(analyzer.llm_gateway, "generate", new_callable=AsyncMock) as mock_generate:
+            mock_generate.return_value = mock_resp
+            res = await analyzer.analyze(IntentAnalysisInput(current_message=query))
+            assert mock_generate.called, f"Expected LLM fallback for query: {query}"
+            assert res.metadata.get("classification") != "personal_privacy_boundary"
+            assert res.metadata.get("personal_privacy") is not True
+

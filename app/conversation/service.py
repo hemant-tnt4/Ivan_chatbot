@@ -1,18 +1,17 @@
 import uuid
 from typing import List, Optional
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.repositories.conversations import ConversationRepository
-from app.db.models import ConversationModel, MessageModel
 from app.conversation.schemas import (
-    Message,
-    MessageRole,
+    ContextBudget,
     ConversationContext,
     ConversationSummary,
-    ContextBudget
+    Message,
+    MessageRole,
 )
 from app.core.token_counter import TokenCounter, get_token_counter
-from app.core.logging import logger
+from app.db.repositories.conversations import ConversationRepository
 
 
 class ConversationContextService:
@@ -33,36 +32,25 @@ class ConversationContextService:
         self,
         session_id: str,
         user_id: Optional[str] = None,
-<<<<<<< Updated upstream
-        metadata: Optional[dict] = None
-=======
         contact_id: Optional[str] = None,
         metadata: Optional[dict] = None,
         owner_session_hash: Optional[str] = None
->>>>>>> Stashed changes
     ) -> ConversationContext:
         """Creates a new conversation and returns its context."""
         conv = await self.repo.create_conversation(
             session_id=session_id,
             user_id=user_id,
-<<<<<<< Updated upstream
-            conv_metadata=metadata or {}
-=======
             contact_id=contact_id,
             conv_metadata=metadata or {},
             owner_session_hash=owner_session_hash
->>>>>>> Stashed changes
         )
 
         return ConversationContext(
             conversation_id=str(conv.id),
             session_id=conv.session_id,
             user_id=conv.user_id,
-<<<<<<< Updated upstream
-=======
             contact_id=conv.contact_id,
             owner_session_hash=conv.owner_session_hash,
->>>>>>> Stashed changes
             recent_messages=[],
             summary=None,
             token_count=0,
@@ -113,11 +101,8 @@ class ConversationContextService:
             conversation_id=str(conv.id),
             session_id=conv.session_id,
             user_id=conv.user_id,
-<<<<<<< Updated upstream
-=======
             contact_id=conv.contact_id,
             owner_session_hash=conv.owner_session_hash,
->>>>>>> Stashed changes
             recent_messages=messages,
             summary=summary,
             token_count=token_count,
@@ -232,11 +217,8 @@ class ConversationContextService:
             conversation_id=str(conv.id),
             session_id=conv.session_id,
             user_id=conv.user_id,
-<<<<<<< Updated upstream
-=======
             contact_id=conv.contact_id,
             owner_session_hash=conv.owner_session_hash,
->>>>>>> Stashed changes
             recent_messages=messages,
             summary=summary,
             token_count=token_count,
@@ -259,6 +241,32 @@ class ConversationContextService:
         await self.repo.update_conversation(
             conv,
             summary=summary_text
+        )
+
+    async def update_conversation_metadata(
+        self,
+        conversation_id: str,
+        metadata: dict,
+        current_state: Optional[str] = None,
+        current_topic: Optional[str] = None,
+        for_update: bool = True
+    ) -> None:
+        """Updates conversation metadata and topic state with row-level concurrency protection."""
+        conv_id = uuid.UUID(conversation_id)
+        conv = await self.repo.get_by_id(conv_id, for_update=for_update)
+
+        if not conv:
+            raise ValueError(f"Conversation {conversation_id} not found")
+
+        # Merge updates into existing metadata so unrelated conversation metadata is preserved
+        merged_metadata = dict(conv.conv_metadata or {})
+        merged_metadata.update(metadata)
+
+        await self.repo.update_conversation(
+            conv,
+            conv_metadata=merged_metadata,
+            current_state=current_state,
+            current_topic=current_topic
         )
 
     async def delete_conversation(self, conversation_id: str) -> None:

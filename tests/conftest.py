@@ -26,6 +26,7 @@ async def test_engine():
     from sqlalchemy.pool import NullPool
     engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
     async with engine.begin() as conn:
+        # Ensure all tables exist without dropping or truncating production KB data
         await conn.run_sync(Base.metadata.create_all)
     yield engine
     await engine.dispose()
@@ -33,8 +34,140 @@ async def test_engine():
 
 @pytest.fixture
 async def db_session(test_engine) -> AsyncGenerator[AsyncSession, None]:
-    """Yields a clean async DB session per test."""
-    session_factory = async_sessionmaker(bind=test_engine, class_=AsyncSession, expire_on_commit=False)
-    async with session_factory() as session:
-        yield session
-        await session.rollback()
+    """Yields a clean async DB session per test using connection-level transactions.
+
+    Uses connection-level transactions with SAVEPOINTs to ensure test isolation while
+    preserving real commit semantics within tests. The strategy:
+
+    1. Begin a connection-level transaction that will never be committed to the database
+    2. Bind the session to this connection
+    3. Begin a nested transaction (SAVEPOINT) for the test
+    4. When tests call commit(), it only releases the SAVEPOINT, not the outer transaction
+    5. Objects become persistent within the session (refresh works, etc.)
+    6. At test end, rollback the connection transaction to discard all changes
+
+    This preserves:
+    - Real commit behavior inside tests (objects marked persistent, refresh works)
+    - Cleanup/isolation between tests (connection transaction rollback discards everything)
+    """
+    # Begin a connection-level transaction that will never be committed
+    async with test_engine.connect() as connection:
+        await connection.begin()
+
+        # Create a session bound to this connection
+        async_session = AsyncSession(
+            bind=connection,
+            expire_on_commit=False,
+            join_transaction_mode="create_savepoint"
+        )
+
+        yield async_session
+
+        # Close the session first
+        await async_session.close()
+
+        # Rollback the connection transaction to discard all test data
+        await connection.rollback()
+
+
+def apply_offline_unit_test_safeguards(node_path: str, monkeypatch) -> bool:
+    """Apply offline safeguards if the node is within tests/unit/. Returns True if applied."""
+    if "tests/unit/" not in node_path:
+        return False
+
+    from app.retrieval.embeddings import OpenAIEmbeddingService
+    from app.llm.providers.openrouter import OpenRouterProvider
+    from app.llm.schemas import LLMResponse, LLMUsage
+
+    # 1. Deterministic offline embedding service
+    async def mock_embed_documents(self, texts):
+        return [[0.05] * self.dimension for _ in texts]
+
+    async def mock_embed_text(self, text):
+        return [0.05] * self.dimension
+
+    monkeypatch.setattr(OpenAIEmbeddingService, "embed_documents", mock_embed_documents)
+    monkeypatch.setattr(OpenAIEmbeddingService, "embed_text", mock_embed_text)
+
+    # 2. For unit tests outside tests/unit/llm/, intercept unmocked live HTTP requests
+    if "tests/unit/llm/" not in node_path:
+        async def offline_attempt_request(self, req):
+            is_intent_call = any(
+                "Classify the intent of the current message" in (msg.content or "")
+                for msg in req.messages
+            )
+            if is_intent_call:
+                return LLMResponse(
+                    content='{"intent_type": "informational", "query": "test", "topics": [], "confidence": 0.85, "requires_knowledge": true}',
+                    model=req.model or "openai/gpt-4o-mini",
+                    finish_reason="stop",
+                    usage=LLMUsage(prompt_tokens=50, completion_tokens=20),
+                    cost_usd=0.00001
+                )
+            return LLMResponse(
+                content="Offline test response.",
+                model=req.model or "openai/gpt-4o-mini",
+                finish_reason="stop",
+                usage=LLMUsage(prompt_tokens=50, completion_tokens=10),
+                cost_usd=0.00001
+            )
+
+        monkeypatch.setattr(OpenRouterProvider, "_attempt_request", offline_attempt_request)
+
+    # 3. Transport boundary guard: Block unexpected real network transports in httpx
+    import httpx
+    import socket
+
+    def _blocked_sync_transport(self, request, *args, **kwargs):
+        raise RuntimeError(
+            f"Unexpected external sync HTTP request blocked in offline unit test: {request.method} {request.url}. "
+            "Explicitly mock HTTP requests or use ASGITransport."
+        )
+
+    async def _blocked_async_transport(self, request, *args, **kwargs):
+        raise RuntimeError(
+            f"Unexpected external async HTTP request blocked in offline unit test: {request.method} {request.url}. "
+            "Explicitly mock HTTP requests or use ASGITransport."
+        )
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", _blocked_sync_transport)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _blocked_async_transport)
+
+    # 4. Connection boundary guard: Block raw socket connections to non-loopback addresses
+    _orig_socket_connect = socket.socket.connect
+    _orig_socket_connect_ex = socket.socket.connect_ex
+
+    def _is_loopback(address):
+        host = address[0] if isinstance(address, tuple) and len(address) > 0 else str(address)
+        host_str = str(host).lower().strip()
+        return host_str in ("127.0.0.1", "localhost", "::1") or host_str.startswith("127.")
+
+    def _guarded_socket_connect(self, address):
+        if _is_loopback(address):
+            return _orig_socket_connect(self, address)
+        raise RuntimeError(
+            f"Unexpected external socket connection blocked in offline unit test: {address}. "
+            "Unit tests must not perform real network I/O."
+        )
+
+    def _guarded_socket_connect_ex(self, address):
+        if _is_loopback(address):
+            return _orig_socket_connect_ex(self, address)
+        raise RuntimeError(
+            f"Unexpected external socket connection blocked in offline unit test: {address}. "
+            "Unit tests must not perform real network I/O."
+        )
+
+    monkeypatch.setattr(socket.socket, "connect", _guarded_socket_connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", _guarded_socket_connect_ex)
+    return True
+
+
+@pytest.fixture(autouse=True)
+def offline_unit_test_safeguards(request, monkeypatch):
+    """Safeguard fixture ensuring all unit tests run reliably offline."""
+    node_path = str(request.node.fspath).replace("\\", "/")
+    apply_offline_unit_test_safeguards(node_path, monkeypatch)
+
+
+

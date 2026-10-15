@@ -1,9 +1,20 @@
-import pytest
 from unittest.mock import patch
-from httpx import AsyncClient, ASGITransport
 
+import pytest
+from httpx import ASGITransport, AsyncClient
+from pydantic import SecretStr
+
+from app.api.v1 import dependencies
 from app.main import app
 from ingestion.crawler import CrawlReport
+
+TEST_API_KEY = "test-ivan-api-key"
+
+
+@pytest.fixture(autouse=True)
+def configure_test_api_key(monkeypatch):
+    monkeypatch.setattr(dependencies.settings, "IVAN_API_KEY", SecretStr(TEST_API_KEY))
+    monkeypatch.setattr(dependencies.settings, "IVAN_AUTH_DISABLED", False)
 
 
 @pytest.mark.asyncio
@@ -32,7 +43,8 @@ async def test_crawl_api_endpoint_success():
                     "max_pages": 5,
                     "target_filename": "Scraped_example_com.md",
                     "auto_ingest": True
-                }
+                },
+                headers={"X-Ivan-API-Key": TEST_API_KEY}
             )
 
             assert response.status_code == 200
@@ -54,6 +66,7 @@ async def test_crawl_api_endpoint_validation_error():
             json={
                 "urls": [],
                 "max_depth": 1
-            }
+            },
+            headers={"X-Ivan-API-Key": TEST_API_KEY}
         )
         assert response.status_code == 422

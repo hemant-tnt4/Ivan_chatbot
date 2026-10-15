@@ -6,14 +6,33 @@ from app.retrieval.embeddings import get_embedding_service
 from app.retrieval.retriever import Retriever
 from app.retrieval.schemas import RetrievalQuery, RetrievalScope
 
+TEST_DOC_NAMES = [
+    "Vector Test Document",
+    "Global Rules Test",
+    "Nav Behaviour Test",
+    "Global Doc",
+    "Shared Doc",
+    "Nav Doc",
+    "Framework Doc",
+    "Factual Doc",
+    "Score Test",
+]
+
+
+async def _clean_test_docs(db_session):
+    stmt = select(DocumentModel.id).where(DocumentModel.name.in_(TEST_DOC_NAMES))
+    res = await db_session.execute(stmt)
+    test_ids = [r[0] for r in res.all()]
+    if test_ids:
+        await db_session.execute(delete(DocumentChunkModel).where(DocumentChunkModel.document_id.in_(test_ids)))
+        await db_session.execute(delete(DocumentModel).where(DocumentModel.id.in_(test_ids)))
+        await db_session.commit()
+
 
 @pytest.mark.asyncio
 async def test_vector_similarity_search(db_session):
     """Verify pgvector cosine similarity search works correctly."""
-    # Clean up to ensure clean state
-    await db_session.execute(delete(DocumentChunkModel))
-    await db_session.execute(delete(DocumentModel))
-    await db_session.commit()
+    await _clean_test_docs(db_session)
 
     # Create test document and chunks with known vectors
     doc = DocumentModel(
@@ -65,7 +84,8 @@ async def test_vector_similarity_search(db_session):
     query = RetrievalQuery(
         query_text="apples",
         top_k=2,
-        scope=RetrievalScope(include_global=False, include_shared=True, include_persona=False)
+        scope=RetrievalScope(include_global=False, include_shared=True, include_persona=False),
+        knowledge_base_filters=["Test KB"]
     )
 
     result = await retriever.retrieve(query)
@@ -75,17 +95,13 @@ async def test_vector_similarity_search(db_session):
     assert result.evidence[0].document_name == "Vector Test Document"
 
     # Cleanup
-    await db_session.delete(doc)
-    await db_session.commit()
+    await _clean_test_docs(db_session)
 
 
 @pytest.mark.asyncio
 async def test_global_scope_filtering(db_session):
     """Verify global scope filtering works correctly."""
-    # Clean up first
-    await db_session.execute(delete(DocumentChunkModel))
-    await db_session.execute(delete(DocumentModel))
-    await db_session.commit()
+    await _clean_test_docs(db_session)
 
     # Create global document
     global_doc = DocumentModel(
@@ -119,7 +135,8 @@ async def test_global_scope_filtering(db_session):
     query = RetrievalQuery(
         query_text="safety",
         top_k=5,
-        scope=RetrievalScope(include_global=True, include_shared=False, include_persona=False)
+        scope=RetrievalScope(include_global=True, include_shared=False, include_persona=False),
+        knowledge_base_filters=["Global"]
     )
 
     result = await retriever.retrieve(query)
@@ -130,22 +147,18 @@ async def test_global_scope_filtering(db_session):
     assert result.evidence[0].persona_id is None
 
     # Cleanup
-    await db_session.delete(global_doc)
-    await db_session.commit()
+    await _clean_test_docs(db_session)
 
 
 @pytest.mark.asyncio
 async def test_nav_persona_filtering(db_session):
     """Verify Nav persona filtering works correctly."""
-    # Clean up first
-    await db_session.execute(delete(DocumentChunkModel))
-    await db_session.execute(delete(DocumentModel))
-    await db_session.commit()
+    await _clean_test_docs(db_session)
 
     # Create Nav persona document
     nav_doc = DocumentModel(
         name="Nav Behaviour Test",
-        knowledge_base="Nav Persona",
+        knowledge_base="Nav Persona Test",
         source_type="BEHAVIOR",
         scope_type="persona",
         persona_id="nav",
@@ -176,7 +189,8 @@ async def test_nav_persona_filtering(db_session):
     query = RetrievalQuery(
         query_text="communication",
         top_k=5,
-        scope=RetrievalScope(include_global=False, include_shared=False, include_persona=True, persona_id="nav")
+        scope=RetrievalScope(include_global=False, include_shared=False, include_persona=True, persona_id="nav"),
+        knowledge_base_filters=["Nav Persona Test"]
     )
 
     result = await retriever.retrieve(query)
@@ -187,36 +201,32 @@ async def test_nav_persona_filtering(db_session):
     assert result.evidence[0].persona_id == "nav"
 
     # Cleanup
-    await db_session.delete(nav_doc)
-    await db_session.commit()
+    await _clean_test_docs(db_session)
 
 
 @pytest.mark.asyncio
 async def test_mixed_scope_retrieval(db_session):
     """Verify retrieval across global, shared, and Nav persona scopes."""
-    # Clean up first
-    await db_session.execute(delete(DocumentChunkModel))
-    await db_session.execute(delete(DocumentModel))
-    await db_session.commit()
+    await _clean_test_docs(db_session)
 
     # Create documents from all three scopes
     global_doc = DocumentModel(
         name="Global Doc",
-        knowledge_base="Global",
+        knowledge_base="Global Scope Test",
         source_type="GLOBAL_RULES",
         scope_type="global",
         checksum="global_test"
     )
     shared_doc = DocumentModel(
         name="Shared Doc",
-        knowledge_base="Shared",
+        knowledge_base="Shared Scope Test",
         source_type="FRAMEWORK",
         scope_type="shared",
         checksum="shared_test"
     )
     nav_doc = DocumentModel(
         name="Nav Doc",
-        knowledge_base="Nav",
+        knowledge_base="Nav Scope Test",
         source_type="BEHAVIOR",
         scope_type="persona",
         persona_id="nav",
@@ -267,7 +277,8 @@ async def test_mixed_scope_retrieval(db_session):
     query = RetrievalQuery(
         query_text="framework",
         top_k=10,
-        scope=RetrievalScope(include_global=True, include_shared=True, include_persona=True, persona_id="nav")
+        scope=RetrievalScope(include_global=True, include_shared=True, include_persona=True, persona_id="nav"),
+        knowledge_base_filters=["Global Scope Test", "Shared Scope Test", "Nav Scope Test"]
     )
 
     result = await retriever.retrieve(query)
@@ -280,27 +291,20 @@ async def test_mixed_scope_retrieval(db_session):
     assert len(scopes_found) >= 1  # At least one scope should be present
 
     # Cleanup
-    await db_session.delete(global_doc)
-    await db_session.delete(shared_doc)
-    await db_session.delete(nav_doc)
-    await db_session.commit()
+    await _clean_test_docs(db_session)
 
 
 @pytest.mark.asyncio
 async def test_empty_result_handling(db_session):
     """Verify empty result handling when no matches found."""
-    # Clean up to ensure no matches
-    await db_session.execute(delete(DocumentChunkModel))
-    await db_session.execute(delete(DocumentModel))
-    await db_session.commit()
-
     embedding_service = get_embedding_service()
     retriever = Retriever(db_session, embedding_service)
 
     query = RetrievalQuery(
-        query_text="nonexistent content",
+        query_text="nonexistent content xyz 123 999",
         top_k=5,
-        scope=RetrievalScope()
+        scope=RetrievalScope(include_global=False, include_shared=False, include_persona=False),
+        knowledge_base_filters=["NonExistentKBName404"]
     )
 
     result = await retriever.retrieve(query)
@@ -312,22 +316,19 @@ async def test_empty_result_handling(db_session):
 @pytest.mark.asyncio
 async def test_source_type_filtering(db_session):
     """Verify source_type filtering works correctly."""
-    # Clean up first
-    await db_session.execute(delete(DocumentChunkModel))
-    await db_session.execute(delete(DocumentModel))
-    await db_session.commit()
+    await _clean_test_docs(db_session)
 
     # Create documents with different source types
     framework_doc = DocumentModel(
         name="Framework Doc",
-        knowledge_base="Framework",
+        knowledge_base="Framework Filter Test",
         source_type="FRAMEWORK",
         scope_type="shared",
         checksum="framework_test"
     )
     factual_doc = DocumentModel(
         name="Factual Doc",
-        knowledge_base="Facts",
+        knowledge_base="Facts Filter Test",
         source_type="FACTUAL",
         scope_type="shared",
         checksum="factual_test"
@@ -365,7 +366,8 @@ async def test_source_type_filtering(db_session):
     query = RetrievalQuery(
         query_text="test",
         top_k=10,
-        scope=RetrievalScope(),
+        scope=RetrievalScope(include_global=False, include_shared=True, include_persona=False),
+        knowledge_base_filters=["Framework Filter Test", "Facts Filter Test"],
         source_type_filters=["FRAMEWORK"]
     )
 
@@ -376,23 +378,18 @@ async def test_source_type_filtering(db_session):
         assert evidence.source_type == "FRAMEWORK"
 
     # Cleanup
-    await db_session.delete(framework_doc)
-    await db_session.delete(factual_doc)
-    await db_session.commit()
+    await _clean_test_docs(db_session)
 
 
 @pytest.mark.asyncio
 async def test_min_score_filtering(db_session):
     """Verify min_score filtering works correctly."""
-    # Clean up first
-    await db_session.execute(delete(DocumentChunkModel))
-    await db_session.execute(delete(DocumentModel))
-    await db_session.commit()
+    await _clean_test_docs(db_session)
 
     # Create test document with low similarity chunk
     doc = DocumentModel(
         name="Score Test",
-        knowledge_base="Test",
+        knowledge_base="Score Test KB",
         source_type="FACTUAL",
         scope_type="shared",
         checksum="score_checksum_test"
@@ -421,7 +418,8 @@ async def test_min_score_filtering(db_session):
     query = RetrievalQuery(
         query_text="test",
         top_k=10,
-        scope=RetrievalScope(),
+        scope=RetrievalScope(include_global=False, include_shared=True, include_persona=False),
+        knowledge_base_filters=["Score Test KB"],
         min_score=0.5  # Should filter out low similarity
     )
 
@@ -432,5 +430,5 @@ async def test_min_score_filtering(db_session):
         assert evidence.similarity_score >= 0.5
 
     # Cleanup
-    await db_session.delete(doc)
-    await db_session.commit()
+    await _clean_test_docs(db_session)
+

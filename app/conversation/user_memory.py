@@ -19,6 +19,14 @@ _COMPANY_PATTERN = re.compile(
     r"([A-Za-z0-9][A-Za-z0-9&'’-]*(?:\s+[A-Za-z0-9][A-Za-z0-9&'’-]*){0,5})",
     re.IGNORECASE
 )
+_EMAIL_PATTERN = re.compile(
+    r"\b(?:my email is|email is|reach me at|contact me at)\s+([A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,})\b",
+    re.IGNORECASE
+)
+_PHONE_PATTERN = re.compile(
+    r"\b(?:my phone is|my phone number is|phone is|call me at|reach me at)\s+(\+?\d[\d\s().-]{5,}\d)\b",
+    re.IGNORECASE
+)
 _PREFERENCE_PATTERN = re.compile(
     r"\b(?:i prefer|i like|please use|please keep)\s+([^.!?\n]{2,160})",
     re.IGNORECASE
@@ -26,16 +34,26 @@ _PREFERENCE_PATTERN = re.compile(
 
 
 def extract_stable_user_facts(message: str) -> Dict[str, Any]:
-    """Extract only explicit name, company, and response-style preference statements."""
+    """Extract only explicit name, company, email, phone, and response-style preference statements."""
     facts: Dict[str, Any] = {}
 
     name = _NAME_PATTERN.search(message)
     if name:
-        facts["name"] = name.group(1).strip()
+        cand = name.group(1).strip()
+        if not re.search(r"\b(?:nav|thethi|ivan|interested|looking|ready|trying|here|writing|reaching|schedule|booking)\b", cand, re.IGNORECASE):
+            facts["name"] = cand
 
     company = _COMPANY_PATTERN.search(message)
     if company:
         facts["company"] = company.group(1).strip().rstrip(",")
+
+    email = _EMAIL_PATTERN.search(message)
+    if email:
+        facts["email"] = email.group(1).strip()
+
+    phone = _PHONE_PATTERN.search(message)
+    if phone:
+        facts["phone"] = phone.group(1).strip()
 
     preference = _PREFERENCE_PATTERN.search(message)
     if preference:
@@ -65,6 +83,51 @@ class UserMemoryService:
             return {}
         if memory.user_id is not None and memory.user_id != user_id:
             return {}
+        return dict(memory.memory_data)
+
+    async def remember_facts(
+        self,
+        session_token_hash: str,
+        facts: Dict[str, Any],
+        user_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Merge explicit dictionary of facts into this session's separate memory record."""
+        if not session_token_hash or not facts:
+            return {}
+        statement = select(UserMemoryModel).where(
+            UserMemoryModel.session_token_hash == session_token_hash
+        )
+        if user_id is not None:
+            statement = statement.where(UserMemoryModel.user_id == user_id)
+        result = await self.session.execute(statement)
+        memory = result.scalar_one_or_none()
+
+        if memory is None:
+            other_identity = await self.session.execute(
+                select(UserMemoryModel.session_token_hash).where(
+                    UserMemoryModel.session_token_hash == session_token_hash
+                )
+            )
+            if other_identity.scalar_one_or_none() is not None:
+                return {}
+            memory = UserMemoryModel(
+                session_token_hash=session_token_hash,
+                user_id=user_id,
+                memory_data={}
+            )
+            self.session.add(memory)
+            await self.session.flush()
+
+        if memory.user_id is not None and memory.user_id != user_id:
+            return {}
+
+        clean_facts = {k: v for k, v in facts.items() if v is not None and str(v).strip()}
+        if clean_facts:
+            memory.memory_data = {**memory.memory_data, **clean_facts}
+            if user_id is not None:
+                memory.user_id = user_id
+            await self.session.flush()
+
         return dict(memory.memory_data)
 
     async def remember_from_message(

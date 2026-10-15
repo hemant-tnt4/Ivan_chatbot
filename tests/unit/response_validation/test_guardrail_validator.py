@@ -1,13 +1,10 @@
 """Tests for guardrail validator."""
 
 import pytest
-from app.response_validation.guardrail_validator import GuardrailValidator
-from app.response_validation.schemas import (
-    ValidationRequest,
-    ValidationStatus,
-    ValidationSeverity
-)
+
 from app.response.schemas import ResponseGenerationResult
+from app.response_validation.guardrail_validator import GuardrailValidator
+from app.response_validation.schemas import ValidationRequest, ValidationSeverity, ValidationStatus
 
 
 @pytest.fixture
@@ -116,6 +113,20 @@ def test_guardrail_validator_blocks_formula_disclosure(
     assert result.status == ValidationStatus.FAIL
     assert result.violations[0].code == "FORMULA_DISCLOSURE"
     assert result.violations[0].severity == ValidationSeverity.CRITICAL
+
+
+def test_guardrail_validator_allows_conceptual_explanation_without_formula(
+    guardrail_validator,
+    validation_request_factory
+):
+    request = validation_request_factory(
+        "ROI describes how the value gained from an investment compares with the "
+        "resources committed to it."
+    )
+
+    result = guardrail_validator.validate(request)
+
+    assert result.status == ValidationStatus.PASS
 
 
 def test_guardrail_validator_case_insensitive(guardrail_validator, validation_request_factory):

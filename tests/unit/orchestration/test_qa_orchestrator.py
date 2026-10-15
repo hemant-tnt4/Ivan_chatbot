@@ -1,26 +1,25 @@
 """Unit tests for Phase 10 QA orchestration."""
 
-import pytest
 import uuid
 from unittest.mock import AsyncMock, MagicMock
+
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.context.schemas import AssembledContext
+from app.conversation.guest_sessions import ConversationAccessError, GuestSession
 from app.conversation.schemas import ConversationContext
-from app.conversation.guest_sessions import (
-    ConversationAccessError,
-    GuestSession
-)
-from app.orchestration.qa_orchestrator import ConversationQAOrchestrator, QAOrchestrationError
-from app.orchestration.schemas import (
-    QARequest,
-    QAResponse,
-    QAStatus,
-    QAPipelineMetadata
-)
 from app.intelligence.schemas import IntentResult, IntentType, RoutingDecision
-from app.retrieval.schemas import RetrievalResult, RetrievedEvidence
+from app.orchestration.qa_orchestrator import ConversationQAOrchestrator
+from app.orchestration.schemas import QAPipelineMetadata, QARequest, QAStatus
 from app.response.schemas import ResponseGenerationResult
-from app.response_validation.schemas import ValidationResult, ValidationStatus
+from app.response_validation.schemas import (
+    ValidationResult,
+    ValidationSeverity,
+    ValidationStatus,
+    ValidationViolation,
+)
+from app.retrieval.schemas import RetrievalResult, RetrievedEvidence
 
 
 @pytest.fixture
@@ -29,6 +28,7 @@ def mock_session():
     session = AsyncMock(spec=AsyncSession)
     query_result = MagicMock()
     query_result.scalars.return_value.all.return_value = ["SMAF Framework"]
+    query_result.scalars.return_value.first.return_value = None
     session.execute.return_value = query_result
     return session
 
@@ -74,7 +74,7 @@ def mock_retriever():
 def mock_context_assembler():
     """Fixture providing a mock ContextAssembler."""
     assembler = MagicMock()
-    assembler.assemble = MagicMock(return_value=None)
+    assembler.assemble = MagicMock(return_value=AssembledContext())
     return assembler
 
 
@@ -213,11 +213,22 @@ async def test_qa_orchestrator_validation_warning(qa_orchestrator, mock_validati
 
 
 @pytest.mark.asyncio
-async def test_qa_orchestrator_validation_fail(qa_orchestrator, mock_validation_orchestrator, mock_response_generator):
+async def test_qa_orchestrator_non_formula_validation_fail(
+    qa_orchestrator,
+    mock_validation_orchestrator,
+    mock_response_generator
+):
     """Test validation FAIL returns controlled failure without regeneration."""
     mock_validation_orchestrator.validate = MagicMock(return_value=ValidationResult(
         status=ValidationStatus.FAIL,
-        violations=[],
+        violations=[
+            ValidationViolation(
+                validator="guardrail_validator",
+                code="NO_EVIDENCE_FOR_KNOWLEDGE_REQUEST",
+                message="A knowledge request cannot be answered without evidence",
+                severity=ValidationSeverity.ERROR
+            )
+        ],
         warnings=[]
     ))
     
@@ -226,9 +237,58 @@ async def test_qa_orchestrator_validation_fail(qa_orchestrator, mock_validation_
     
     assert result.status == QAStatus.VALIDATION_FAILED
     # Should return controlled failure message, not the generated answer
-    assert "unable to provide a response" in result.answer.lower()
+    assert "don't currently have enough verified information about that" in result.answer
+    assert "is there something else i can help you with?" in result.answer.lower()
+    assert result.metadata["pipeline_metadata"]["validation_summary"][
+        "violation_codes"
+    ] == ["NO_EVIDENCE_FOR_KNOWLEDGE_REQUEST"]
     # Verify LLM was NOT called again (should only be called once)
     assert mock_response_generator.generate.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_qa_orchestrator_retries_formula_disclosure_once(
+    qa_orchestrator,
+    mock_validation_orchestrator,
+    mock_response_generator
+):
+    retry_result = ResponseGenerationResult(
+        response="ROI describes the value an organization receives relative to the resources invested.",
+        model="gpt-4o-mini",
+        finish_reason="stop",
+        prompt_tokens=1000,
+        completion_tokens=100,
+        total_tokens=1100
+    )
+    mock_response_generator.generate.side_effect = [
+        mock_response_generator.generate.return_value,
+        retry_result
+    ]
+    mock_validation_orchestrator.validate.side_effect = [
+        ValidationResult(
+            status=ValidationStatus.FAIL,
+            violations=[
+                ValidationViolation(
+                    validator="guardrail_validator",
+                    code="FORMULA_DISCLOSURE",
+                    message="Response contains a formula",
+                    severity=ValidationSeverity.CRITICAL
+                )
+            ]
+        ),
+        ValidationResult(status=ValidationStatus.PASS)
+    ]
+
+    result = await qa_orchestrator.answer(QARequest(question="What is ROI?"))
+
+    assert result.status == QAStatus.SUCCESS
+    assert result.answer == retry_result.response
+    assert mock_response_generator.generate.await_count == 2
+    retry_request = mock_response_generator.generate.await_args_list[1].args[0]
+    assert "without any equation" in retry_request.validation_feedback
+    assert result.metadata["pipeline_metadata"]["validation_summary"][
+        "generation_retries"
+    ] == 1
 
 
 @pytest.mark.asyncio
@@ -241,6 +301,30 @@ async def test_qa_orchestrator_pipeline_error(qa_orchestrator, mock_intent_analy
     
     assert result.status == QAStatus.PIPELINE_ERROR
     assert "error" in result.answer.lower()
+
+
+@pytest.mark.asyncio
+async def test_qa_orchestrator_preserves_new_conversation_id_when_generation_fails(
+    qa_orchestrator,
+    mock_response_generator,
+    mock_conversation_service
+):
+    conversation_id = str(uuid.uuid4())
+    mock_conversation_service.get_or_create_conversation_context.side_effect = None
+    mock_conversation_service.get_or_create_conversation_context.return_value = ConversationContext(
+        conversation_id=conversation_id,
+        session_id="opaque-session-token",
+        owner_session_hash="a" * 64
+    )
+    mock_response_generator.generate = AsyncMock(
+        side_effect=Exception("OpenRouter client error: 402")
+    )
+
+    result = await qa_orchestrator.answer(QARequest(question="What is SMAF?"))
+
+    assert result.status == QAStatus.PIPELINE_ERROR
+    assert result.conversation_id == conversation_id
+    assert result.session_id == "opaque-session-token"
 
 
 @pytest.mark.asyncio
@@ -257,7 +341,7 @@ async def test_qa_orchestrator_with_conversation_id(qa_orchestrator, mock_conver
         conversation_id=conversation_id
     )
     
-    result = await qa_orchestrator.answer(request)
+    await qa_orchestrator.answer(request)
     
     # Verify conversation context was loaded
     mock_conversation_service.get_conversation_context.assert_called_once_with(conversation_id)
@@ -318,7 +402,7 @@ async def test_qa_orchestrator_rejects_session_conversation_mismatch(
 
 
 @pytest.mark.asyncio
-async def test_qa_orchestrator_allows_legacy_ownerless_conversation(
+async def test_qa_orchestrator_rejects_ownerless_conversation(
     qa_orchestrator,
     mock_conversation_service
 ):
@@ -329,14 +413,14 @@ async def test_qa_orchestrator_allows_legacy_ownerless_conversation(
         owner_session_hash=None
     )
 
-    result = await qa_orchestrator.answer(QARequest(
-        question="Legacy follow up",
-        conversation_id=conversation_id,
-        session_id="opaque-session-token"
-    ))
+    with pytest.raises(ConversationAccessError):
+        await qa_orchestrator.answer(QARequest(
+            question="Legacy follow up",
+            conversation_id=conversation_id,
+            session_id="opaque-session-token"
+        ))
 
-    assert result.status == QAStatus.SUCCESS
-    assert result.conversation_id == conversation_id
+    mock_conversation_service.append_message.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -373,6 +457,35 @@ async def test_qa_orchestrator_passes_scoped_user_memory_to_generation(
         "name": "Riya",
         "preference": "concise answers"
     }
+
+
+@pytest.mark.asyncio
+async def test_qa_orchestrator_uses_budget_selected_evidence_for_generation_and_validation(
+    qa_orchestrator,
+    mock_context_assembler,
+    mock_response_generator,
+    mock_validation_orchestrator
+):
+    evidence = RetrievedEvidence(
+        chunk_id="selected",
+        document_id="doc-1",
+        document_name="SMAF",
+        content="SMAF is a maturity framework.",
+        source_type="FRAMEWORK",
+        scope_type="shared",
+        token_count=8,
+        similarity_score=0.8
+    )
+    mock_context_assembler.assemble.return_value = AssembledContext(
+        retrieved_evidence=[evidence]
+    )
+
+    await qa_orchestrator.answer(QARequest(question="What is SMAF?"))
+
+    generated_request = mock_response_generator.generate.call_args.args[0]
+    validation_request = mock_validation_orchestrator.validate.call_args.args[0]
+    assert generated_request.retrieved_evidence == [evidence]
+    assert validation_request.retrieved_evidence == [evidence]
 
 
 @pytest.mark.asyncio
@@ -441,7 +554,8 @@ async def test_qa_orchestrator_conversation_persistence_error(qa_orchestrator, m
     conversation_id = str(uuid.uuid4())
     mock_conversation_service.get_conversation_context.return_value = ConversationContext(
         conversation_id=conversation_id,
-        session_id="existing-session"
+        session_id="existing-session",
+        owner_session_hash="a" * 64
     )
     
     request = QARequest(question="What is SMAF?", conversation_id=conversation_id)
@@ -451,3 +565,47 @@ async def test_qa_orchestrator_conversation_persistence_error(qa_orchestrator, m
     assert result.status == QAStatus.PIPELINE_ERROR
     qa_orchestrator.session.rollback.assert_awaited_once()
     qa_orchestrator.session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_qa_orchestrator_missing_information_fallback_fresh_and_followup(
+    qa_orchestrator,
+    mock_validation_orchestrator
+):
+    """Verify that when evidence is missing, Ivan returns the preferred natural fallback consistently."""
+    mock_validation_orchestrator.validate.return_value = ValidationResult(
+        status=ValidationStatus.FAIL,
+        violations=[
+            ValidationViolation(
+                validator="GroundingValidator",
+                code="NO_EVIDENCE_FOR_KNOWLEDGE_REQUEST",
+                message="No evidence available",
+                severity=ValidationSeverity.ERROR
+            )
+        ],
+        warnings=[]
+    )
+
+    # 1. Fresh turn
+    fresh_request = QARequest(question="Tell me something about Nav that is not available in the knowledge base.")
+    fresh_result = await qa_orchestrator.answer(fresh_request)
+
+    assert fresh_result.status == QAStatus.VALIDATION_FAILED
+    expected = "I don't currently have enough verified information about that. Is there something else I can help you with?"
+    assert fresh_result.answer == expected
+
+    # 2. Follow-up turn
+    qa_orchestrator.conversation_service.get_conversation_context.return_value = ConversationContext(
+        conversation_id=fresh_result.conversation_id,
+        session_id=fresh_result.session_id,
+        owner_session_hash="a" * 64
+    )
+    followup_request = QARequest(
+        question="Can you tell me more about that unavailable topic?",
+        conversation_id=fresh_result.conversation_id,
+        session_id=fresh_result.session_id
+    )
+    followup_result = await qa_orchestrator.answer(followup_request)
+
+    assert followup_result.status == QAStatus.VALIDATION_FAILED
+    assert followup_result.answer == expected

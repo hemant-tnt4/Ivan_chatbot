@@ -1,0 +1,296 @@
+// Configuration - can be overridden via environment or build process
+const CONFIG = {
+    // Use proxy endpoint which adds API key server-side
+    API_URL: window.ENV_API_URL || '/api/v1/chat/proxy',
+    // No API key needed - proxy handles authentication
+    API_KEY: ''
+};
+
+// State management
+let conversationId = null;
+let sessionId = null;
+let isRequestPending = false;
+
+// DOM elements
+const messageInput = document.getElementById('messageInput');
+const sendBtn = document.getElementById('sendBtn');
+const chatMessages = document.getElementById('chatMessages');
+const loadingIndicator = document.getElementById('loadingIndicator');
+const errorMessage = document.getElementById('errorMessage');
+const newConversationBtn = document.getElementById('newConversationBtn');
+
+// Initialize
+document.addEventListener('DOMContentLoaded', () => {
+    setupEventListeners();
+    autoResizeTextarea();
+});
+
+function setupEventListeners() {
+    sendBtn.addEventListener('click', sendMessage);
+    messageInput.addEventListener('keydown', handleKeyDown);
+    newConversationBtn.addEventListener('click', startNewConversation);
+    messageInput.addEventListener('input', autoResizeTextarea);
+}
+
+function handleKeyDown(e) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage();
+    }
+}
+
+function autoResizeTextarea() {
+    messageInput.style.height = 'auto';
+    messageInput.style.height = Math.min(messageInput.scrollHeight, 120) + 'px';
+}
+
+async function sendMessage() {
+    const message = messageInput.value.trim();
+
+    if (!message || isRequestPending) {
+        return;
+    }
+
+    // Clear input and reset height
+    messageInput.value = '';
+    messageInput.style.height = 'auto';
+
+    // Add user message to chat
+    addMessage(message, 'user');
+
+    // Set loading state
+    isRequestPending = true;
+    sendBtn.disabled = true;
+    loadingIndicator.style.display = 'flex';
+    hideError();
+
+    try {
+        const response = await fetch(CONFIG.API_URL, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                question: message,
+                conversation_id: conversationId,
+                session_id: sessionId
+            })
+        });
+
+        if (!response.ok) {
+            throw new Error(`HTTP error! status: ${response.status}`);
+        }
+
+        const data = await response.json();
+
+        // Update conversation state
+        if (data.conversation_id) {
+            conversationId = data.conversation_id;
+        }
+        if (data.session_id) {
+            sessionId = data.session_id;
+        }
+
+        // Handle response based on status
+        if (data.status === 'pipeline_error') {
+            showError('An error occurred while processing your request. Please try again.');
+            console.error('Pipeline error:', data);
+        } else {
+            // Display the answer (including controlled fallback message)
+            if (data.answer) {
+                addMessage(data.answer, 'assistant');
+            } else {
+                showError('Response validation failed. Please try again.');
+            }
+            if (data.status === 'validation_warning' || data.status === 'validation_failed') {
+                console.warn('Validation notice:', data.status, data);
+            }
+        }
+
+    } catch (error) {
+        console.error('Error sending message:', error);
+        showError('Failed to connect to the server. Please check your connection and try again.');
+    } finally {
+        // Reset loading state
+        isRequestPending = false;
+        sendBtn.disabled = false;
+        loadingIndicator.style.display = 'none';
+        messageInput.focus();
+    }
+}
+
+function addMessage(content, type) {
+    const messageDiv = document.createElement('div');
+    messageDiv.className = `message ${type}`;
+
+    const contentDiv = document.createElement('div');
+    contentDiv.className = 'message-content';
+
+    // Parse markdown-like formatting (basic)
+    const formattedContent = formatMessage(content);
+    contentDiv.innerHTML = formattedContent;
+
+    messageDiv.appendChild(contentDiv);
+    chatMessages.appendChild(messageDiv);
+
+    // Scroll to bottom
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+}
+
+function formatMessage(text) {
+    if (!text) return '';
+
+    const lines = text.split('\n');
+    const result = [];
+    let inList = false;
+
+    for (let i = 0; i < lines.length; i++) {
+        const rawLine = lines[i].trim();
+        if (!rawLine) {
+            if (inList) {
+                result.push('</ul>');
+                inList = false;
+            }
+            continue;
+        }
+
+        // Check for bullet list item: - or *
+        const listMatch = rawLine.match(/^[-*]\s+(.+)$/);
+        if (listMatch) {
+            if (!inList) {
+                result.push('<ul>');
+                inList = true;
+            }
+            const escapedItem = escapeHtml(listMatch[1]);
+            result.push(`<li>${renderInlineMarkdown(escapedItem)}</li>`);
+        } else {
+            if (inList) {
+                result.push('</ul>');
+                inList = false;
+            }
+            const escapedLine = escapeHtml(rawLine);
+            result.push(`<p>${renderInlineMarkdown(escapedLine)}</p>`);
+        }
+    }
+
+    if (inList) {
+        result.push('</ul>');
+    }
+
+    return result.join('');
+}
+
+function escapeHtml(text) {
+    if (!text) return '';
+    return text
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
+function sanitizeUrl(url) {
+    if (!url) return null;
+    const trimmed = url.trim();
+    // Only allow http and https protocols to prevent javascript: or data: injection
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+            return parsed.href;
+        }
+    } catch {
+        if (/^https?:\/\//i.test(trimmed)) {
+            return trimmed;
+        }
+    }
+    return null;
+}
+
+function renderInlineMarkdown(escapedText) {
+    const links = [];
+
+    // 1. Convert markdown links: [text](url) with support for spacing and optional titles (including HTML-escaped quotes)
+    let processed = escapedText.replace(/\[([^\]]+)\]\s*\(\s*(https?:\/\/[^\s\)\"']+)(?:\s+(?:&quot;|&#039;|["'])[\s\S]*?(?:&quot;|&#039;|["']))?\s*\)/g, (match, anchorText, rawUrl) => {
+        const decodedUrl = rawUrl.replace(/&amp;/g, '&');
+        const safeUrl = sanitizeUrl(decodedUrl);
+        if (safeUrl) {
+            const escapedSafeUrl = escapeHtml(safeUrl);
+            const token = `___LINK_TOKEN_${links.length}___`;
+            links.push(`<a href="${escapedSafeUrl}" target="_blank" rel="noopener noreferrer">${anchorText}</a>`);
+            return token;
+        }
+        return match;
+    });
+
+    // 2. Convert markdown autolinks: <https://url> (which became &lt;https://url&gt; after escapeHtml)
+    processed = processed.replace(/&lt;(https?:\/\/[^\s&<>"']+)&gt;/g, (match, rawUrl) => {
+        const decodedUrl = rawUrl.replace(/&amp;/g, '&');
+        const safeUrl = sanitizeUrl(decodedUrl);
+        if (safeUrl) {
+            const escapedSafeUrl = escapeHtml(safeUrl);
+            const token = `___LINK_TOKEN_${links.length}___`;
+            links.push(`<a href="${escapedSafeUrl}" target="_blank" rel="noopener noreferrer">${escapedSafeUrl}</a>`);
+            return token;
+        }
+        return match;
+    });
+
+    // 3. Convert standalone raw URLs (not inside markdown link tokens)
+    processed = processed.replace(/(^|[\s(])(https?:\/\/[^\s)<>"']+)/g, (match, prefix, rawUrl) => {
+        // Strip trailing punctuation so sentence-ending periods/commas don't break the URL
+        const punctMatch = rawUrl.match(/([.,;:!?]+)$/);
+        let trailingPunct = '';
+        let cleanUrl = rawUrl;
+        if (punctMatch) {
+            trailingPunct = punctMatch[1];
+            cleanUrl = rawUrl.slice(0, -trailingPunct.length);
+        }
+        const decodedUrl = cleanUrl.replace(/&amp;/g, '&');
+        const safeUrl = sanitizeUrl(decodedUrl);
+        if (safeUrl) {
+            const escapedSafeUrl = escapeHtml(safeUrl);
+            const token = `___LINK_TOKEN_${links.length}___`;
+            links.push(`<a href="${escapedSafeUrl}" target="_blank" rel="noopener noreferrer">${escapedSafeUrl}</a>`);
+            return `${prefix}${token}${trailingPunct}`;
+        }
+        return match;
+    });
+
+    // 4. Convert **bold** text
+    processed = processed.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+
+    // 5. Restore link tokens
+    for (let i = 0; i < links.length; i++) {
+        processed = processed.replace(`___LINK_TOKEN_${i}___`, links[i]);
+    }
+
+    return processed;
+}
+
+function showError(message) {
+    errorMessage.textContent = message;
+    errorMessage.style.display = 'flex';
+}
+
+function hideError() {
+    errorMessage.style.display = 'none';
+}
+
+function startNewConversation() {
+    // Clear conversation state
+    conversationId = null;
+    sessionId = null;
+
+    // Clear chat messages
+    chatMessages.innerHTML = '';
+
+    // Add welcome message
+    addMessage("I'm Ivan... Nav's twin. What problem are you solving today? I'll work it with you so you can move faster.", 'assistant');
+
+    // Hide any error messages
+    hideError();
+
+    // Focus input
+    messageInput.focus();
+}

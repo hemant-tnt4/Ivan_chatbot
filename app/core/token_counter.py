@@ -1,7 +1,12 @@
 from abc import ABC, abstractmethod
-import tiktoken
+try:
+    import tiktoken
+except ImportError:
+    tiktoken = None
 from app.core.config import settings
 from app.core.logging import logger
+
+
 
 
 class TokenCounter(ABC):
@@ -19,13 +24,19 @@ class TiktokenCounter(TokenCounter):
     def count_tokens(self, text: str, model_name: str | None = None) -> int:
         if not text:
             return 0
+        if tiktoken is None:
+            return max(1, len(text) // 4)
         model = model_name or settings.DEFAULT_LLM_MODEL
         try:
             encoding = tiktoken.encoding_for_model(model)
-        except KeyError:
+        except (KeyError, Exception):
             # Fallback to cl100k_base encoding if specific model mapping isn't found
-            encoding = tiktoken.get_encoding("cl100k_base")
+            try:
+                encoding = tiktoken.get_encoding("cl100k_base")
+            except Exception:
+                return max(1, len(text) // 4)
         return len(encoding.encode(text))
+
 
 
 class ApproximateTokenCounter(TokenCounter):
@@ -34,11 +45,14 @@ class ApproximateTokenCounter(TokenCounter):
     def count_tokens(self, text: str, model_name: str | None = None) -> int:
         if not text:
             return 0
-        return max(1, len(text) // 4)
+        import math
+        return max(1, math.ceil(len(text) / 4))
+
 
 
 def get_token_counter() -> TokenCounter:
     """Factory function returning the configured TokenCounter backend."""
-    if settings.TOKENIZER_BACKEND == "tiktoken":
+    if settings.TOKENIZER_BACKEND == "tiktoken" and tiktoken is not None:
         return TiktokenCounter()
     return ApproximateTokenCounter()
+

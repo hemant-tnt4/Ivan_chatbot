@@ -4,10 +4,10 @@ Lead Information Collection, Qualification, and Custom Fields Service.
 
 import re
 import uuid
-from typing import Dict, Optional, Any, Tuple
 from datetime import datetime, timezone
+from typing import Any, Dict, Optional, Tuple
 
-from app.conversation_ai.schemas import LeadProfile, LeadQualificationStatus, ChannelType
+from app.conversation_ai.schemas import ChannelType, LeadProfile, LeadQualificationStatus
 from app.core.logging import logger
 
 
@@ -26,7 +26,8 @@ class LeadService:
         self,
         sender_id: str,
         channel: ChannelType = ChannelType.WEBCHAT,
-        initial_fields: Optional[Dict[str, Any]] = None
+        initial_fields: Optional[Dict[str, Any]] = None,
+        lead_id: Optional[str] = None
     ) -> LeadProfile:
         """Finds existing lead by sender_id or creates a new lead profile."""
         for lead in self._leads.values():
@@ -36,7 +37,9 @@ class LeadService:
                 return lead
 
         # Create new lead
-        new_id = sender_id if "@" in sender_id or sender_id.startswith("+") else str(uuid.uuid4())
+        new_id = lead_id or (
+            sender_id if "@" in sender_id or sender_id.startswith("+") else str(uuid.uuid4())
+        )
         lead = LeadProfile(
             id=new_id,
             source_channel=channel,

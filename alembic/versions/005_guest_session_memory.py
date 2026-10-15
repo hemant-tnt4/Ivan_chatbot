@@ -9,7 +9,7 @@ store caller-provided session tokens in plaintext.
 import hashlib
 from typing import Sequence, Union
 
-from alembic import op
+from alembic import context, op
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
@@ -20,21 +20,22 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    bind = op.get_bind()
-    existing_sessions = bind.execute(
-        sa.text("SELECT id, session_id FROM conversations")
-    ).all()
-    if existing_sessions:
-        bind.execute(
-            sa.text("UPDATE conversations SET session_id = :session_id WHERE id = :id"),
-            [
-                {
-                    "id": row.id,
-                    "session_id": hashlib.sha256(row.session_id.encode("utf-8")).hexdigest()
-                }
-                for row in existing_sessions
-            ]
-        )
+    if not context.is_offline_mode():
+        bind = op.get_bind()
+        existing_sessions = bind.execute(
+            sa.text("SELECT id, session_id FROM conversations")
+        ).all()
+        if existing_sessions:
+            bind.execute(
+                sa.text("UPDATE conversations SET session_id = :session_id WHERE id = :id"),
+                [
+                    {
+                        "id": row.id,
+                        "session_id": hashlib.sha256(row.session_id.encode("utf-8")).hexdigest()
+                    }
+                    for row in existing_sessions
+                ]
+            )
 
     op.create_table(
         "guest_sessions",

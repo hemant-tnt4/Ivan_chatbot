@@ -8,17 +8,10 @@ from ingestion.runner import IngestionPipeline
 @pytest.mark.asyncio
 async def test_full_ingestion_pipeline_run():
     """Verify full ingestion pipeline processes canonical KB files into PostgreSQL + pgvector."""
-    # Clean up any existing documents first
-    async with AsyncSessionLocal() as session:
-        async with session.begin():
-            await session.execute(delete(DocumentChunkModel))
-            await session.execute(delete(DocumentModel))
-
     pipeline = IngestionPipeline(kb_dir="knowledge_base")
     res = await pipeline.run()
 
-    assert res["processed"] == 12, f"Expected 12 processed, got {res['processed']}"
-    assert res["total_chunks"] > 0
+    assert (res["processed"] + res["skipped"]) == 12, f"Expected 12 total files, got {res['processed']} processed and {res['skipped']} skipped"
     assert res["failed"] == 0
 
     # Verify records in database

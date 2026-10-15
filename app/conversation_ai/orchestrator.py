@@ -16,26 +16,23 @@ Orchestrates:
 - Workflow triggers & automated follow-ups
 """
 
-import time
 import asyncio
-from typing import Optional, Dict, Any, List
+import time
 
-from app.conversation_ai.schemas import (
-    GHLMessageRequest,
-    GHLMessageResponse,
-    ConversationAIMode,
-    HandoffStatus,
-    ChannelType
-)
+from app.conversation_ai.analytics_service import AIActivityLog, analytics_service
 from app.conversation_ai.bot_manager import bot_manager
 from app.conversation_ai.channel_handler import ChannelHandler
-from app.conversation_ai.lead_service import lead_service
-from app.conversation_ai.booking_service import booking_service
 from app.conversation_ai.flow_engine import flow_engine
 from app.conversation_ai.handoff_service import handoff_service
+from app.conversation_ai.lead_service import lead_service
 from app.conversation_ai.multimodal_service import MultimodalService
+from app.conversation_ai.schemas import (
+    ConversationAIMode,
+    GHLMessageRequest,
+    GHLMessageResponse,
+    HandoffStatus,
+)
 from app.conversation_ai.workflow_service import workflow_service
-from app.conversation_ai.analytics_service import analytics_service, AIActivityLog
 from app.core.logging import logger
 
 
@@ -104,48 +101,12 @@ class ConversationAIOrchestrator:
         # 5. Conversation Flow Step & Branching
         current_step = flow_engine.evaluate_transition(lead.id, lead)
 
-        # 6. Appointment Booking Intent Detection
-        booking_intent = booking_service.detect_booking_intent(message_text)
+        # Appointment scheduling is handled by the database-backed GHL router.
+        booking_intent = None
         appointment = None
         appointment_reply = None
 
-        if booking_intent == "cancel":
-            cancelled = booking_service.cancel_appointment(lead.id)
-            if cancelled:
-                appointment_reply = "Your appointment has been cancelled. Let us know whenever you'd like to reschedule!"
-                await workflow_service.trigger_event("appointment_cancelled", {"lead_id": lead.id})
-            else:
-                appointment_reply = "I couldn't find an active appointment to cancel. Would you like to schedule one?"
-
-        elif booking_intent == "reschedule":
-            start_dt, end_dt = booking_service.parse_requested_time(message_text)
-            appointment = booking_service.reschedule_appointment(lead.id, start_dt.isoformat())
-            appointment_reply = (
-                f"Your appointment has been successfully rescheduled to {start_dt.strftime('%A, %B %d at %I:%M %p UTC')}. "
-                "A confirmation calendar invite has been updated."
-            )
-            await workflow_service.trigger_event("appointment_rescheduled", {"lead_id": lead.id, "time": start_dt.isoformat()})
-
-        elif booking_intent == "book":
-            start_dt, end_dt = booking_service.parse_requested_time(message_text)
-            appointment = booking_service.book_appointment(
-                lead_id=lead.id,
-                bot_id=bot.id,
-                start_time=start_dt.isoformat(),
-                end_time=end_dt.isoformat(),
-                notes=f"Channel: {request.channel.value}"
-            )
-            appointment_reply = (
-                f"Your appointment is confirmed for {start_dt.strftime('%A, %B %d at %I:%M %p UTC')}! "
-                "Looking forward to speaking with you."
-            )
-            await workflow_service.trigger_event("appointment_booked", {
-                "lead_id": lead.id,
-                "start_time": appointment.start_time,
-                "channel": request.channel.value
-            })
-
-        # 7. Response Generation (Booking vs Flow Prompt vs Knowledge Base)
+        # 7. Response Generation (Flow Prompt vs Knowledge Base)
         if appointment_reply:
             raw_reply = appointment_reply
         else:
@@ -225,9 +186,8 @@ class ConversationAIOrchestrator:
         """Assembles prompt and calls LLM or provides tailored consultative reply."""
         # Try calling existing LLMGateway if configured
         try:
-            from app.llm.gateway import LLMGateway
             from app.context.schemas import LLMMessage
-            from app.llm.schemas import LLMRequest
+            from app.llm.gateway import LLMGateway
 
             system_prompt = bot_manager.build_system_prompt(bot)
             step_prompt = f"\nCurrent Flow Goal: {current_step.prompt_instruction}"

@@ -29,8 +29,8 @@ class LLMGateway:
     ):
         self.provider = provider or OpenRouterProvider()
         self.default_model = default_model or settings.DEFAULT_LLM_MODEL
-        self.default_temperature = default_temperature or 0.7
-        self.default_max_tokens = default_max_tokens
+        self.default_temperature = default_temperature if default_temperature is not None else settings.LLM_DEFAULT_TEMPERATURE
+        self.default_max_tokens = default_max_tokens if default_max_tokens is not None else settings.LLM_DEFAULT_MAX_TOKENS
 
     async def generate(
         self,
@@ -60,11 +60,12 @@ class LLMGateway:
             LLMResponse with generated content and metadata
         """
         # Build request with defaults
+        effective_max_tokens = max_tokens if max_tokens is not None else self.default_max_tokens
         request = LLMRequest(
             messages=messages,
             model=model or self.default_model,
             temperature=temperature if temperature is not None else self.default_temperature,
-            max_tokens=max_tokens or self.default_max_tokens,
+            max_tokens=effective_max_tokens,
             top_p=top_p,
             frequency_penalty=frequency_penalty,
             presence_penalty=presence_penalty,
@@ -74,16 +75,31 @@ class LLMGateway:
         logger.info(
             f"LLM request: model={request.model}, "
             f"messages={len(request.messages)}, "
+            f"max_tokens={request.max_tokens}, "
             f"request_id={request.request_id}"
         )
 
         # Invoke provider
         response = await self.provider.generate(request)
 
+        usage_log = f"tokens={response.usage.total_tokens}"
+        if response.usage.reasoning_tokens is not None:
+            usage_log += (
+                f" (prompt={response.usage.prompt_tokens}, "
+                f"completion={response.usage.completion_tokens}, "
+                f"reasoning={response.usage.reasoning_tokens}, "
+                f"visible={response.usage.visible_tokens})"
+            )
+        else:
+            usage_log += (
+                f" (prompt={response.usage.prompt_tokens}, "
+                f"completion={response.usage.completion_tokens})"
+            )
+
         logger.info(
             f"LLM response: model={response.model}, "
             f"finish_reason={response.finish_reason}, "
-            f"tokens={response.usage.total_tokens}, "
+            f"{usage_log}, "
             f"request_id={response.request_id}"
         )
 

@@ -8,11 +8,18 @@ class LLMUsage(BaseModel):
     """Token usage information from LLM provider."""
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    total_tokens: Optional[int] = None
+    reasoning_tokens: Optional[int] = None
+    visible_tokens: Optional[int] = None
+    cached_tokens: Optional[int] = None
+    cost_usd: Optional[float] = None
 
-    @property
-    def total_tokens(self) -> int:
-        """Calculate total tokens."""
-        return self.prompt_tokens + self.completion_tokens
+    def model_post_init(self, __context: Any) -> None:
+        if self.total_tokens is None:
+            self.total_tokens = self.prompt_tokens + self.completion_tokens
+        if self.reasoning_tokens is not None and self.visible_tokens is None:
+            self.visible_tokens = max(0, self.completion_tokens - self.reasoning_tokens)
+
 
 
 class LLMRequest(BaseModel):
@@ -34,4 +41,5 @@ class LLMResponse(BaseModel):
     finish_reason: Literal["stop", "length", "tool_call", "content_filter", "unknown"] = "unknown"
     usage: LLMUsage = Field(default_factory=LLMUsage)
     provider_metadata: Dict[str, Any] = Field(default_factory=dict)
+    cost_usd: Optional[float] = None
     request_id: Optional[str] = None

@@ -1,10 +1,21 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional
-from sqlalchemy import String, Text, Integer, DateTime, ForeignKey, Index, CheckConstraint, func
-from sqlalchemy.dialects.postgresql import UUID, JSONB
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
 from pgvector.sqlalchemy import Vector
+from sqlalchemy import (
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    func,
+)
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from app.core.config import settings
 
@@ -91,6 +102,7 @@ class ConversationModel(Base):
         index=True
     )
     user_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    contact_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     current_state: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, default="IDLE")
     current_topic: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
@@ -140,4 +152,70 @@ class MessageModel(Base):
 
     __table_args__ = (
         Index("idx_messages_conversation_id_created_at", "conversation_id", "created_at"),
+    )
+
+
+class AppointmentModel(Base):
+    __tablename__ = "appointments"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4
+    )
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        nullable=False
+    )
+    contact_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    email: Mapped[Optional[str]] = mapped_column(String(320), nullable=True)
+    phone: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    company_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    issue: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    calendar_event_id: Mapped[Optional[str]] = mapped_column(String(128))
+    requested_date: Mapped[Optional[date]] = mapped_column(Date)
+    requested_start_time: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    requested_time_text: Mapped[Optional[str]] = mapped_column(String(128))
+    start_time: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    end_time: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    timezone: Mapped[Optional[str]] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    state: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="BOOKING_REQUESTED"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'confirmed', 'failed', 'cancelled')",
+            name="chk_appointments_status"
+        ),
+        CheckConstraint(
+            "state IN ('BOOKING_REQUESTED', 'COLLECTING_DETAILS', "
+            "'READY_FOR_AVAILABILITY', 'SLOTS_SHOWN', 'SLOT_SELECTED', "
+            "'BOOKING_IN_PROGRESS', 'BOOKED', 'BOOKING_FAILED', 'CANCELLED')",
+            name="chk_appointments_state"
+        ),
+        Index(
+            "uq_appointments_pending_conversation",
+            "conversation_id",
+            unique=True,
+            postgresql_where=(status == "pending")
+        ),
+        Index("idx_appointments_conversation_created", "conversation_id", "created_at"),
+        Index("ix_appointments_calendar_event_id", "calendar_event_id", unique=True),
     )

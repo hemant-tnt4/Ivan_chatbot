@@ -34,8 +34,8 @@ class KBRouter:
 
     TOPIC_TO_SOURCE_TYPES: Dict[KnownTopic, List[KnowledgeSourceType]] = {
         KnownTopic.SMAF: [KnowledgeSourceType.FRAMEWORK],
-        KnownTopic.MATURITY_CODE: [KnowledgeSourceType.FRAMEWORK],
-        KnownTopic.AI_GOVERNANCE: [KnowledgeSourceType.FRAMEWORK],
+        KnownTopic.MATURITY_CODE: [KnowledgeSourceType.FRAMEWORK, KnowledgeSourceType.FACTUAL],  # Company KB has FACTUAL Veto Protocol content
+        KnownTopic.AI_GOVERNANCE: [KnowledgeSourceType.FRAMEWORK, KnowledgeSourceType.FACTUAL],  # Company KB has FACTUAL Veto Protocol content
         KnownTopic.TNT4: [KnowledgeSourceType.FACTUAL],
         KnownTopic.DIGITAL_TRANSFORMATION: [KnowledgeSourceType.FACTUAL],
         KnownTopic.NAV_PERSONA: [
@@ -51,17 +51,17 @@ class KBRouter:
     }
 
     TOPIC_TO_KNOWLEDGE_BASES: Dict[KnownTopic, List[str]] = {
-        KnownTopic.SMAF: ["SMAF Framework"],
-        KnownTopic.MATURITY_CODE: ["Governance Framework"],
-        KnownTopic.AI_GOVERNANCE: ["Governance Framework"],
+        KnownTopic.SMAF: ["SMAF Framework", "Company"],  # Company KB contains SMAF scoring methodology
+        KnownTopic.MATURITY_CODE: ["Governance Framework", "Company"],  # Company KB contains Veto Protocol description
+        KnownTopic.AI_GOVERNANCE: ["Governance Framework", "Company"],  # Company KB contains Veto Protocol description
         KnownTopic.TNT4: ["Company"],
         KnownTopic.DIGITAL_TRANSFORMATION: ["Digital Transformation"],
         KnownTopic.NAV_PERSONA: ["Nav Persona"],
-        KnownTopic.MEDIA_CONTENT: ["Media"],
-        KnownTopic.PODCASTS: ["Podcasts"],
-        KnownTopic.WEBSITE: ["Website Export"],
+        KnownTopic.MEDIA_CONTENT: ["Media", "Website Export"],
+        KnownTopic.PODCASTS: ["Podcasts", "Website Export"],
+        KnownTopic.WEBSITE: ["Website Export", "Podcasts"],
         KnownTopic.GLOBAL_RULES: ["Global Rules"],
-        KnownTopic.ASSESSMENT: ["SMAF Framework", "Governance Framework"],
+        KnownTopic.ASSESSMENT: ["SMAF Framework", "Governance Framework", "Company"],
     }
 
     # Intent type to scope mappings
@@ -75,11 +75,57 @@ class KBRouter:
         IntentType.COMPARATIVE: [ScopeType.SHARED, ScopeType.GLOBAL, ScopeType.PERSONA],
         IntentType.DIAGNOSTIC: [ScopeType.SHARED, ScopeType.GLOBAL, ScopeType.PERSONA],
         IntentType.CONVERSATIONAL: [],  # No retrieval needed
-        IntentType.UNKNOWN: [ScopeType.SHARED, ScopeType.GLOBAL, ScopeType.PERSONA],  # Broad fallback
+        IntentType.APPOINTMENT_BOOKING: [],  # Deterministic booking service handles this
+        IntentType.UNKNOWN: [ScopeType.SHARED, ScopeType.GLOBAL],  # Broad fallback without persona
     }
 
     def __init__(self, default_persona_id: Optional[str] = "nav"):
         self.default_persona_id = default_persona_id
+
+    @classmethod
+    def _infer_topics_from_query(cls, query: str) -> List[KnownTopic]:
+        """Detect known canonical topics from query text when intent analysis had no topics."""
+        import re
+        if not query:
+            return []
+        q_lower = query.lower()
+        topics = []
+        # Check if query is specifically asking about published content (podcasts, episodes, blogs, columns, articles, show, guests)
+        is_published = bool(re.search(r"\b(?:podcast|podcasts|episode|episodes|show|shows|guest|guests|interview|interviews|blog|blogs|post|posts|article|articles|column|columns)\b", q_lower))
+
+        if not is_published and re.search(r"\b(?:nav|thethi|nav thethi|who is nav|services does nav|about nav|who's nav)\b", q_lower):
+            topics.append(KnownTopic.NAV_PERSONA)
+        elif is_published and re.search(r"\b(?:who is nav|about nav|nav's background|nav's bio|nav's credentials)\b", q_lower):
+            topics.append(KnownTopic.NAV_PERSONA)
+
+        if re.search(r"\b(?:tnt4|tnt4 company|the company)\b", q_lower):
+            topics.append(KnownTopic.TNT4)
+        if re.search(r"\b(?:smaf|maturity assessment framework)\b", q_lower):
+            topics.append(KnownTopic.SMAF)
+        if re.search(r"\b(?:maturity code|the maturity code)\b", q_lower):
+            topics.append(KnownTopic.MATURITY_CODE)
+        if re.search(r"\b(?:ai governance|governance|responsible ai|veto protocol|veto)\b", q_lower):
+            topics.append(KnownTopic.AI_GOVERNANCE)
+        if re.search(r"\b(?:digital transformation)\b", q_lower):
+            topics.append(KnownTopic.DIGITAL_TRANSFORMATION)
+        if re.search(r"\b(?:podcast|podcasts|episode|episodes|interview|interviews|guest|guests|show|shows)\b", q_lower):
+            topics.append(KnownTopic.PODCASTS)
+        if re.search(r"\b(?:media|articles|youtube|watch|video|videos)\b", q_lower):
+            topics.append(KnownTopic.MEDIA_CONTENT)
+        if re.search(r"\b(?:website|site|blog|blogs|post|posts|article|articles|column|columns)\b", q_lower):
+            topics.append(KnownTopic.WEBSITE)
+        if re.search(r"\b(?:linkedin|twitter|x\.com|instagram|facebook|social\s+(?:links?|media|profiles?)|socials|link\s*hub)\b", q_lower):
+            if KnownTopic.NAV_PERSONA not in topics:
+                topics.append(KnownTopic.NAV_PERSONA)
+            if KnownTopic.WEBSITE not in topics:
+                topics.append(KnownTopic.WEBSITE)
+        # Recognize known published guests or authors across podcasts/media/website
+        if re.search(r"\b(?:rhona(?:\s+bradshaw)?|scott\s+brinker|bill\s+schmarzo|antonio\s+nieto|justin\s+robbins|geoff\s+rego|russ\s+finney|kailash\s+upadhay|gary\s+lyng|thomas\s+(?:tom\s+)?fox|zachary\s+lynde|olga\s+(?:v\.\s+)?mack)\b", q_lower):
+            if KnownTopic.PODCASTS not in topics:
+                topics.append(KnownTopic.PODCASTS)
+            if KnownTopic.WEBSITE not in topics:
+                topics.append(KnownTopic.WEBSITE)
+        return topics
 
     def route(
         self,
@@ -107,7 +153,10 @@ class KBRouter:
             selected_bases = []
 
         # If conversational and no knowledge needed, return empty routing
-        if intent.intent_type == IntentType.CONVERSATIONAL and not intent.requires_knowledge:
+        if intent.intent_type in (
+            IntentType.CONVERSATIONAL,
+            IntentType.APPOINTMENT_BOOKING
+        ) and not intent.requires_knowledge:
             return RoutingDecision(
                 knowledge_bases=[],
                 source_types=[],
@@ -122,20 +171,38 @@ class KBRouter:
         known_topics: Set[KnownTopic] = set()
         knowledge_base_filters: List[str] = list(selected_bases)
 
-        for topic_str in intent.topics:
+        # Collect topics from intent and infer missing topics from query
+        all_topic_strings = list(intent.topics)
+        if not selected_bases and (not all_topic_strings or intent.confidence < self.DYNAMIC_ROUTING_MIN_CONFIDENCE):
+            inferred = self._infer_topics_from_query(intent.query)
+            all_topic_strings.extend([t.value for t in inferred])
+
+        for topic_str in all_topic_strings:
             try:
                 topic = KnownTopic(topic_str.lower())
                 known_topics.add(topic)
                 if topic in self.TOPIC_TO_SOURCE_TYPES:
                     for st in self.TOPIC_TO_SOURCE_TYPES[topic]:
                         source_types.add(st.value)
-                if not selected_bases:
-                    knowledge_base_filters.extend(
-                        self.TOPIC_TO_KNOWLEDGE_BASES.get(topic, [])
-                    )
+                # Always add topic-based KBs, merging with selected_bases
+                mapped_kbs = self.TOPIC_TO_KNOWLEDGE_BASES.get(topic, [])
+                if available_bases:
+                    mapped_kbs = [kb for kb in mapped_kbs if kb in available_bases]
+                knowledge_base_filters.extend(mapped_kbs)
             except ValueError:
                 # Unknown topic - ignore
                 pass
+
+        # Ensure published website and podcast bases cross-reference when either is selected
+        if "Podcasts" in knowledge_base_filters and "Website Export" not in knowledge_base_filters:
+            if not available_bases or "Website Export" in available_bases:
+                knowledge_base_filters.append("Website Export")
+        elif "Website Export" in knowledge_base_filters and "Podcasts" not in knowledge_base_filters:
+            if not available_bases or "Podcasts" in available_bases:
+                knowledge_base_filters.append("Podcasts")
+        elif "Media" in knowledge_base_filters and "Website Export" not in knowledge_base_filters:
+            if not available_bases or "Website Export" in available_bases:
+                knowledge_base_filters.append("Website Export")
 
         # Preserve topic order while avoiding duplicate base filters.
         knowledge_base_filters = list(dict.fromkeys(knowledge_base_filters))
@@ -145,15 +212,26 @@ class KBRouter:
             source_types = self._get_fallback_source_types(intent.intent_type)
 
         # Determine scopes based on intent type
-        scopes = self.INTENT_TO_SCOPES.get(intent.intent_type, [ScopeType.SHARED, ScopeType.GLOBAL])
+        scopes = list(self.INTENT_TO_SCOPES.get(intent.intent_type, [ScopeType.SHARED, ScopeType.GLOBAL]))
+
+        # If persona-scoped KB is filtered or persona topic is identified, ensure persona scope is present
+        if "Nav Persona" in knowledge_base_filters or KnownTopic.NAV_PERSONA in known_topics:
+            if ScopeType.PERSONA not in scopes:
+                scopes.append(ScopeType.PERSONA)
 
         # Build scope configuration
         include_global = ScopeType.GLOBAL in scopes
         include_shared = ScopeType.SHARED in scopes
         include_persona = ScopeType.PERSONA in scopes
 
+
         # Convert to list for Pydantic
-        source_types_list = list(source_types) if source_types else None
+        if selected_bases:
+            source_types_list = []
+        elif source_types:
+            source_types_list = list(source_types)
+        else:
+            source_types_list = None
 
         # Check if fallback was used
         fallback_used = (
@@ -162,12 +240,13 @@ class KBRouter:
                 bool(intent.selected_knowledge_bases)
                 and not selected_bases
             )
+            or intent.confidence < self.DYNAMIC_ROUTING_MIN_CONFIDENCE
         )
 
         return RoutingDecision(
             knowledge_bases=[persona_id] if include_persona else [],
             knowledge_base_filters=knowledge_base_filters or None,
-            source_types=[] if selected_bases else source_types_list,
+            source_types=source_types_list,
             persona_id=persona_id if include_persona else None,
             confidence=intent.confidence,
             fallback_used=fallback_used,
@@ -180,6 +259,7 @@ class KBRouter:
                 "reason": "fallback" if fallback_used else "topic_based"
             }
         )
+
 
     def to_retrieval_query(
         self,
@@ -200,16 +280,19 @@ class KBRouter:
         Returns:
             RetrievalQuery for Phase 3 retriever
         """
-        # Build scope from routing decision
+        # Build scope from routing decision based on the scopes determined in route()
+        # The route() method already determined which scopes to include based on intent type
+        scopes = routing.metadata.get("scopes", [])
+
         scope = RetrievalScope(
-            include_global=True,  # Always include global if source_types allows
-            include_shared=True,
-            include_persona=routing.persona_id is not None,
+            include_global=ScopeType.GLOBAL.value in scopes,
+            include_shared=ScopeType.SHARED.value in scopes,
+            include_persona=ScopeType.PERSONA.value in scopes,
             persona_id=routing.persona_id
         )
 
         # Use normalized query if available, otherwise original
-        query_text = original_query  # Could use routing.metadata.get("normalized_query") if added
+        query_text = (routing.metadata and routing.metadata.get("normalized_query")) or original_query
 
         return RetrievalQuery(
             query_text=query_text,
@@ -233,5 +316,6 @@ class KBRouter:
 
         return fallback_map.get(intent_type, {
             KnowledgeSourceType.FACTUAL.value,
-            KnowledgeSourceType.FRAMEWORK.value
+            KnowledgeSourceType.FRAMEWORK.value,
+            KnowledgeSourceType.PUBLISHED_CONTENT.value,
         })

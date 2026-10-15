@@ -79,9 +79,13 @@ def test_prompt_content_preserved():
         "IDENTITY",
         "SOURCE OF TRUTH",
         "CORE BEHAVIOR",
+        "NAV BEHAVIOUR & VOICE",
+        "CONVERSATION MEMORY",
+        "STORED USER MEMORY",
+        "FORMULA-FREE EXPLANATIONS",
         "CONTACT MEMORY",
         "KNOWLEDGE-BASED RESPONSES",
-        "OFF-TOPIC",
+        "OFF-TOPIC & PERSONAL BOUNDARIES",
         "NAV REQUEST FLOW",
         "DIRECT NAV CONTACT",
         "PHONE VERIFICATION",
@@ -97,9 +101,7 @@ def test_prompt_content_preserved():
         "CALENDAR LANGUAGE",
         "GHL SAFEGUARDS",
         "RESPONSE PRIORITY",
-        "KNOWLEDGE / CONDUCT",
-        "RESPONSE STYLE",
-        "FINAL PRINCIPLE"
+        "KNOWLEDGE / CONDUCT"
     ]
 
     for section in expected_sections:

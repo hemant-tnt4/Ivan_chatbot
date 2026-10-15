@@ -14,6 +14,7 @@ from app.llm.exceptions import (
 )
 from app.core.config import settings
 from app.core.logging import logger
+from app.llm.pricing import calculate_llm_cost
 
 
 class OpenRouterProvider(LLMProvider):
@@ -148,7 +149,7 @@ class OpenRouterProvider(LLMProvider):
         try:
             choice = data["choices"][0]
             message = choice["message"]
-            content = message.get("content", "")
+            content = message.get("content") or message.get("reasoning") or ""
             finish_reason = choice.get("finish_reason", "unknown")
 
             # Normalize finish reason
@@ -160,11 +161,69 @@ class OpenRouterProvider(LLMProvider):
             }
             normalized_finish = finish_reason_map.get(finish_reason, "unknown")
 
-            # Parse usage
-            usage_data = data.get("usage", {})
+            # Parse usage safely
+            usage_data = data.get("usage", {}) if isinstance(data.get("usage"), dict) else {}
+            try:
+                prompt_tokens = int(usage_data.get("prompt_tokens") or 0)
+            except (ValueError, TypeError):
+                prompt_tokens = 0
+
+            try:
+                completion_tokens = int(usage_data.get("completion_tokens") or 0)
+            except (ValueError, TypeError):
+                completion_tokens = 0
+
+            total_tokens = None
+            if usage_data.get("total_tokens") is not None:
+                try:
+                    total_tokens = int(usage_data["total_tokens"])
+                except (ValueError, TypeError):
+                    total_tokens = None
+
+            # Parse optional reasoning-tokens accounting when returned by provider
+            reasoning_tokens = None
+            details = usage_data.get("completion_tokens_details")
+            if isinstance(details, dict) and details.get("reasoning_tokens") is not None:
+                try:
+                    reasoning_tokens = int(details["reasoning_tokens"])
+                except (ValueError, TypeError):
+                    reasoning_tokens = None
+            elif usage_data.get("reasoning_tokens") is not None:
+                try:
+                    reasoning_tokens = int(usage_data["reasoning_tokens"])
+                except (ValueError, TypeError):
+                    reasoning_tokens = None
+
+            # Parse optional cached tokens reported by OpenRouter / OpenAI
+            cached_tokens = None
+            prompt_details = usage_data.get("prompt_tokens_details")
+            if isinstance(prompt_details, dict) and prompt_details.get("cached_tokens") is not None:
+                try:
+                    cached_tokens = int(prompt_details["cached_tokens"])
+                except (ValueError, TypeError):
+                    cached_tokens = None
+            elif usage_data.get("cached_tokens") is not None:
+                try:
+                    cached_tokens = int(usage_data["cached_tokens"])
+                except (ValueError, TypeError):
+                    cached_tokens = None
+
+            resolved_model = data.get("model", model or "unknown")
+            cost_usd = calculate_llm_cost(
+                model=resolved_model,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                cached_tokens=cached_tokens,
+                reasoning_tokens=reasoning_tokens
+            )
+
             usage = LLMUsage(
-                prompt_tokens=usage_data.get("prompt_tokens", 0),
-                completion_tokens=usage_data.get("completion_tokens", 0)
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=total_tokens,
+                reasoning_tokens=reasoning_tokens,
+                cached_tokens=cached_tokens,
+                cost_usd=cost_usd
             )
 
             # Extract provider metadata

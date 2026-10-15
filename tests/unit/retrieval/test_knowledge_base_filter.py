@@ -4,17 +4,17 @@ import pytest
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.repositories.documents import DocumentRepository
 from app.retrieval.retriever import Retriever
 from app.retrieval.schemas import RetrievalQuery, RetrievalScope
-from app.db.repositories.documents import DocumentRepository
 
 
 @pytest.mark.asyncio
-async def test_retrieval_falls_back_when_selected_bases_have_no_evidence():
+async def test_retrieval_does_not_search_other_bases_when_selected_base_has_no_evidence():
     session = AsyncMock(spec=AsyncSession)
     empty_result = MagicMock()
     empty_result.scalars.return_value.all.return_value = []
-    session.execute.side_effect = [MagicMock(), empty_result, empty_result]
+    session.execute.side_effect = [MagicMock(), empty_result]
     embedding_service = AsyncMock()
     embedding_service.embed_text.return_value = [0.0] * 1536
 
@@ -27,12 +27,32 @@ async def test_retrieval_falls_back_when_selected_bases_have_no_evidence():
 
     result = await retriever.retrieve(query)
 
-    assert session.execute.await_count == 3
+    assert session.execute.await_count == 2
     assert result.retrieval_metadata["knowledge_base_filters"] == ["SMAF Framework"]
-    assert result.retrieval_metadata["knowledge_base_fallback_used"] is True
-    assert result.retrieval_metadata["knowledge_base_fallback_reason"] == (
-        "no_usable_evidence_in_selected_knowledge_bases"
-    )
+    assert result.evidence == []
+    assert result.retrieval_metadata["knowledge_base_fallback_used"] is False
+
+
+@pytest.mark.asyncio
+async def test_retrieval_applies_minimum_similarity_score():
+    session = AsyncMock(spec=AsyncSession)
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = []
+    session.execute.side_effect = [MagicMock(), result]
+    embedding_service = AsyncMock()
+    embedding_service.embed_text.return_value = [0.0] * 1536
+
+    retriever = Retriever(session=session, embedding_service=embedding_service)
+    query = RetrievalQuery(query_text="What is SMAF?", min_score=0.4)
+    retriever._chunks_to_evidence = MagicMock(return_value=[
+        MagicMock(similarity_score=0.39),
+        MagicMock(similarity_score=0.4),
+        MagicMock(similarity_score=0.8),
+    ])
+
+    evidence = await retriever._retrieve_evidence(query, [0.0] * 1536)
+
+    assert [item.similarity_score for item in evidence] == [0.4, 0.8]
 
 
 def test_search_query_filters_by_document_knowledge_bases():

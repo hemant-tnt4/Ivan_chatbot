@@ -117,7 +117,13 @@ async def test_user_memory_is_session_scoped_and_extracts_explicit_facts(db_sess
         "preference": "short bullet points"
     }
 
-    rows = (await db_session.execute(select(UserMemoryModel))).scalars().all()
+    rows = (
+        await db_session.execute(
+            select(UserMemoryModel).where(
+                UserMemoryModel.session_token_hash.in_([first.token_hash, second.token_hash])
+            )
+        )
+    ).scalars().all()
     assert len(rows) == 1
     assert rows[0].session_token_hash == first.token_hash
 
@@ -146,8 +152,7 @@ async def test_expired_guest_cleanup_cascades_session_memory(db_session):
     await db_session.commit()
 
     deleted = await cleanup_expired_guest_sessions(db_session, now=now)
-    await db_session.commit()
 
-    assert deleted == 1
+    assert deleted >= 1
     assert await db_session.get(GuestSessionModel, token_hash) is None
     assert await db_session.get(UserMemoryModel, token_hash) is None

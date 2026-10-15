@@ -1,6 +1,6 @@
-import logging
-from typing import Literal, Optional
-from pydantic import SecretStr
+from typing import List, Literal, Optional
+
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     PROJECT_NAME: str = "AI Conversation Engine"
     ENVIRONMENT: Literal["development", "staging", "production"] = "development"
     LOG_LEVEL: str = "INFO"
+    DEBUG_RETRIEVAL_EVIDENCE: bool = False
 
     # Database
     POSTGRES_USER: str = "postgres"
@@ -27,10 +28,18 @@ class Settings(BaseSettings):
     OPENROUTER_API_KEY: SecretStr = SecretStr("")
     OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
     DEFAULT_LLM_MODEL: str = "openai/gpt-4o-mini"
+
+    @field_validator('DEFAULT_LLM_MODEL')
+    @classmethod
+    def validate_llm_model(cls, v):
+        if v == "openrouter/free" or "*" in v:
+            raise ValueError(f"DEFAULT_LLM_MODEL cannot be 'openrouter/free' or contain a wildcard. Received: {v}")
+        return v
+
     LLM_TIMEOUT_SECONDS: float = 30.0
     LLM_MAX_RETRIES: int = 3
     LLM_DEFAULT_TEMPERATURE: float = 0.7
-    LLM_DEFAULT_MAX_TOKENS: Optional[int] = None
+    LLM_DEFAULT_MAX_TOKENS: Optional[int] = 400
 
     # Embedding Configuration
     EMBEDDING_MODEL: str = "text-embedding-3-small"
@@ -39,11 +48,27 @@ class Settings(BaseSettings):
     # Tokenizer Configuration
     TOKENIZER_BACKEND: Literal["tiktoken", "approximate"] = "tiktoken"
 
-<<<<<<< Updated upstream
-=======
+    # Retrieval relevance floor; calibrate against a representative query set.
+    # Lowered from 0.29 to 0.25 to catch published content watch links (similarity ~0.28) and relevant episode chunks
+    RETRIEVAL_MIN_SIMILARITY_SCORE: float = Field(default=0.25, ge=0.0, le=1.0)
+
     # Assessment API Configuration
     ASSESSMENT_API_BASE_URL: str = "http://localhost:5000/dm-assessment/v1"
     ASSESSMENT_API_SECRET: SecretStr = SecretStr("")
+
+    # Web Crawler Seed URLs
+    CRAWLER_DEFAULT_SEEDS: List[str] = [
+        "https://www.navthethi.com",
+        "https://go.navthethi.com",
+        "https://www.youtube.com/@TheNavThethiShow"
+    ]
+
+    # YouTube Podcast Integration
+    YOUTUBE_API_KEY: SecretStr = SecretStr("")
+    YOUTUBE_CHANNEL_HANDLE: str = "@TheNavThethiShow"
+    YOUTUBE_CHANNEL_ID: str = "UC096iJatjqhDG0JQrjtEK2Q"
+    YOUTUBE_CACHE_TTL_SECONDS: int = 900
+    YOUTUBE_TIMEOUT_SECONDS: float = 8.0
 
     # ------------------------------------------------------------------ #
     # Ivan API Key authentication                                          #
@@ -58,6 +83,18 @@ class Settings(BaseSettings):
     IVAN_AUTH_DISABLED: bool = False
 
     IVAN_GUEST_SESSION_TTL_DAYS: int = 30
+
+    # Google Calendar appointment booking. The calendar timezone is read from
+    # Google Calendar at runtime; no timezone is configured here.
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: SecretStr = SecretStr("")
+    GOOGLE_REFRESH_TOKEN: SecretStr = SecretStr("")
+    GOOGLE_CALENDAR_ID: str = ""
+    APPOINTMENT_DAYS_AHEAD: int = Field(default=10, ge=1, le=60)
+    APPOINTMENT_WORKDAY_START_HOUR: int = Field(default=9, ge=0, le=23)
+    APPOINTMENT_WORKDAY_END_HOUR: int = Field(default=17, ge=1, le=24)
+    APPOINTMENT_SLOT_DURATION_MINUTES: int = Field(default=30, ge=15, le=120)
+    APPOINTMENT_PHONE_REGION: str = "IN"
 
     # ------------------------------------------------------------------ #
     # Rate limiting                                                        #
@@ -107,7 +144,5 @@ class Settings(BaseSettings):
     def validate_ivan_api_key(cls, v: SecretStr) -> SecretStr:
         # Deferred to lifespan so we can read ENVIRONMENT + IVAN_AUTH_DISABLED together.
         return v
-
->>>>>>> Stashed changes
 
 settings = Settings()

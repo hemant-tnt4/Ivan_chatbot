@@ -1,18 +1,14 @@
 """Chat API endpoint for QA orchestration."""
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Security, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.dependencies import require_api_key
+from app.conversation.guest_sessions import ConversationAccessError
+from app.core.logging import logger
 from app.db.session import get_db_session
 from app.orchestration.qa_orchestrator import ConversationQAOrchestrator
 from app.orchestration.schemas import QARequest, QAResponse
-<<<<<<< Updated upstream
-=======
-from app.api.v1.dependencies import require_api_key
-from app.api.v1.rate_limiter import check_rate_limits
-from app.conversation.guest_sessions import ConversationAccessError
->>>>>>> Stashed changes
-from app.core.logging import logger
 
 router = APIRouter(tags=["Chat"])
 
@@ -20,6 +16,7 @@ router = APIRouter(tags=["Chat"])
 @router.post("/chat", response_model=QAResponse)
 async def chat(
     request: QARequest,
+    _: None = Security(require_api_key),
     db: AsyncSession = Depends(get_db_session)
 ):
     """

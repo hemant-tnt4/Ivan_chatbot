@@ -1,7 +1,8 @@
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional, Sequence
-from sqlalchemy import select, delete
+from typing import Optional, Sequence
+
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -18,6 +19,7 @@ class ConversationRepository:
         self,
         session_id: str,
         user_id: Optional[str] = None,
+        contact_id: Optional[str] = None,
         summary: Optional[str] = None,
         current_state: Optional[str] = None,
         current_topic: Optional[str] = None,
@@ -28,11 +30,8 @@ class ConversationRepository:
         conv = ConversationModel(
             session_id=session_id,
             user_id=user_id,
-<<<<<<< Updated upstream
-=======
             contact_id=contact_id,
             owner_session_hash=owner_session_hash,
->>>>>>> Stashed changes
             summary=summary,
             current_state=current_state or "IDLE",
             current_topic=current_topic,
@@ -48,9 +47,15 @@ class ConversationRepository:
         res = await self.session.execute(stmt)
         return res.scalar_one_or_none()
 
-    async def get_by_id(self, conversation_id: uuid.UUID) -> Optional[ConversationModel]:
-        """Fetch conversation by ID."""
+    async def get_by_id(
+        self,
+        conversation_id: uuid.UUID,
+        for_update: bool = False
+    ) -> Optional[ConversationModel]:
+        """Fetch conversation by ID, optionally acquiring an exclusive row-level lock."""
         stmt = select(ConversationModel).where(ConversationModel.id == conversation_id)
+        if for_update:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
         res = await self.session.execute(stmt)
         return res.scalar_one_or_none()
 

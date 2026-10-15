@@ -1,8 +1,7 @@
 from enum import Enum
-from typing import List, Optional, Dict, Any
-from pydantic import BaseModel, Field, field_validator
+from typing import Any, Dict, List, Optional
 
-from app.conversation.schemas import ConversationContext, ConversationSummary
+from pydantic import BaseModel, Field, field_validator
 
 
 class IntentType(str, Enum):
@@ -16,6 +15,7 @@ class IntentType(str, Enum):
     COMPANY = "company"
     FRAMEWORK = "framework"
     CONVERSATIONAL = "conversational"
+    APPOINTMENT_BOOKING = "appointment_booking"
     UNKNOWN = "unknown"
 
 
@@ -44,22 +44,17 @@ class IntentAnalysisInput(BaseModel):
 
 class RoutingDecision(BaseModel):
     """Routing decision for knowledge base selection."""
-<<<<<<< Updated upstream
     knowledge_bases: List[str] = Field(default_factory=list)
-    source_types: List[str] = Field(default_factory=list)
-=======
-    knowledge_bases: Optional[List[str]] = Field(default_factory=list)
     knowledge_base_filters: Optional[List[str]] = None
     source_types: Optional[List[str]] = Field(default_factory=list)
-    
+
     @field_validator('knowledge_bases', 'source_types', mode='before')
     @classmethod
-    def coerce_none_to_list(cls, v):
+    def coerce_none_to_list(cls, v: Optional[List[str]]) -> List[str]:
         if v is None:
             return []
         return v
 
->>>>>>> Stashed changes
     persona_id: Optional[str] = None
     confidence: float = Field(default=0.5, ge=0.0, le=1.0)
     fallback_used: bool = False
@@ -78,3 +73,4 @@ class KnownTopic(str, Enum):
     PODCASTS = "podcasts"
     WEBSITE = "website"
     GLOBAL_RULES = "global_rules"
+    ASSESSMENT = "assessment"

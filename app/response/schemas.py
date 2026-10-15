@@ -1,7 +1,8 @@
 """Schemas for Phase 8 response generation."""
 
 from enum import Enum
-from typing import List, Optional, Dict, Any
+from typing import Any, Dict, List, Optional
+
 from pydantic import BaseModel, Field
 
 from app.conversation.schemas import ConversationContext
@@ -17,6 +18,7 @@ class ActionState(str, Enum):
     CONFIRMED = "confirmed"
     FAILED = "failed"
     NOT_AVAILABLE = "not_available"
+    NOT_FOUND = "not_found"
     NOT_ATTEMPTED = "not_attempted"
 
 
@@ -45,11 +47,12 @@ class AssessmentState(BaseModel):
     report_available: bool = False
     maturity_score: Optional[int] = None  # 0-100
     maturity_stage: Optional[str] = None
-    pillar_scores: Optional[Dict[str, int]] = None  # 1-5 per pillar
+    pillar_scores: Optional[Dict[str, float]] = None  # 1-5 per pillar
     veto_protocol_score: Optional[int] = None  # 0-100
     veto_weakest_factor: Optional[str] = None
     veto_strongest_factor: Optional[str] = None
     lowest_pillar: Optional[str] = None
+    pdf_link: Optional[str] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -91,6 +94,8 @@ class ResponseGenerationRequest(BaseModel):
     routing_decision: Optional[RoutingDecision] = None
     retrieved_evidence: List[RetrievedEvidence] = Field(default_factory=list)
     external_state: Optional[ExternalState] = None
+    validation_feedback: Optional[str] = None
+    max_tokens: Optional[int] = None
     request_id: Optional[str] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
@@ -107,10 +112,18 @@ class ResponseGenerationResult(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
+    reasoning_tokens: Optional[int] = None
+    visible_tokens: Optional[int] = None
+    cached_tokens: Optional[int] = None
+    cost_usd: Optional[float] = None
     request_id: Optional[str] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
     @property
     def usage_summary(self) -> str:
         """Human-readable usage summary."""
-        return f"{self.prompt_tokens} + {self.completion_tokens} = {self.total_tokens} tokens"
+        base = f"{self.prompt_tokens} + {self.completion_tokens} = {self.total_tokens} tokens"
+        if self.reasoning_tokens is not None:
+            return f"{base} (reasoning: {self.reasoning_tokens}, visible: {self.visible_tokens})"
+        return base
+

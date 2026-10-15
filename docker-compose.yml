@@ -25,15 +25,31 @@ services:
     container_name: ai_engine_app
     restart: always
     ports:
-      - "8000:8000"
+      - "8001:8000"
     environment:
       ENVIRONMENT: development
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?Set OPENROUTER_API_KEY in .env}
+      DEFAULT_LLM_MODEL: ${DEFAULT_LLM_MODEL:-openai/gpt-4o-mini}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres_password
       POSTGRES_DB: ai_engine_db
       DATABASE_URL: postgresql+asyncpg://postgres:postgres_password@postgres:5432/ai_engine_db
+      IVAN_API_KEY: ${IVAN_API_KEY:-}
+      IVAN_AUTH_DISABLED: ${IVAN_AUTH_DISABLED:-false}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REFRESH_TOKEN: ${GOOGLE_REFRESH_TOKEN:-}
+      GOOGLE_CALENDAR_ID: ${GOOGLE_CALENDAR_ID:-}
+      APPOINTMENT_DAYS_AHEAD: ${APPOINTMENT_DAYS_AHEAD:-10}
+      APPOINTMENT_WORKDAY_START_HOUR: ${APPOINTMENT_WORKDAY_START_HOUR:-9}
+      APPOINTMENT_WORKDAY_END_HOUR: ${APPOINTMENT_WORKDAY_END_HOUR:-17}
+      APPOINTMENT_SLOT_DURATION_MINUTES: ${APPOINTMENT_SLOT_DURATION_MINUTES:-30}
+      APPOINTMENT_PHONE_REGION: ${APPOINTMENT_PHONE_REGION:-IN}
+    volumes:
+      - ./prompt:/app/prompt:ro
+      - ./frontend:/app/frontend:ro
     depends_on:
       postgres:
         condition: service_healthy

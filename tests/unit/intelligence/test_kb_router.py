@@ -23,7 +23,9 @@ def test_smaf_routing(router):
     assert "FRAMEWORK" in routing.source_types
     assert routing.persona_id == "nav"
     assert routing.fallback_used is False
-    assert routing.knowledge_base_filters == ["SMAF Framework"]
+    # Should include both SMAF Framework and Company KB (for scoring methodology)
+    assert "SMAF Framework" in routing.knowledge_base_filters
+    assert "Company" in routing.knowledge_base_filters
 
 
 def test_maturity_code_routing(router):
@@ -38,6 +40,9 @@ def test_maturity_code_routing(router):
     routing = router.route(intent)
 
     assert "FRAMEWORK" in routing.source_types
+    assert "FACTUAL" in routing.source_types  # Company KB has Veto Protocol content
+    assert "Governance Framework" in routing.knowledge_base_filters
+    assert "Company" in routing.knowledge_base_filters  # For Veto Protocol
     assert routing.fallback_used is False
 
 
@@ -256,7 +261,7 @@ def test_to_retrieval_query_conversion(router):
     assert query.query_text == "What is SMAF?"
     assert query.top_k == 5
     assert query.scope.persona_id == "nav"
-    assert query.knowledge_base_filters == ["SMAF Framework"]
+    assert query.knowledge_base_filters == ["SMAF Framework", "Company"]
 
 
 def test_deterministic_routing(router):
@@ -305,3 +310,59 @@ def test_rejects_unknown_kb_identifiers(router):
     # Should not have unknown KB in source_types
     if routing.source_types:
         assert "unknown_kb_xyz" not in routing.source_types
+
+
+def test_maturity_code_includes_company_kb(router):
+    """Verify Maturity Code queries include Company KB for Veto Protocol content."""
+    intent = IntentResult(
+        intent_type=IntentType.INFORMATIONAL,
+        query="What is the Veto Protocol?",
+        topics=["maturity_code"],
+        confidence=0.8
+    )
+
+    routing = router.route(intent)
+
+    # Should include both Governance Framework and Company KBs
+    assert "Governance Framework" in routing.knowledge_base_filters
+    assert "Company" in routing.knowledge_base_filters
+    # Should include both FRAMEWORK and FACTUAL source types
+    assert "FRAMEWORK" in routing.source_types
+    assert "FACTUAL" in routing.source_types
+    assert routing.fallback_used is False
+
+
+def test_ai_governance_includes_company_kb(router):
+    """Verify AI Governance queries include Company KB for Veto Protocol content."""
+    intent = IntentResult(
+        intent_type=IntentType.INFORMATIONAL,
+        query="What is the Veto Protocol and why does it matter?",
+        topics=["ai_governance"],
+        confidence=0.7
+    )
+
+    routing = router.route(intent)
+
+    # Should include both Governance Framework and Company KBs
+    assert "Governance Framework" in routing.knowledge_base_filters
+    assert "Company" in routing.knowledge_base_filters
+    # Should include both FRAMEWORK and FACTUAL source types
+    assert "FRAMEWORK" in routing.source_types
+    assert "FACTUAL" in routing.source_types
+    assert routing.fallback_used is False
+
+
+def test_tnt4_routes_to_company_kb(router):
+    """Verify TNT4 queries route to Company KB."""
+    intent = IntentResult(
+        intent_type=IntentType.COMPANY,
+        query="What is TNT4, and what problem does it help enterprises address?",
+        topics=["tnt4"],
+        confidence=0.9
+    )
+
+    routing = router.route(intent)
+
+    assert "Company" in routing.knowledge_base_filters
+    assert "FACTUAL" in routing.source_types
+    assert routing.fallback_used is False

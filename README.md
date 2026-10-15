@@ -242,13 +242,18 @@ Ivan Chatbot/
 │   ├── api/v1/
 │   │   ├── chat.py                     # QA Chat endpoint  POST /api/v1/chat
 │   │   ├── crawl.py                    # Web crawler endpoint  POST /api/v1/crawl
+│   │   ├── appointments.py             # Authenticated Google Calendar booking API
 │   │   └── health.py                   # Health check  GET /api/v1/health
+│   │
+│   ├── booking/                        # Persistent appointments and Google Calendar adapter
+│   │   ├── service.py                  # Booking state, availability, confirmation
+│   │   ├── calendar.py                 # Google Calendar OAuth integration
+│   │   └── schemas.py                  # Appointment API models
 │   │
 │   ├── conversation_ai/                # ⭐ GHL Conversation AI Suite
 │   │   ├── orchestrator.py             # Master AI pipeline controller
 │   │   ├── bot_manager.py              # Multi-bot configs, tone & instructions
 │   │   ├── lead_service.py             # BANT qualification & NLP data extraction
-│   │   ├── booking_service.py          # Appointment booking & calendar
 │   │   ├── flow_engine.py              # Conversation flow & conditional logic
 │   │   ├── handoff_service.py          # Human agent escalation
 │   │   ├── channel_handler.py          # Multi-channel message formatting
@@ -420,9 +425,88 @@ All settings are managed via `.env` and loaded through `app/core/config.py`:
 | `LLM_MAX_RETRIES` | `3` | Auto-retry count |
 | `LLM_DEFAULT_TEMPERATURE` | `0.7` | Response creativity |
 | `LLM_DEFAULT_MAX_TOKENS` | `4096` | Max output tokens |
+| `IVAN_API_KEY` | — | Expected `X-Ivan-API-Key` header value for authenticated API requests |
+| `IVAN_AUTH_DISABLED` | `false` | Disable API-key authentication only for local development |
+| `GOOGLE_CLIENT_ID` | — | OAuth client ID for Nav's Google Calendar |
+| `GOOGLE_CLIENT_SECRET` | — | OAuth client secret |
+| `GOOGLE_REFRESH_TOKEN` | — | Refresh token authorized for Calendar free/busy and event management |
+| `GOOGLE_CALENDAR_ID` | — | Calendar ID used for availability and booking |
+| `APPOINTMENT_DAYS_AHEAD` | `10` | Maximum scheduling horizon for appointment availability |
+| `APPOINTMENT_WORKDAY_START_HOUR` | `9` | Local calendar working-day start hour |
+| `APPOINTMENT_WORKDAY_END_HOUR` | `17` | Local calendar working-day end hour |
+| `APPOINTMENT_SLOT_DURATION_MINUTES` | `30` | Appointment length |
 | `EMBEDDING_MODEL` | `openai/text-embedding-3-small` | Embedding model |
 | `EMBEDDING_DIMENSION` | `1536` | Vector dimensions |
 | `TOKENIZER_BACKEND` | `tiktoken` | `tiktoken` or `approximate` |
+| `RETRIEVAL_MIN_SIMILARITY_SCORE` | `0.35` | Minimum cosine similarity for evidence; calibrate against representative queries before production |
+
+The chat and crawl endpoints require `X-Ivan-API-Key` to match `IVAN_API_KEY`.
+Authentication can only be disabled when `ENVIRONMENT=development`; production
+and staging startup require a configured key and reject the bypass setting.
+The GHL chat and Ivan appointment endpoints also require this header.
+
+### Google Calendar booking setup
+
+Set the OAuth client ID, secret, refresh token, and calendar ID above for Nav's
+authorized Google Calendar. The refresh token must have the
+`calendar.freebusy` and `calendar.events` scopes. The calendar's own IANA
+timezone is read at runtime; availability uses weekdays, the configured
+workday hours, and the configured slot duration. No fake availability is
+returned if the calendar is missing or unavailable.
+
+Apply the appointment table migration before deploying the updated app:
+
+```powershell
+python -m alembic upgrade head
+```
+
+Appointment booking is an Ivan backend workflow, independent of GHL. It uses
+the existing PostgreSQL database and calls Google Calendar directly. Legacy
+`/api/v1/ghl/appointments/*` URLs return HTTP 410; use `/api/v1/appointments/*`.
+Appointment API calls require `X-Ivan-API-Key`; never expose this key in a
+browser bundle or public client.
+
+This migration uses Ivan's configured PostgreSQL database (`DATABASE_URL` /
+the existing Compose `postgres` service). It does not create or use SQLite or
+a separate booking database. If an `appointments` table already exists, the
+migration checks its required columns and reconciles its constraints/indexes
+without dropping the table or its rows.
+
+#### Google OAuth configuration steps
+
+1. In Google Cloud Console, select or create the project that will own Nav's
+   Calendar integration. Enable **Google Calendar API**.
+2. Configure the OAuth consent screen. Add the Google account that owns the
+   calendar as a test user while testing. For a durable production refresh
+   token, publish/configure the consent screen for production and complete any
+   Google verification it requires; refresh tokens issued to an external app
+   left in Testing commonly expire after seven days.
+3. Create an OAuth client ID of type **Desktop app**, then download its JSON
+   file. Keep that file outside the repository.
+4. From the repository root, run the local OAuth command below. It opens the
+   Google sign-in/consent flow in a browser, starts a temporary localhost
+   callback, and writes the client ID, client secret, refresh token, and
+   calendar ID directly into the Git-ignored `.env`. It does not print secrets:
+
+   ```powershell
+   python -m app.booking.oauth_setup --client-secrets "C:\path\outside\repo\client_secret.json" --calendar-id primary
+   ```
+
+   The exact requested scopes are
+   `https://www.googleapis.com/auth/calendar.freebusy` and
+   `https://www.googleapis.com/auth/calendar.events`. The helper requests
+   offline access and consent to obtain a refresh token. `primary` selects
+   Nav's authenticated primary calendar; for another calendar, use its ID from
+   Google Calendar **Settings → Integrate calendar**.
+5. Rebuild/restart the API so Compose loads the new `.env` values:
+   `docker compose up -d --build app`. Refresh tokens for an external OAuth
+   app left in Testing commonly expire after seven days; configure consent and
+   verification appropriately for durable production use.
+
+The OAuth helper writes exactly `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
+`GOOGLE_REFRESH_TOKEN`, and `GOOGLE_CALENDAR_ID` to `.env`. Keep `.env` and
+the downloaded OAuth client JSON private; do not send credentials or refresh
+tokens through chat or commit them.
 
 ---
 
@@ -505,6 +589,7 @@ All GHL Conversation AI endpoints are under `/api/v1/ghl/`:
 #### Send a Message (Multi-Channel)
 ```http
 POST /api/v1/ghl/chat
+X-Ivan-API-Key: <IVAN_API_KEY>
 
 {
   "message": "Hi, I'm Sarah from Cyberdyne. Budget is $75k. Book a call tomorrow at 3pm.",
@@ -539,14 +624,97 @@ GET  /api/v1/ghl/leads/{lead_id}         # Get lead profile
 POST /api/v1/ghl/leads/{lead_id}/custom-fields  # Update custom fields
 ```
 
-#### Appointment Calendar
-```http
-GET  /api/v1/ghl/appointments/slots      # Get available slots
-GET  /api/v1/ghl/appointments            # List all appointments
-POST /api/v1/ghl/appointments/book       # Book appointment
-POST /api/v1/ghl/appointments/reschedule # Reschedule appointment
-POST /api/v1/ghl/appointments/cancel     # Cancel appointment
+#### Ivan Appointment Booking (independent of GHL)
+
+All requests below go to Ivan directly; no GHL endpoint or GHL service
+participates. Replace `<IVAN_API_KEY>` with the local key configured in `.env`.
+Start a booking request using Ivan's existing PostgreSQL database:
+
+```powershell
+curl.exe -X POST "http://localhost:8001/api/v1/appointments/start" `
+  -H "X-Ivan-API-Key: <IVAN_API_KEY>" `
+  -H "Content-Type: application/json" `
+  --data-raw '{
+  "name": "Anish Example",
+  "email": "anish@example.com",
+  "phone": "+14155552671",
+  "company_name": "Example Organization",
+  "issue": "AI strategy discussion"
+}'
 ```
+
+The response contains `booking_id`, `conversation_id`, and `session_id`. Keep
+the session token private and reuse the three values for availability and
+booking:
+
+```powershell
+curl.exe -X POST "http://localhost:8001/api/v1/appointments/availability" `
+  -H "X-Ivan-API-Key: <IVAN_API_KEY>" `
+  -H "Content-Type: application/json" `
+  --data-raw '{
+  "booking_id": "<booking_id>",
+  "conversation_id": "<conversation_id>",
+  "session_id": "<session_id>",
+  "date": "2026-06-24"
+}'
+```
+
+The availability result contains the calendar `timezone` and actual `slots`.
+Choose one returned `start` value (including its UTC offset) and confirm that
+exact slot:
+
+```powershell
+curl.exe -X POST "http://localhost:8001/api/v1/appointments/book" `
+  -H "X-Ivan-API-Key: <IVAN_API_KEY>" `
+  -H "Content-Type: application/json" `
+  --data-raw '{
+  "booking_id": "<booking_id>",
+  "conversation_id": "<conversation_id>",
+  "session_id": "<session_id>",
+  "start_time": "2026-06-24T10:00:00+05:30",
+  "timezone": "Asia/Kolkata"
+}'
+```
+
+Use a slot actually returned by availability; the date/time above are
+illustrative. Reschedule or cancel with the same IDs:
+
+```powershell
+curl.exe -X POST "http://localhost:8001/api/v1/appointments/reschedule" `
+  -H "X-Ivan-API-Key: <IVAN_API_KEY>" `
+  -H "Content-Type: application/json" `
+  --data-raw '{
+  "booking_id": "<booking_id>",
+  "conversation_id": "<conversation_id>",
+  "session_id": "<session_id>",
+  "start_time": "2026-06-25T10:00:00+05:30"
+}'
+```
+
+```powershell
+curl.exe -X POST "http://localhost:8001/api/v1/appointments/cancel" `
+  -H "X-Ivan-API-Key: <IVAN_API_KEY>" `
+  -H "Content-Type: application/json" `
+  --data-raw '{
+  "booking_id": "<booking_id>",
+  "conversation_id": "<conversation_id>",
+  "session_id": "<session_id>"
+}'
+```
+
+A successful booking response includes `status: "confirmed"` and a
+`calendar_event_id`. To verify the real event, sign in to Google Calendar as
+the same Google account authorized by OAuth, open the configured calendar
+(`primary` means that account's primary calendar), and check the confirmed
+date/time. The event title is the requester's name; the description contains
+the issue and contact details. The API also returns the persisted PostgreSQL
+appointment record.
+
+If a slot is taken after availability was read, the API returns HTTP 409 with
+refreshed availability. Missing OAuth configuration and Google provider errors
+return HTTP 503. A booking/conversation/session ownership mismatch returns
+HTTP 404. Treat the session token as an ownership credential; do not log or
+share it publicly.
 
 #### Human Handoff
 ```http
@@ -684,9 +852,9 @@ GET http://your-host/api/v1/health
 | Automated lead responses | ✅ | Auto-triggered on every message |
 | Lead qualification (BANT) | ✅ | `GET /api/v1/ghl/leads` |
 | Lead information collection | ✅ | NLP extraction per message |
-| Appointment booking | ✅ | `POST /api/v1/ghl/appointments/book` |
-| Appointment rescheduling | ✅ | `POST /api/v1/ghl/appointments/reschedule` |
-| Appointment cancellation | ✅ | `POST /api/v1/ghl/appointments/cancel` |
+| Appointment booking | ✅ | `POST /api/v1/appointments/start` + `/book` |
+| Appointment rescheduling | ✅ | `POST /api/v1/appointments/reschedule` |
+| Appointment cancellation | ✅ | `POST /api/v1/appointments/cancel` |
 | AI-powered FAQ responses | ✅ | RAG via `POST /api/v1/ghl/chat` |
 | Knowledge base training | ✅ | `python -m ingestion.runner` |
 | Website content training | ✅ | `POST /api/v1/crawl` |
@@ -708,7 +876,7 @@ GET http://your-host/api/v1/health
 | AI activity logs and analytics | ✅ | `GET /api/v1/ghl/logs` + `/analytics` |
 | Multiple AI bot configurations | ✅ | `GET /api/v1/ghl/bots` |
 | Custom fields and data collection | ✅ | `POST /api/v1/ghl/leads/{id}/custom-fields` |
-| Calendar integration | ✅ | `GET /api/v1/ghl/appointments/slots` |
+| Calendar integration | ✅ | Ivan Google Calendar API under `/api/v1/appointments` |
 | Public API integration | ✅ | Full REST API + Swagger docs |
 | Automated sales & support conversations | ✅ | Sales + Support pre-built bots |
 

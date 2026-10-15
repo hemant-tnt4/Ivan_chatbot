@@ -1,8 +1,11 @@
 """Schemas for Phase 10 QA orchestration."""
 
+import re
 from enum import Enum
-from typing import Optional, Dict, Any
-from pydantic import BaseModel, Field
+from typing import Any, Dict, Optional
+from uuid import UUID
+
+from pydantic import BaseModel, Field, field_validator
 
 from app.response_validation.schemas import ValidationStatus
 
@@ -15,16 +18,47 @@ class QAStatus(str, Enum):
     PIPELINE_ERROR = "pipeline_error"
 
 
+_CONTACT_ID_RE = re.compile(r"^[A-Za-z0-9]{10,64}$")
+
+
 class QARequest(BaseModel):
     """
     Request for question answering.
     
     Contains the user question and optional conversation context.
     """
-    question: str
+    question: str = Field(
+        ...,
+        min_length=1,
+        max_length=2000,
+        description="User question (max 2000 characters).",
+    )
     conversation_id: Optional[str] = None
+    session_id: Optional[str] = None
+    contact_id: Optional[str] = None
     request_id: Optional[str] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("conversation_id")
+    @classmethod
+    def validate_conversation_id(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        try:
+            return str(UUID(value))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise ValueError("conversation_id must be a valid UUID") from exc
+
+    @field_validator("contact_id")
+    @classmethod
+    def validate_contact_id(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        if not _CONTACT_ID_RE.match(v):
+            raise ValueError(
+                "contact_id must be alphanumeric and between 10 and 64 characters."
+            )
+        return v
 
 
 class QAResponse(BaseModel):
@@ -55,7 +89,7 @@ class QAResponse(BaseModel):
 class QAPipelineMetadata(BaseModel):
     """
     Internal metadata about pipeline execution.
-    
+
     Not exposed to end users by default.
     """
     intent_type: Optional[str] = None
@@ -63,7 +97,21 @@ class QAPipelineMetadata(BaseModel):
     evidence_count: int = 0
     generation_model: Optional[str] = None
     generation_tokens: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    reasoning_tokens: Optional[int] = None
+    visible_tokens: Optional[int] = None
+    finish_reason: Optional[str] = None
+    is_truncated: bool = False
+    cached_tokens: int = 0
+    llm_call_count: int = 0
+    embedding_tokens: int = 0
+    embedding_cost_usd: float = 0.0
+    generation_cost_usd: float = 0.0
+    total_estimated_cost_usd: float = 0.0
+    cost_breakdown: Dict[str, Any] = Field(default_factory=dict)
     retrieval_metadata: Optional[Dict[str, Any]] = None
+    retrieved_evidence_debug: Optional[list[Dict[str, Any]]] = None
     validation_summary: Optional[Dict[str, Any]] = None
     error_stage: Optional[str] = None
     error_message: Optional[str] = None

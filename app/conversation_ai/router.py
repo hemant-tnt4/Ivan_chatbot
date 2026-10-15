@@ -2,28 +2,26 @@
 FastAPI Endpoints for GoHighLevel (GHL) Conversation AI Engine.
 """
 
-from typing import List, Dict, Any, Optional
-from fastapi import APIRouter, HTTPException, Depends, status, Request
-from pydantic import BaseModel, Field
+from typing import Any, Dict, List
 
-from app.conversation_ai.schemas import (
-    GHLMessageRequest,
-    GHLMessageResponse,
-    BotConfiguration,
-    LeadProfile,
-    AppointmentBooking,
-    AppointmentSlot,
-    ChannelType
-)
-from app.conversation_ai.orchestrator import conversation_ai
+from fastapi import APIRouter, HTTPException, Request, Security, status
+from pydantic import BaseModel, Field, field_validator
+
+from app.api.v1.dependencies import require_api_key
+from app.conversation_ai.analytics_service import analytics_service
 from app.conversation_ai.bot_manager import bot_manager
-from app.conversation_ai.lead_service import lead_service
-from app.conversation_ai.booking_service import booking_service
+from app.conversation_ai.channel_handler import ChannelHandler
 from app.conversation_ai.flow_engine import flow_engine
 from app.conversation_ai.handoff_service import handoff_service
-from app.conversation_ai.workflow_service import workflow_service
-from app.conversation_ai.analytics_service import analytics_service
-from app.conversation_ai.channel_handler import ChannelHandler
+from app.conversation_ai.lead_service import lead_service
+from app.conversation_ai.orchestrator import conversation_ai
+from app.conversation_ai.schemas import (
+    BotConfiguration,
+    ChannelType,
+    GHLMessageRequest,
+    GHLMessageResponse,
+    LeadProfile,
+)
 from app.core.logging import logger
 
 router = APIRouter(prefix="/ghl", tags=["Conversation AI (GHL)"])
@@ -33,22 +31,28 @@ router = APIRouter(prefix="/ghl", tags=["Conversation AI (GHL)"])
 # Core Conversation & Chat
 # ============================================================================
 
-@router.post("/chat", response_model=GHLMessageResponse)
-async def chat_with_conversation_ai(request: GHLMessageRequest):
+@router.post(
+    "/chat",
+    response_model=GHLMessageResponse,
+    dependencies=[Security(require_api_key)]
+)
+async def chat_with_conversation_ai(
+    request: GHLMessageRequest
+):
     """
     Main multi-channel Conversation AI endpoint.
-    Handles auto-pilot, suggestive responses, lead capture, appointment booking,
-    flow execution, and activity logging.
+    Handles auto-pilot, suggestive responses, lead capture, flow execution,
+    and activity logging. Appointments are managed by /api/v1/appointments.
     """
     try:
         response = await conversation_ai.process_message(request)
         return response
     except Exception as e:
-        logger.error(f"Error in Conversation AI chat: {e}", exc_info=True)
+        logger.exception("Error in Conversation AI chat")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Conversation AI execution failed: {str(e)}"
-        )
+            detail="Conversation AI execution failed."
+        ) from e
 
 
 # ============================================================================
@@ -102,73 +106,54 @@ async def update_lead_custom_fields(lead_id: str, payload: CustomFieldsUpdate):
     return lead_service.update_custom_fields(lead_id, payload.fields)
 
 
-# ============================================================================
 # Appointment Booking & Calendar Integration
 # ============================================================================
 
-@router.get("/appointments/slots", response_model=List[AppointmentSlot])
-async def get_available_slots(calendar_id: str = "default_calendar", days_ahead: int = 5):
-    """Returns open appointment slots for scheduling."""
-    return booking_service.get_available_slots(calendar_id=calendar_id, days_ahead=days_ahead)
-
-
-@router.get("/appointments", response_model=List[AppointmentBooking])
-async def list_appointments():
-    """Lists all booked appointments."""
-    return booking_service.list_appointments()
-
-
-class BookAppointmentRequest(BaseModel):
-    lead_id: str
-    calendar_id: str = "default_calendar"
-    start_time: Optional[str] = None
-    notes: Optional[str] = None
-
-
-@router.post("/appointments/book", response_model=AppointmentBooking)
-async def book_appointment(req: BookAppointmentRequest):
-    """Books a new appointment."""
-    try:
-        return booking_service.book_appointment(
-            lead_id=req.lead_id,
-            calendar_id=req.calendar_id,
-            start_time=req.start_time,
-            notes=req.notes
-        )
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-
-class RescheduleAppointmentRequest(BaseModel):
-    lead_id: str
-    new_start_time: str
-    calendar_id: str = "default_calendar"
-
-
-@router.post("/appointments/reschedule", response_model=AppointmentBooking)
-async def reschedule_appointment(req: RescheduleAppointmentRequest):
-    """Reschedules an existing appointment."""
-    result = booking_service.reschedule_appointment(
-        lead_id=req.lead_id,
-        new_start_time=req.new_start_time,
-        calendar_id=req.calendar_id
+def _raise_retired_ghl_appointments():
+    """Retire legacy GHL paths; appointment booking belongs to the Ivan API."""
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail={
+            "message": "GHL appointment routes are retired; use the Ivan appointment API.",
+            "replacement": "/api/v1/appointments/start"
+        }
     )
-    if not result:
-        raise HTTPException(status_code=404, detail="No appointment found to reschedule.")
-    return result
 
 
-class CancelAppointmentRequest(BaseModel):
-    lead_id: str
+@router.get(
+    "/appointments",
+    dependencies=[Security(require_api_key)],
+    deprecated=True
+)
+async def retired_ghl_appointments_root_get():
+    _raise_retired_ghl_appointments()
 
 
-@router.post("/appointments/cancel", response_model=AppointmentBooking)
-async def cancel_appointment(req: CancelAppointmentRequest):
-    """Cancels an appointment."""
-    cancelled = booking_service.cancel_appointment(lead_id=req.lead_id)
-    if not cancelled:
-        raise HTTPException(status_code=404, detail="No active appointment found to cancel.")
-    return cancelled
+@router.post(
+    "/appointments",
+    dependencies=[Security(require_api_key)],
+    deprecated=True
+)
+async def retired_ghl_appointments_root_post():
+    _raise_retired_ghl_appointments()
+
+
+@router.get(
+    "/appointments/{legacy_path:path}",
+    dependencies=[Security(require_api_key)],
+    deprecated=True
+)
+async def retired_ghl_appointments_legacy_path_get(legacy_path: str):
+    _raise_retired_ghl_appointments()
+
+
+@router.post(
+    "/appointments/{legacy_path:path}",
+    dependencies=[Security(require_api_key)],
+    deprecated=True
+)
+async def retired_ghl_appointments_legacy_path_post(legacy_path: str):
+    _raise_retired_ghl_appointments()
 
 
 # ============================================================================

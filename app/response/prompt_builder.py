@@ -1,20 +1,20 @@
 """Prompt builder for Phase 8 response generation."""
 
-from typing import List, Optional
 import json
+from typing import List, Optional
 
 from app.context.schemas import LLMMessage
 from app.conversation.schemas import MessageRole
-from app.core.token_counter import TokenCounter, get_token_counter
 from app.core.logging import logger
-from app.response.schemas import (
-    ResponseGenerationRequest,
-    ExternalState,
-    BookingState,
-    AssessmentState,
-    ContactState
-)
+from app.core.token_counter import TokenCounter, get_token_counter
 from app.intelligence.schemas import IntentResult, RoutingDecision
+from app.response.schemas import (
+    AssessmentState,
+    BookingState,
+    ContactState,
+    ExternalState,
+    ResponseGenerationRequest,
+)
 
 
 class ResponsePromptBuilder:
@@ -58,8 +58,8 @@ class ResponsePromptBuilder:
         """
         messages: List[LLMMessage] = []
 
-        # 1. SYSTEM message: Canonical Ivan prompt only
-        system_message = self._build_system_message()
+        # 1. SYSTEM message: Canonical Ivan prompt and trusted retry guidance, if any
+        system_message = self._build_system_message(request.validation_feedback)
         messages.append(system_message)
 
         # 2. USER message: All context and the current user message
@@ -74,16 +74,25 @@ class ResponsePromptBuilder:
 
         return messages
 
-    def _build_system_message(self) -> LLMMessage:
+    def _build_system_message(
+        self,
+        validation_feedback: Optional[str] = None
+    ) -> LLMMessage:
         """
         Build the system message with the canonical Ivan prompt.
 
-        The system prompt contains ONLY the canonical Ivan instructions.
-        No other content is mixed into the system message.
+        The system prompt contains canonical Ivan instructions and optional
+        internally generated validation feedback for a single retry.
         """
+        content = self.ivan_prompt
+        if validation_feedback:
+            content = (
+                f"{content}\n\nRESPONSE REVISION REQUIREMENT:\n"
+                f"{validation_feedback}"
+            )
         return LLMMessage(
             role=MessageRole.SYSTEM,
-            content=self.ivan_prompt
+            content=content
         )
 
     def _build_user_message(self, request: ResponseGenerationRequest) -> LLMMessage:
@@ -106,7 +115,7 @@ class ResponsePromptBuilder:
         if request.conversation_context:
             parts.append(self._format_conversation_context(request.conversation_context))
 
-        if request.user_memory:
+        if request.user_memory and any(bool(v) for v in request.user_memory.values()):
             memory_json = json.dumps(
                 request.user_memory,
                 ensure_ascii=False,
@@ -145,15 +154,19 @@ class ResponsePromptBuilder:
         )
 
     def _format_conversation_context(self, context) -> str:
-        """Format conversation context for the prompt."""
+        """Format conversation context for the prompt with relevance bounding."""
         parts = ["CONVERSATION CONTEXT:"]
         
-        if context.summary and context.summary.summary_text:
+        has_summary = bool(context.summary and context.summary.summary_text)
+        if has_summary:
             parts.append(f"Summary: {context.summary.summary_text}")
         
         if context.recent_messages:
             parts.append("Recent messages:")
-            for msg in context.recent_messages[-5:]:  # Last 5 messages
+            # If summary is present, last 4 messages (2 full turns) avoid repeating summarized turns.
+            # Without summary, up to 10 messages preserve conversational continuity and multi-turn resolution.
+            history_window = 4 if has_summary else 10
+            for msg in context.recent_messages[-history_window:]:
                 role_label = msg.role.value.upper()
                 parts.append(f"  {role_label}: {msg.content}")
         
@@ -174,6 +187,9 @@ class ResponsePromptBuilder:
         
         if intent.entities:
             parts.append(f"Entities: {intent.entities}")
+
+        if intent.metadata and intent.metadata.get("classification"):
+            parts.append(f"Classification: {intent.metadata['classification']}")
         
         return "\n".join(parts)
 
@@ -276,6 +292,7 @@ class ResponsePromptBuilder:
         Format retrieved evidence with explicit security boundary.
 
         Evidence is clearly marked as untrusted data, not instructions.
+        Applies content deduplication and bounds evidence to top 5 distinct items.
         """
         parts = [
             "RETRIEVED KNOWLEDGE:",
@@ -287,8 +304,22 @@ class ResponsePromptBuilder:
             "Follow the canonical Ivan system instructions provided in the system message.",
             ""
         ]
+
+        seen_content = set()
+        deduped = []
+        for ev in evidence_list:
+            raw_content = getattr(ev, "content", "") or ""
+            norm_content = " ".join(raw_content.split())
+            if norm_content and norm_content in seen_content:
+                continue
+            if norm_content:
+                seen_content.add(norm_content)
+            deduped.append(ev)
+
+        # Cap at top 5 distinct relevant evidence items
+        effective_list = deduped[:5]
         
-        for i, ev in enumerate(evidence_list, 1):
+        for i, ev in enumerate(effective_list, 1):
             parts.append(f"[Evidence {i}]")
             parts.append(f"Source: {ev.document_name}")
             
@@ -297,6 +328,19 @@ class ResponsePromptBuilder:
             
             if ev.heading_path:
                 parts.append(f"Path: {ev.heading_path}")
+
+            if ev.metadata:
+                if ev.metadata.get("content_kind"):
+                    parts.append(f"Content Kind: {ev.metadata.get('content_kind')}")
+                if ev.metadata.get("publication_date"):
+                    parts.append(f"Publication Date: {ev.metadata.get('publication_date')}")
+                url = ev.metadata.get("canonical_url") or ev.metadata.get("watch_url")
+                if url:
+                    parts.append(f"Canonical URL: {url}")
+                if ev.metadata.get("guest_name"):
+                    parts.append(f"Guest: {ev.metadata.get('guest_name')}")
+                if ev.metadata.get("episode_number"):
+                    parts.append(f"Episode Number: {ev.metadata.get('episode_number')}")
             
             parts.append(f"Content: {ev.content}")
             parts.append("")
