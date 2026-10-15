@@ -166,6 +166,17 @@ class KBRouter:
                 metadata={"reason": "conversational_no_knowledge"}
             )
 
+        # If personal assessment or benchmark, never retrieve from pgvector
+        if intent.intent_type in (IntentType.PERSONAL_ASSESSMENT, IntentType.ASSESSMENT_BENCHMARK):
+            return RoutingDecision(
+                knowledge_bases=[],
+                source_types=[],
+                persona_id=None,
+                confidence=intent.confidence,
+                fallback_used=False,
+                metadata={"reason": "assessment_api_backend"}
+            )
+
         # Determine source types from topics
         source_types: Set[str] = set()
         known_topics: Set[KnownTopic] = set()

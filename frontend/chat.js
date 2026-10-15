@@ -44,6 +44,12 @@ function autoResizeTextarea() {
     messageInput.style.height = Math.min(messageInput.scrollHeight, 120) + 'px';
 }
 
+// Extract contact ID dynamically from URL parameters (?ctr=, ?contact_id=, ?contactId=)
+function getContactId() {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('ctr') || params.get('contact_id') || params.get('contactId') || null;
+}
+
 async function sendMessage() {
     const message = messageInput.value.trim();
 
@@ -65,16 +71,23 @@ async function sendMessage() {
     hideError();
 
     try {
+        const payload = {
+            question: message,
+            conversation_id: conversationId,
+            session_id: sessionId
+        };
+
+        const contactId = getContactId();
+        if (contactId) {
+            payload.contact_id = contactId;
+        }
+
         const response = await fetch(CONFIG.API_URL, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({
-                question: message,
-                conversation_id: conversationId,
-                session_id: sessionId
-            })
+            body: JSON.stringify(payload)
         });
 
         if (!response.ok) {

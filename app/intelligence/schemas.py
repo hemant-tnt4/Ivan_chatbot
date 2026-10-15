@@ -16,12 +16,23 @@ class IntentType(str, Enum):
     FRAMEWORK = "framework"
     CONVERSATIONAL = "conversational"
     APPOINTMENT_BOOKING = "appointment_booking"
+    PERSONAL_ASSESSMENT = "personal_assessment"
+    ASSESSMENT_BENCHMARK = "assessment_benchmark"
+    ASSESSMENT_METHODOLOGY = "assessment_methodology"
     UNKNOWN = "unknown"
 
 
 class IntentResult(BaseModel):
     """Structured result of intent analysis."""
     intent_type: IntentType
+
+    @field_validator('intent_type', mode='before')
+    @classmethod
+    def normalize_intent_type(cls, v):
+        if isinstance(v, str):
+            return v.strip().lower()
+        return v
+
     query: str
     topics: List[str] = Field(default_factory=list)
     selected_knowledge_bases: List[str] = Field(default_factory=list, max_length=3)

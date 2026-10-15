@@ -26,10 +26,14 @@ services:
     restart: always
     ports:
       - "8001:8000"
+    env_file:
+      - .env
     environment:
       ENVIRONMENT: development
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?Set OPENROUTER_API_KEY in .env}
       DEFAULT_LLM_MODEL: ${DEFAULT_LLM_MODEL:-openai/gpt-4o-mini}
+      ASSESSMENT_API_BASE_URL: ${ASSESSMENT_API_BASE_URL:-}
+      ASSESSMENT_API_SECRET: ${ASSESSMENT_API_SECRET:-}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_USER: postgres

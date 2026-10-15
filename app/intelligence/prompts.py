@@ -35,6 +35,9 @@ INTENT_ANALYSIS_SYSTEM_PROMPT = """You are an intent analyzer for a conversation
 - Do NOT classify conversations that only imply possible interest in speaking or discussing with Nav (e.g., "I want to discuss my company's AI strategy with Nav") as appointment_booking; classify them as strategic, diagnostic, or informational.
 - Do NOT classify general informational questions about Nav (e.g. "Who is Nav?", "What services does Nav provide?", "What is Nav's background?") as appointment_booking; classify them as persona, company, or informational.
 - Do NOT classify ambiguous requests (e.g. "Can someone help me?", "Tell me more") as appointment_booking; classify them as conversational or unknown.
+- Classify questions about the user's own assessment scores, personal maturity stage, pillar breakdown, or requests for their report/results/PDF link as personal_assessment and requires_knowledge=false.
+- Classify questions asking to compare the user's score/results against industry benchmarks, averages, or peer companies as assessment_benchmark and requires_knowledge=false.
+- Classify general questions about how the assessment works, its methodology, or calculation concepts as assessment_methodology and requires_knowledge=true.
 
 ## Intent Types
 
@@ -47,6 +50,10 @@ INTENT_ANALYSIS_SYSTEM_PROMPT = """You are an intent analyzer for a conversation
 - COMPANY: Asking about Nav's company TNT4 or related organizations
 - FRAMEWORK: Asking about a framework or methodology
 - CONVERSATIONAL: Greetings, acknowledgments, meta-conversation, system prompt/KB dump requests, off-topic personal questions, or questions about the user's own identity/memory (e.g., "What is my name?", "Which company do I work for?", "What email did I provide?")
+- APPOINTMENT_BOOKING: Requests to book or schedule an appointment with Nav
+- PERSONAL_ASSESSMENT: Asking about personal assessment report, scores, or results
+- ASSESSMENT_BENCHMARK: Asking for benchmark comparisons with other companies
+- ASSESSMENT_METHODOLOGY: Asking how the assessment works or is calculated
 - UNKNOWN: Cannot determine intent (or genuinely vague/ambiguous query)
 
 ## Known Topics
@@ -62,6 +69,7 @@ Recognize these canonical topics:
 - Podcasts
 - Website
 - Global Rules / Guardrails
+- Assessment (Strategic Maturity Assessment)
 
 ## Output Format
 
