@@ -18,6 +18,25 @@ from app.retrieval.youtube_service import YouTubeEpisode, YouTubePodcastService
 class Retriever:
     """Retrieval engine for semantic search with metadata filtering."""
 
+    # Explicit registry of prompt-retrieval query-builder methods
+    PROMPT_RETRIEVAL_QUERY_BUILDERS = (
+        "_build_search_query",
+        "_lookup_exact_episode",
+        "_lookup_latest_episode",
+        "_lookup_latest_episode_from_db",
+        "_lookup_latest_column",
+        "_lookup_latest_blog",
+    )
+
+    @staticmethod
+    def _apply_exclusion_filter(stmt):
+        """
+        Shared query-level condition ensuring that knowledge chunks marked as
+        excluded by the owner (is_excluded=True) cannot enter prompt retrieval
+        through any path.
+        """
+        return stmt.where(DocumentChunkModel.is_excluded.is_(False))
+
     def __init__(
         self,
         session: AsyncSession,
@@ -206,6 +225,7 @@ class Retriever:
             .order_by(DocumentChunkModel.chunk_index.asc())
             .limit(1)
         )
+        stmt = self._apply_exclusion_filter(stmt)
         res = await self.session.execute(stmt)
         chunk = res.scalar_one_or_none()
         if chunk:
@@ -267,6 +287,7 @@ class Retriever:
                     .order_by(DocumentChunkModel.chunk_index.asc())
                     .limit(1)
                 )
+                stmt = self._apply_exclusion_filter(stmt)
                 res = await self.session.execute(stmt)
                 chunk = res.scalar_one_or_none()
                 if chunk:
@@ -363,6 +384,7 @@ class Retriever:
             )
             .limit(1)
         )
+        stmt = self._apply_exclusion_filter(stmt)
         res = await self.session.execute(stmt)
         chunk = res.scalar_one_or_none()
         if chunk:
@@ -413,6 +435,7 @@ class Retriever:
             )
             .limit(1)
         )
+        stmt = self._apply_exclusion_filter(stmt)
         res = await self.session.execute(stmt)
         chunk = res.scalar_one_or_none()
         if chunk:
@@ -466,6 +489,7 @@ class Retriever:
             )
             .limit(1)
         )
+        stmt = self._apply_exclusion_filter(stmt)
         res = await self.session.execute(stmt)
         chunk = res.scalar_one_or_none()
         if chunk:
@@ -493,6 +517,7 @@ class Retriever:
     def _build_search_query(self, query: RetrievalQuery, query_embedding: List[float]):
         """Build SQLAlchemy query with metadata filters and vector similarity."""
         stmt = select(DocumentChunkModel).options(selectinload(DocumentChunkModel.document))
+        stmt = self._apply_exclusion_filter(stmt)
 
         # Build scope filters
         scope_conditions = []

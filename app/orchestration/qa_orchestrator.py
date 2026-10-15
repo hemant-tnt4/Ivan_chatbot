@@ -1,6 +1,6 @@
 import re
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,6 +22,7 @@ from app.core.config import settings
 from app.core.exceptions import AIEngineException
 from app.core.logging import logger
 from app.db.repositories.documents import DocumentRepository
+from ingestion.loader import calculate_content_hash
 from app.intelligence.intent_analyzer import IntentAnalysisInput, IntentAnalyzer
 from app.intelligence.kb_router import KBRouter
 from app.intelligence.schemas import IntentResult, IntentType
@@ -42,6 +43,208 @@ from app.retrieval.retriever import Retriever
 from app.retrieval.schemas import RetrievalResult
 from app.llm.pricing import calculate_embedding_cost
 from app.core.token_counter import get_token_counter
+
+
+def _is_assessment_active(assessment_state: Optional[Any]) -> bool:
+    """
+    Check if assessment state was actively referenced or used.
+    Null-guards every property access on assessment_state.
+
+    Edge case decision:
+    An assessment in PENDING, FAILED, or REQUESTED state that is present in the prompt
+    is treated as active dynamic assessment data (recording its status in assessment_context)
+    rather than silently classifying the turn as NOT_APPLICABLE.
+    """
+    if assessment_state is None:
+        return False
+
+    status_val = None
+    if isinstance(assessment_state, dict):
+        raw_status = assessment_state.get("status")
+        has_scores = bool(
+            assessment_state.get("maturity_score") is not None
+            or assessment_state.get("report_available")
+            or assessment_state.get("pillar_scores")
+        )
+    else:
+        raw_status = getattr(assessment_state, "status", None)
+        has_scores = bool(
+            getattr(assessment_state, "maturity_score", None) is not None
+            or getattr(assessment_state, "report_available", False)
+            or getattr(assessment_state, "pillar_scores", None)
+        )
+
+    if hasattr(raw_status, "value"):
+        status_val = str(raw_status.value).lower()
+    elif raw_status is not None:
+        status_val = str(raw_status).lower()
+
+    if status_val in {"confirmed", "pending", "failed", "requested"}:
+        return True
+
+    return has_scores
+
+
+def classify_source(
+    retrieved_evidence: Optional[List[Any]],
+    assessment_state: Optional[Any]
+) -> str:
+    """
+    Pure function to classify the source of an assistant response into one of four
+    Phase 1 categories: STATIC_KB, DYNAMIC_ASSESSMENT, MIXED, or NOT_APPLICABLE.
+
+    PROVENANCE_UNAVAILABLE is derived at read-time for legacy messages lacking
+    provenance_version; it is never written here.
+    """
+    has_kb = bool(retrieved_evidence and len(retrieved_evidence) > 0)
+    has_assessment = _is_assessment_active(assessment_state)
+
+    if has_kb and has_assessment:
+        return "MIXED"
+    elif has_kb and not has_assessment:
+        return "STATIC_KB"
+    elif not has_kb and has_assessment:
+        return "DYNAMIC_ASSESSMENT"
+    else:
+        return "NOT_APPLICABLE"
+
+
+def build_provenance_payload(
+    retrieved_evidence: Optional[List[Any]],
+    assessment_state: Optional[Any],
+    memory_used: bool = False,
+    max_chunk_chars: Optional[int] = None,
+    contact_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Builds the standardized Phase 1 provenance payload stored in message metadata.
+
+    Edge case decisions:
+    1. Memory influence: If stored user memory influenced the answer, record `memory_used: True`
+       without changing the source classification (which strictly reflects knowledge / assessment sources).
+    2. Pending/Failed assessment: If an assessment in pending or failed state is referenced in the prompt,
+       its status is recorded in `assessment_context` and classified as DYNAMIC_ASSESSMENT (or MIXED)
+       instead of silently classifying as NOT_APPLICABLE.
+    3. Content hash: Every retrieved chunk includes `content_hash` computed over the full un-truncated
+       chunk text using canonical SHA-256 (identical to ingestion hashing).
+    4. Contact ID: If provided from authoritative runtime context, recorded in `assessment_context`.
+    """
+    classification = classify_source(retrieved_evidence, assessment_state)
+    max_chars = max_chunk_chars or settings.PROVENANCE_MAX_CHUNK_CONTENT_LENGTH
+
+    chunks_payload: List[Dict[str, Any]] = []
+    if retrieved_evidence:
+        for c in retrieved_evidence:
+            if isinstance(c, dict):
+                cid = str(c.get("chunk_id", ""))
+                did = str(c.get("document_id", ""))
+                dname = str(c.get("document_name", ""))
+                hpath = c.get("heading_path")
+                sim = float(c.get("similarity_score", 0.0))
+                tokens = int(c.get("token_count", 0))
+                is_ctx = bool(c.get("is_context", True))
+                raw_text = str(c.get("content", ""))
+            else:
+                cid = str(getattr(c, "chunk_id", ""))
+                did = str(getattr(c, "document_id", ""))
+                dname = str(getattr(c, "document_name", ""))
+                hpath = getattr(c, "heading_path", None)
+                sim = float(getattr(c, "similarity_score", 0.0))
+                tokens = int(getattr(c, "token_count", 0))
+                is_ctx = bool(getattr(c, "is_context", True))
+                raw_text = str(getattr(c, "content", ""))
+
+            # Calculate content hash on original full content before any snapshot truncation
+            chunk_hash = calculate_content_hash(raw_text)
+
+            is_truncated = len(raw_text) > max_chars
+            content = raw_text[:max_chars] if is_truncated else raw_text
+
+            chunks_payload.append({
+                "chunk_id": cid,
+                "document_id": did,
+                "document_name": dname,
+                "heading_path": hpath,
+                "similarity_score": sim,
+                "token_count": tokens,
+                "is_context": is_ctx,
+                "content": content,
+                "content_hash": chunk_hash,
+                "truncated": is_truncated,
+            })
+
+    assessment_context: Optional[Dict[str, Any]] = None
+    if _is_assessment_active(assessment_state):
+        if isinstance(assessment_state, dict):
+            raw_status = assessment_state.get("status")
+            status_val = (
+                raw_status.value if hasattr(raw_status, "value")
+                else str(raw_status).lower() if raw_status else "not_requested"
+            )
+            assessment_context = {
+                "status": status_val,
+                "contact_id": contact_id or assessment_state.get("contact_id"),
+                "maturity_score": assessment_state.get("maturity_score"),
+                "maturity_stage": assessment_state.get("maturity_stage"),
+                "pillar_scores": assessment_state.get("pillar_scores"),
+                "lowest_pillar": assessment_state.get("lowest_pillar"),
+                "veto_protocol_score": assessment_state.get("veto_protocol_score"),
+                "veto_weakest_factor": assessment_state.get("veto_weakest_factor"),
+                "veto_strongest_factor": assessment_state.get("veto_strongest_factor"),
+                "report_available": bool(assessment_state.get("report_available", False)),
+                "pdf_link": assessment_state.get("pdf_link"),
+            }
+        else:
+            raw_status = getattr(assessment_state, "status", None)
+            status_val = (
+                raw_status.value if hasattr(raw_status, "value")
+                else str(raw_status).lower() if raw_status else "not_requested"
+            )
+            assessment_context = {
+                "status": status_val,
+                "contact_id": contact_id or getattr(assessment_state, "contact_id", None),
+                "maturity_score": getattr(assessment_state, "maturity_score", None),
+                "maturity_stage": getattr(assessment_state, "maturity_stage", None),
+                "pillar_scores": getattr(assessment_state, "pillar_scores", None),
+                "lowest_pillar": getattr(assessment_state, "lowest_pillar", None),
+                "veto_protocol_score": getattr(assessment_state, "veto_protocol_score", None),
+                "veto_weakest_factor": getattr(assessment_state, "veto_weakest_factor", None),
+                "veto_strongest_factor": getattr(assessment_state, "veto_strongest_factor", None),
+                "report_available": bool(getattr(assessment_state, "report_available", False)),
+                "pdf_link": getattr(assessment_state, "pdf_link", None),
+            }
+
+    return {
+        "provenance_version": 1,
+        "source_classification": classification,
+        "retrieved_chunks": chunks_payload,
+        "assessment_context": assessment_context,
+        "memory_used": bool(memory_used),
+    }
+
+
+def get_message_provenance(msg_metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    Extracts or derives provenance from message metadata.
+    If provenance_version is missing (e.g. legacy messages), derives
+    source_classification as PROVENANCE_UNAVAILABLE.
+    """
+    meta = msg_metadata or {}
+    if "provenance_version" not in meta:
+        return {
+            "provenance_version": None,
+            "source_classification": "PROVENANCE_UNAVAILABLE",
+            "retrieved_chunks": [],
+            "assessment_context": None,
+            "memory_used": False,
+        }
+    return {
+        "provenance_version": meta.get("provenance_version", 1),
+        "source_classification": meta.get("source_classification", "PROVENANCE_UNAVAILABLE"),
+        "retrieved_chunks": meta.get("retrieved_chunks", []),
+        "assessment_context": meta.get("assessment_context"),
+        "memory_used": meta.get("memory_used", False),
+    }
 
 
 class QAOrchestrationError(AIEngineException):
@@ -249,6 +452,7 @@ class ConversationQAOrchestrator:
                 session_id_was_supplied=request.session_id is not None
             )
             conversation_id = conversation_context.conversation_id
+            contact_id = request.contact_id or conversation_context.contact_id
             user_memory = await self.user_memory_service.remember_from_message(
                 guest_session.token_hash,
                 request.question,
@@ -343,11 +547,13 @@ class ConversationQAOrchestrator:
                             }
                         )
                         conv_metadata["unresolved_topic_state"] = {}
+                        booking_mem_used = bool(user_memory and any(bool(user_memory.get(k)) for k in ("name", "email", "phone", "company")))
                         await self._persist_conversation(
                             conversation_id,
                             request.question,
                             qa_response.answer,
-                            metadata=conv_metadata
+                            metadata=conv_metadata,
+                            assistant_msg_metadata=build_provenance_payload([], None, memory_used=booking_mem_used, contact_id=contact_id)
                         )
                         return qa_response
 
@@ -450,11 +656,13 @@ class ConversationQAOrchestrator:
                         }
                     )
                     conv_metadata["unresolved_topic_state"] = {}
+                booking_mem_used = bool(user_memory and any(bool(user_memory.get(k)) for k in ("name", "email", "phone", "company")))
                     await self._persist_conversation(
                         conversation_id,
                         request.question,
                         qa_response.answer,
-                        metadata=conv_metadata
+                        metadata=conv_metadata,
+                    assistant_msg_metadata=build_provenance_payload([], None, memory_used=booking_mem_used, contact_id=contact_id)
                     )
                     return qa_response
 
@@ -580,7 +788,39 @@ class ConversationQAOrchestrator:
                     conversation_id,
                     request.question,
                     qa_response.answer,
-                    metadata=conv_metadata
+                    metadata=conv_metadata,
+                    assistant_msg_metadata=build_provenance_payload([], None, memory_used=False, contact_id=contact_id)
+                )
+                return qa_response
+
+            # Check for general booking intent (never triggered for privacy queries):
+            if not is_privacy_inquiry and AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question):
+                offer_text = "Would you like to book an appointment with Nav?"
+                conv_metadata["booking_confirmation_state"] = "PENDING_BOOKING_CONFIRMATION"
+                conv_metadata["pending_appointment_offer"] = {"topic": ""}
+                pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
+                pipeline_metadata.routing_decision = {
+                    "workflow": "appointment_confirmation_prompt",
+                    "deterministic": True
+                }
+                qa_response = QAResponse(
+                    answer=offer_text,
+                    status=QAStatus.SUCCESS,
+                    conversation_id=conversation_id,
+                    session_id=guest_session.session_id,
+                    request_id=request_id,
+                    metadata={
+                        "pipeline_metadata": pipeline_metadata.model_dump(),
+                        "appointment_booking": {"state": "pending_booking_confirmation", "topic": ""}
+                    }
+                )
+                conv_metadata["unresolved_topic_state"] = {}
+                await self._persist_conversation(
+                    conversation_id,
+                    request.question,
+                    qa_response.answer,
+                    metadata=conv_metadata,
+                    assistant_msg_metadata=build_provenance_payload([], None, memory_used=False, contact_id=contact_id)
                 )
                 return qa_response
 
@@ -653,7 +893,8 @@ class ConversationQAOrchestrator:
                     conversation_id,
                     request.question,
                     qa_response.answer,
-                    metadata=conv_metadata
+                    metadata=conv_metadata,
+                    assistant_msg_metadata=build_provenance_payload([], None, memory_used=False, contact_id=contact_id)
                 )
                 return qa_response
 
@@ -731,11 +972,13 @@ class ConversationQAOrchestrator:
                         }
                     )
                     conv_metadata["unresolved_topic_state"] = {}
+                    booking_mem_used = bool(user_memory and any(bool(user_memory.get(k)) for k in ("name", "email", "phone", "company")))
                     await self._persist_conversation(
                         conversation_id,
                         request.question,
                         qa_response.answer,
-                        metadata=conv_metadata
+                        metadata=conv_metadata,
+                        assistant_msg_metadata=build_provenance_payload([], None, memory_used=booking_mem_used, contact_id=contact_id)
                     )
                     return qa_response
 
@@ -1142,11 +1385,20 @@ class ConversationQAOrchestrator:
                     "paused_for_question": True,
                     "missing_fields": missing_fields
                 }
+            assessment_state_val = getattr(external_state, "assessment", None) if external_state else None
+            has_memory_facts = bool(user_memory and any(bool(v) for v in user_memory.values()))
+            provenance_payload = build_provenance_payload(
+                retrieval_result.evidence if (retrieval_result and retrieval_result.evidence) else [],
+                assessment_state_val,
+                memory_used=has_memory_facts,
+                contact_id=contact_id,
+            )
             await self._persist_conversation(
                 conversation_id,
                 request.question,
                 qa_response.answer,
-                metadata=conv_metadata
+                metadata=conv_metadata,
+                assistant_msg_metadata=provenance_payload
             )
 
             # Stage 9: Return the response after conversation persistence commits.
@@ -1528,7 +1780,8 @@ class ConversationQAOrchestrator:
         conversation_id: str,
         user_message: str,
         assistant_response: str,
-        metadata: Optional[dict] = None
+        metadata: Optional[dict] = None,
+        assistant_msg_metadata: Optional[dict] = None
     ):
         """Persist a complete turn atomically before returning success."""
         try:
@@ -1538,10 +1791,15 @@ class ConversationQAOrchestrator:
                 content=user_message
             )
 
+            # Ensure assistant messages always have structured provenance metadata
+            if assistant_msg_metadata is None:
+                assistant_msg_metadata = build_provenance_payload([], None, memory_used=False)
+
             await self.conversation_service.append_message(
                 conversation_id=conversation_id,
                 role=MessageRole.ASSISTANT,
-                content=assistant_response
+                content=assistant_response,
+                metadata=assistant_msg_metadata
             )
 
             if metadata is not None:

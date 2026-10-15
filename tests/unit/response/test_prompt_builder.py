@@ -317,3 +317,52 @@ def test_prompt_builder_no_context(prompt_builder):
     assert messages[0].role == MessageRole.SYSTEM
     assert messages[1].role == MessageRole.USER
     assert "CURRENT USER MESSAGE:" in messages[1].content
+
+
+def test_prompt_builder_includes_pdf_link_and_dynamic_metadata(prompt_builder):
+    """Test that PDF link and dynamic report metadata are properly formatted into prompt."""
+    metadata = {
+        "summary": "Organization is at Optimization stage.",
+        "key_insights": [
+            {"heading": "Governance Silos", "description": "Teams operate without central oversight."}
+        ],
+        "recommended_programs": {
+            "summary": "Focus on data integration.",
+            "programs": [
+                {"title": "Context Hub Pilot", "effort": 2.0, "value": 4.5}
+            ]
+        },
+        "nav_thethi_advice": {
+            "focus_area": "Data Governance",
+            "guidance": "Start with unified schemas."
+        },
+        "custom_future_metric": "High Priority"
+    }
+    external = ExternalState(
+        assessment=AssessmentState(
+            status=ActionState.CONFIRMED,
+            maturity_score=68,
+            maturity_stage="Optimization",
+            pdf_link="https://entwine-sheep-customer.ngrok-free.dev/reports/pdf/123",
+            metadata=metadata
+        )
+    )
+    request = ResponseGenerationRequest(
+        current_user_message="What is my assessment report link?",
+        external_state=external
+    )
+    messages = prompt_builder.build(request)
+    user_content = messages[1].content
+
+    assert "EXTERNAL STATE:" in user_content
+    assert "Report PDF Link: https://entwine-sheep-customer.ngrok-free.dev/reports/pdf/123" in user_content
+    assert "ASSESSMENT REPORT DETAILS (OFFICIAL LIVE USER DATA):" in user_content
+    assert "### Summary:" in user_content
+    assert "Organization is at Optimization stage." in user_content
+    assert "### Key Insights:" in user_content
+    assert "Governance Silos" in user_content
+    assert "### Recommended Programs:" in user_content
+    assert "Context Hub Pilot" in user_content
+    assert "### Nav Thethi Advice:" in user_content
+    assert "### Custom Future Metric:" in user_content
+    assert "High Priority" in user_content

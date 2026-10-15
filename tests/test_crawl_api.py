@@ -70,3 +70,32 @@ async def test_crawl_api_endpoint_validation_error():
             headers={"X-Ivan-API-Key": TEST_API_KEY}
         )
         assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_async_web_crawler_no_deadlock_when_pages_less_than_max():
+    """Verify AsyncWebCrawler exits promptly and does not hang when total pages is less than max_pages."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    from ingestion.crawler import AsyncWebCrawler, CrawlConfig
+
+    config = CrawlConfig(
+        urls=["https://example.com"],
+        max_depth=1,
+        max_pages=20,  # 20 max, but only 1 page available
+        request_delay=0.0
+    )
+    crawler = AsyncWebCrawler(config)
+
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.headers = {"content-type": "text/html"}
+    mock_resp.url = "https://example.com"
+    mock_resp.text = "<html><body><h1>Example Header</h1><p>This is test content that has enough length to qualify as valid markdown.</p></body></html>"
+
+    with patch("httpx.AsyncClient.get", new_callable=AsyncMock) as mock_get:
+        mock_get.return_value = mock_resp
+        # Must finish within 3 seconds, proving no deadlock occurs
+        pages = await asyncio.wait_for(crawler.crawl(), timeout=3.0)
+        assert len(pages) >= 1
+

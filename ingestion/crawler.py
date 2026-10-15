@@ -526,6 +526,7 @@ class AsyncWebCrawler:
         self.visited: Set[str] = set()
         self.scraped_pages: List[ScrapedPage] = []
         self.failed_urls: List[str] = []
+        self._active_workers: int = 0
 
         # Determine allowed domains
         if self.config.allowed_domains:
@@ -580,11 +581,26 @@ class AsyncWebCrawler:
                 for _ in range(self.config.concurrency)
             ]
 
-            await queue.join()
+            # Wait until max_pages reached OR queue is empty and all workers are idle
+            while True:
+                if len(self.scraped_pages) >= self.config.max_pages:
+                    break
+                if queue.empty() and self._active_workers == 0:
+                    break
+                await asyncio.sleep(0.1)
 
-            # Cancel workers once queue is processed
+            # Drain any remaining items to ensure clean state
+            while not queue.empty():
+                try:
+                    queue.get_nowait()
+                    queue.task_done()
+                except (asyncio.QueueEmpty, ValueError):
+                    break
+
+            # Cancel workers once processing is done
             for w in workers:
-                w.cancel()
+                if not w.done():
+                    w.cancel()
             await asyncio.gather(*workers, return_exceptions=True)
 
         logger.info(
@@ -615,17 +631,20 @@ class AsyncWebCrawler:
                 continue
 
             self.visited.add(url)
+            self._active_workers += 1
 
-            async with semaphore:
-                try:
-                    await self._scrape_url(url, depth, queue, client)
-                    if self.config.request_delay > 0:
-                        await asyncio.sleep(self.config.request_delay)
-                except Exception as e:
-                    logger.warning(f"Error scraping {url}: {e}")
-                    self.failed_urls.append(url)
-                finally:
-                    queue.task_done()
+            try:
+                async with semaphore:
+                    try:
+                        await self._scrape_url(url, depth, queue, client)
+                        if self.config.request_delay > 0:
+                            await asyncio.sleep(self.config.request_delay)
+                    except Exception as e:
+                        logger.warning(f"Error scraping {url}: {e}")
+                        self.failed_urls.append(url)
+            finally:
+                self._active_workers -= 1
+                queue.task_done()
 
     async def _scrape_url(
         self,

@@ -92,6 +92,11 @@ def calculate_sha256(file_path: str) -> str:
     return sha256_hash.hexdigest()
 
 
+def calculate_content_hash(content: str) -> str:
+    """Computes SHA-256 hash of text content using utf-8 encoding."""
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
 class KBLoader:
     """Scans and reads canonical Markdown knowledge base files."""
 

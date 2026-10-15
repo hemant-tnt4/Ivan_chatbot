@@ -28,6 +28,11 @@ class AssessmentService:
             report = response.report
             pillar_scores = {p.pillar: p.average_score for p in report.pillar_summaries}
             
+            # Map all dynamic report fields into metadata
+            report_dict = report.model_dump(exclude_none=True)
+            if "keyInsights" in report_dict and "key_insights" not in report_dict:
+                report_dict["key_insights"] = report_dict["keyInsights"]
+            
             # Map into the expected external state format
             state = AssessmentState(
                 status=ActionState.CONFIRMED,
@@ -38,15 +43,7 @@ class AssessmentService:
                 maturity_stage=report.maturity_stage,
                 pdf_link=report.pdf_link,
                 pillar_scores=pillar_scores,
-                metadata={
-                    "company_context": report.company_context.model_dump() if report.company_context else None,
-                    "summary": report.summary,
-                    "pdf_link": report.pdf_link,
-                    "key_insights": [insight.model_dump() for insight in report.keyInsights] if report.keyInsights else [],
-                    "cross_pillar_insights": [insight.model_dump() for insight in report.cross_pillar_insights] if report.cross_pillar_insights else [],
-                    "veto_protocol_summary": report.veto_protocol_summary,
-                    "recommended_programs": report.recommended_programs.model_dump() if report.recommended_programs else None
-                }
+                metadata=report_dict
             )
             
             if report.veto_protocol:
@@ -54,6 +51,9 @@ class AssessmentService:
                 state.veto_weakest_factor = report.veto_protocol.weakest_factor
                 state.veto_strongest_factor = report.veto_protocol.strongest_factor
                 
+            if pillar_scores and not state.lowest_pillar:
+                state.lowest_pillar = min(pillar_scores, key=pillar_scores.get)
+
             return state
 
         except AssessmentNotFoundError:

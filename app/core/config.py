@@ -53,9 +53,15 @@ class Settings(BaseSettings):
     # Lowered from 0.29 to 0.25 to catch published content watch links (similarity ~0.28) and relevant episode chunks
     RETRIEVAL_MIN_SIMILARITY_SCORE: float = Field(default=0.25, ge=0.0, le=1.0)
 
+    # Provenance snapshot max length stored in message metadata
+    PROVENANCE_MAX_CHUNK_CONTENT_LENGTH: int = Field(default=2000, ge=50, le=20000)
+
     # Assessment API Configuration
     ASSESSMENT_API_BASE_URL: str = "http://localhost:5000/dm-assessment/v1"
     ASSESSMENT_API_SECRET: SecretStr = SecretStr("")
+
+    # Admin Panel
+    ADMIN_JWT_SECRET: SecretStr = SecretStr("")
 
     # Web Crawler Seed URLs
     CRAWLER_DEFAULT_SEEDS: List[str] = [

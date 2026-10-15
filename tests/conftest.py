@@ -7,6 +7,10 @@ from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, Asyn
 
 # Add root project directory to python path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+_local_site = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".venv", "Lib", "site-packages"))
+if os.path.exists(_local_site) and _local_site not in sys.path:
+    sys.path.insert(1, _local_site)
+
 
 from app.core.config import settings
 from app.db.models import Base

@@ -1,7 +1,7 @@
 """Prompt builder for Phase 8 response generation."""
 
 import json
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from app.context.schemas import LLMMessage
 from app.conversation.schemas import MessageRole
@@ -240,8 +240,76 @@ class ResponsePromptBuilder:
             f"Booking Confirmed: {booking.booking_confirmed}"
         )
 
+    @staticmethod
+    def _format_dynamic_report_metadata(metadata: Dict[str, Any]) -> str:
+        """Format arbitrary report metadata dynamically into clean Markdown sections."""
+        excluded = {
+            "pdf_link",
+            "maturity_score",
+            "maturity_stage",
+            "pillar_summaries",
+            "pillar_scores"
+        }
+        # If both camelCase and snake_case exist, prefer snake_case for display
+        if "key_insights" in metadata and "keyInsights" in metadata:
+            excluded.add("keyInsights")
+
+        sections = []
+        for key, val in metadata.items():
+            if key in excluded or val is None or val == "" or val == [] or val == {}:
+                continue
+
+            title = key.replace("_", " ").title()
+
+            if isinstance(val, (str, int, float, bool)):
+                sections.append(f"### {title}:\n{val}")
+            elif isinstance(val, list):
+                lines = [f"### {title}:"]
+                for item in val:
+                    if isinstance(item, (str, int, float, bool)):
+                        lines.append(f"- {item}")
+                    elif isinstance(item, dict):
+                        sub_parts = []
+                        for sub_k, sub_v in item.items():
+                            if sub_v is not None and sub_v != "" and sub_v != [] and sub_v != {}:
+                                sub_title = sub_k.replace("_", " ").title()
+                                if isinstance(sub_v, list):
+                                    sub_parts.append(f"{sub_title}: {', '.join(str(x) for x in sub_v)}")
+                                elif isinstance(sub_v, dict):
+                                    dict_desc = ", ".join(f"{dk}: {dv}" for dk, dv in sub_v.items() if dv is not None)
+                                    sub_parts.append(f"{sub_title}: {dict_desc}")
+                                else:
+                                    sub_parts.append(f"{sub_title}: {sub_v}")
+                        if sub_parts:
+                            lines.append(f"- {sub_parts[0]}")
+                            for sp in sub_parts[1:]:
+                                lines.append(f"  * {sp}")
+                if len(lines) > 1:
+                    sections.append("\n".join(lines))
+            elif isinstance(val, dict):
+                lines = [f"### {title}:"]
+                for sub_k, sub_v in val.items():
+                    if sub_v is not None and sub_v != "" and sub_v != [] and sub_v != {}:
+                        sub_title = sub_k.replace("_", " ").title()
+                        if isinstance(sub_v, list):
+                            lines.append(f"- {sub_title}:")
+                            for elem in sub_v:
+                                if isinstance(elem, dict):
+                                    elem_desc = ", ".join(f"{ek}: {ev}" for ek, ev in elem.items() if ev is not None)
+                                    lines.append(f"  * {elem_desc}")
+                                else:
+                                    lines.append(f"  * {elem}")
+                        elif isinstance(sub_v, dict):
+                            dict_desc = ", ".join(f"{dk}: {dv}" for dk, dv in sub_v.items() if dv is not None)
+                            lines.append(f"- {sub_title}: {dict_desc}")
+                        else:
+                            lines.append(f"- {sub_title}: {sub_v}")
+                if len(lines) > 1:
+                    sections.append("\n".join(lines))
+        return "\n\n".join(sections)
+
     def _format_assessment_state(self, assessment: AssessmentState) -> str:
-        """Format assessment state."""
+        """Format assessment state dynamically including all available report details."""
         parts = [
             f"Assessment Status: {assessment.status.value}",
             f"Assessment Started: {assessment.assessment_started}",
@@ -263,6 +331,15 @@ class ResponsePromptBuilder:
         
         if assessment.lowest_pillar:
             parts.append(f"Lowest Pillar: {assessment.lowest_pillar}")
+
+        pdf_link = assessment.pdf_link or (assessment.metadata.get("pdf_link") if assessment.metadata else None)
+        if pdf_link:
+            parts.append(f"Report PDF Link: {pdf_link}")
+
+        if assessment.metadata:
+            report_text = self._format_dynamic_report_metadata(assessment.metadata)
+            if report_text:
+                parts.append("\nASSESSMENT REPORT DETAILS (OFFICIAL LIVE USER DATA):\n" + report_text)
         
         return "\n".join(parts)
 

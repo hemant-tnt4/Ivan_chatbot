@@ -125,7 +125,27 @@ class IngestionPipeline:
                 repo = DocumentRepository(session)
                 doc = await repo.get_by_name(spec.file_name)
 
+                cached_targets = {}
                 if doc:
+                    # Snapshot active and stale exclusion targets before chunk deletion
+                    from sqlalchemy import select
+                    from sqlalchemy.orm import selectinload
+                    from app.db.models import ChunkExclusionModel
+                    stmt = (
+                        select(ChunkExclusionModel)
+                        .where(
+                            ChunkExclusionModel.document_name == spec.file_name,
+                            ChunkExclusionModel.active == True,
+                        )
+                        .options(selectinload(ChunkExclusionModel.exclusion_targets))
+                    )
+                    existing_excl = (await session.execute(stmt)).scalars().all()
+                    for E in existing_excl:
+                        cached_targets[E.id] = [
+                            {"chunk_content_hash": t.chunk_content_hash, "target_role": t.target_role}
+                            for t in E.exclusion_targets
+                        ]
+
                     doc = await repo.update_document_version(
                         doc=doc,
                         new_checksum=spec.checksum,
@@ -163,6 +183,16 @@ class IngestionPipeline:
                     ))
 
                 await repo.add_chunks(chunk_models)
+
+                # Reconcile exclusions across re-indexing
+                from app.exclusion.reconciliation import reconcile_document_exclusions
+                await reconcile_document_exclusions(
+                    session=session,
+                    document_id=doc.id,
+                    document_name=spec.file_name,
+                    new_chunks=chunk_models,
+                    cached_targets=cached_targets,
+                )
 
         logger.info(
             f"Successfully stored '{spec.file_name}' (v{doc.version}) with {len(chunk_specs)} chunks into DB."

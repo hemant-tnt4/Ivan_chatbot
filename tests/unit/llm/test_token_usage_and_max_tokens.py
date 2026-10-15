@@ -37,8 +37,9 @@ def test_llm_usage_with_reasoning_tokens():
     assert usage.visible_tokens == 30
 
 
-def test_gateway_config_propagation():
+def test_gateway_config_propagation(monkeypatch):
     """Verify LLMGateway inherits settings.LLM_DEFAULT_MAX_TOKENS when not specified."""
+    monkeypatch.setattr(settings, "LLM_DEFAULT_MAX_TOKENS", 400)
     gateway = LLMGateway()
     assert gateway.default_max_tokens == settings.LLM_DEFAULT_MAX_TOKENS
     assert gateway.default_max_tokens == 400
@@ -261,8 +262,9 @@ async def test_response_generator_truncation_warning():
 
 
 @pytest.mark.asyncio
-async def test_full_response_generation_path_passes_default_max_tokens_to_openrouter_payload():
+async def test_full_response_generation_path_passes_default_max_tokens_to_openrouter_payload(monkeypatch):
     """Verify that settings.LLM_DEFAULT_MAX_TOKENS (400) reaches the actual OpenRouter payload dictionary."""
+    monkeypatch.setattr(settings, "LLM_DEFAULT_MAX_TOKENS", 400)
     provider = OpenRouterProvider(api_key="test-key")
 
     mock_resp = MagicMock()

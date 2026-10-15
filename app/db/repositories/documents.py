@@ -99,7 +99,7 @@ class DocumentRepository:
         persona_id: Optional[str] = None
     ) -> Sequence[DocumentChunkModel]:
         """Executes pgvector cosine similarity search with relational filter constraints."""
-        stmt = select(DocumentChunkModel)
+        stmt = select(DocumentChunkModel).where(DocumentChunkModel.is_excluded.is_(False))
 
         if source_type:
             stmt = stmt.where(DocumentChunkModel.source_type == source_type)

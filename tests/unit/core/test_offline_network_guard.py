@@ -97,8 +97,13 @@ def test_openrouter_error_handling_runs_offline_with_expected_behavior():
 
 
 def test_network_guard_does_not_apply_to_integration_tests():
-    """The offline safeguard returns False and applies no monkeypatches for integration test files."""
-    from tests.conftest import apply_offline_unit_test_safeguards
+    import importlib.util
+    from pathlib import Path
+    conftest_path = Path(__file__).resolve().parents[3] / "tests" / "conftest.py"
+    spec = importlib.util.spec_from_file_location("local_root_conftest", conftest_path)
+    local_conftest = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(local_conftest)
+    apply_offline_unit_test_safeguards = local_conftest.apply_offline_unit_test_safeguards
 
     mock_monkeypatch = MagicMock()
     applied = apply_offline_unit_test_safeguards(
