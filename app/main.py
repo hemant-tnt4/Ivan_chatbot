@@ -1,11 +1,11 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-import httpx
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.chat import router as chat_router
 from app.api.v1.crawl import router as crawl_router
@@ -13,9 +13,13 @@ from app.api.v1.appointments import router as appointments_router
 from app.api.v1.dependencies import validate_auth_configuration
 from app.api.v1.health import router as health_router
 from app.conversation_ai.router import router as ghl_router
+from app.conversation.guest_sessions import ConversationAccessError
 from app.core.config import settings
 from app.core.exceptions import AIEngineException
 from app.core.logging import logger, setup_logging
+from app.db.session import get_db_session
+from app.orchestration.qa_orchestrator import ConversationQAOrchestrator
+from app.orchestration.schemas import QARequest, QAResponse
 
 
 @asynccontextmanager
@@ -92,39 +96,36 @@ async def add_static_no_cache_headers(request: Request, call_next):
     return response
 
 
-# Proxy endpoint for frontend chat requests (adds API key server-side)
-@app.post("/api/v1/chat/proxy")
-async def chat_proxy(request: Request):
+# Proxy endpoint for frontend chat requests (executes QA pipeline in-process)
+@app.post("/api/v1/chat/proxy", response_model=QAResponse)
+async def chat_proxy(
+    request: QARequest,
+    db: AsyncSession = Depends(get_db_session)
+):
     """
     Proxy endpoint for frontend chat requests.
-    Adds the API key server-side to avoid exposing it in the browser.
+    Executes the QA pipeline directly in-process without exposing internal API keys in the browser.
     """
+    logger.info(f"Received frontend chat request: question={request.question[:50]}..., conversation_id={request.conversation_id}")
     try:
-        # Get the request body
-        body = await request.json()
-
-        # Add API key to headers
-        api_key = settings.IVAN_API_KEY.get_secret_value()
-        headers = {
-            "Content-Type": "application/json",
-            "X-Ivan-API-Key": api_key
-        }
-
-        # Make internal request to the actual chat endpoint
-        async with httpx.AsyncClient() as client:
-            response = await client.post(
-                "http://localhost:8000/api/v1/chat",
-                json=body,
-                headers=headers,
-                timeout=60.0
-            )
-
-        # Return the response
-        return JSONResponse(
-            content=response.json(),
-            status_code=response.status_code
-        )
-
+        orchestrator = ConversationQAOrchestrator(session=db)
+        result = await orchestrator.answer(request)
+        logger.info(f"Frontend chat request completed: status={result.status.value}, request_id={result.request_id}")
+        return result
+    except ConversationAccessError as e:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "message": "Conversation not accessible",
+                "session_id": e.session_id
+            }
+        ) from e
     except Exception as e:
         logger.error(f"Chat proxy error: {e}")
-        raise HTTPException(status_code=500, detail="Internal server error")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "error": "Chat processing failed",
+                "message": "An error occurred while processing your question"
+            }
+        )

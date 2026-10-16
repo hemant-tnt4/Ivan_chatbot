@@ -273,3 +273,33 @@ async def test_chat_endpoint_returns_fresh_session_when_conversation_is_forbidde
         "message": "Conversation not accessible",
         "session_id": "fresh-session-token"
     }
+
+
+@pytest.mark.asyncio
+async def test_chat_proxy_endpoint_in_process_success(db_session):
+    """Test that POST /api/v1/chat/proxy directly executes without API keys and without network loopback."""
+    from httpx import ASGITransport, AsyncClient
+    from app.main import app
+
+    mock_orchestrator = MagicMock()
+    mock_orchestrator.answer = AsyncMock(return_value=QAResponse(
+        answer="Direct proxy answer",
+        status=QAStatus.SUCCESS,
+        validation_status=ValidationStatus.PASS,
+        request_id="proxy-req-1",
+        session_id="proxy-session-1"
+    ))
+
+    with patch('app.main.ConversationQAOrchestrator', return_value=mock_orchestrator):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/v1/chat/proxy",
+                json={"question": "Hello from the frontend!"}
+            )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["answer"] == "Direct proxy answer"
+    assert data["status"] == "success"
+    assert data["request_id"] == "proxy-req-1"
+    mock_orchestrator.answer.assert_called_once()
