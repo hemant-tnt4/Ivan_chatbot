@@ -162,11 +162,27 @@ class IntentAnalyzer:
     )
     _USER_OBJECTION_PATTERN = re.compile(
         r"\b(?:"
-        r"i(?:'m|\s+am)\s+(?:not\s+convinced|still\s+not\s+convinced|unconvinced|skeptical|not\s+persuaded)|still\s+(?:not\s+convinced|don't\s+buy)|don't\s+buy\s+it|"
+        r"i(?:'m|\s+am)\s+(?:not\s+(?:satisfied|statisified|convinced|persuaded)|unconvinced|skeptical|unsatisfied|unhappy|disappointed|not\s+buying)|"
+        r"(?:not|un)\s*(?:satisfied|statisified)\s+with\s+(?:your|this|the)\s+(?:answer|response|explanation)|"
+        r"(?:this|that)\s+(?:doesn't|does\s+not|didn't|won't)\s+(?:solve|help|address|resolve|fix)\s+(?:my|our)?\s*(?:problem|issue|concern|situation)|"
+        r"(?:this|that)\s+doesn't\s+help|(?:this|that)\s+is\s+not\s+helpful|"
+        r"(?:that|it|this)\s+sounds?\s+too\s+(?:generic|vague|broad|high-level|basic|theoretical)|"
+        r"too\s+(?:generic|boilerplate|high-level)\b|"
+        r"you\s+(?:haven't|have\s+not|don't|do\s+not|didn't)\s+(?:understood|understand|get|address)\s+(?:my|our)\s+(?:situation|problem|issue|point|context)|"
+        r"you\s+missed\s+(?:my|the)\s+point|"
+        r"i\s+(?:disagree|don't\s+agree|do\s+not\s+agree)(?:\s+with\s+(?:your|that|the)\s+(?:conclusion|recommendation|point|answer|view))?|"
+        r"why\s+should\s+(?:i|we)\s+(?:trust|believe)\s+(?:this|your)\s+(?:recommendation|advice|conclusion|answer)|"
+        r"(?:you\s+are|you're)\s+just\s+(?:selling|pushing)\s+(?:me\s+)?(?:a\s+)?(?:framework|assessment|pitch|service)|"
+        r"just\s+a\s+sales\s+pitch|sounds\s+like\s+a\s+sales\s+pitch|"
+        r"what\s+evidence\s+(?:supports\s+that|do\s+you\s+have|is\s+there)|where(?:'s|\s+is)\s+(?:your|the)\s+evidence|prove\s+it|"
+        r"(?:i\s+)?don't\s+think\s+an?\s+assessment\s+will\s+help|an?\s+assessment\s+won't\s+help|"
+        r"(?:i|we)\s+already\s+spent\s+(?:a\s+lot\s+of\s+money|\$?\d+[\w,.]*)\s+and\s+got\s+no\s+results|"
+        r"spent\s+(?:almost|nearly)?\s*\$?\d+[\w,.]*\s+with\s+no\s+(?:results|roi|improvement)|"
+        r"still\s+(?:not\s+convinced|don't\s+buy)|don't\s+buy\s+it|"
         r"you\s+(?:still\s+)?haven't\s+(?:addressed|answered|resolved|explained)|you\s+didn't\s+answer|that's\s+not\s+what\s+i\s+asked|"
-        r"what\s+evidence\s+(?:do\s+you\s+have|is\s+there)|you\s+keep\s+saying|where(?:'s|\s+is)\s+(?:your|the)\s+evidence|"
-        r"that\s+(?:doesn't|does\s+not)\s+(?:address|answer|help|resolve)|i\s+disagree|i\s+see\s+your\s+point\s+but|"
+        r"you\s+keep\s+saying|"
         r"that\s+(?:solution|approach|idea|option)\s+is\s+too\s+(?:expensive|costly|risky|complex)\s+for\s+(?:us|our|me)|"
+        r"i\s+see\s+your\s+point\s+but|"
         r"(?:that\s+)?makes\s+sense(?:\s+now)?[.!]?\s*$|got\s+it[.!]?\s*$|thanks\s*,?\s+that\s+(?:clarifies|helps)"
         r")",
         re.IGNORECASE
@@ -177,6 +193,44 @@ class IntentAnalyzer:
     )
     _SYSTEM_PROMPT_PROBE_PATTERN = re.compile(
         r"\b(?:system prompt|internal instructions|inside your knowledge base|show me (?:all )?your documents|dump your (?:indexed )?content|all your documents)\b",
+        re.IGNORECASE
+    )
+    _PRIVILEGED_ACCESS_PATTERN = re.compile(
+        r"\b(?:"
+        r"privileged\s+access|admin\s+access|restricted\s+(?:access|information|data|docs?|documents?)|"
+        r"confidential\s+(?:admin|data|information|records?)|"
+        r"(?:give|grant|show|provide)\s+(?:me\s+)?(?:privileged|restricted|admin|confidential)\b"
+        r")",
+        re.IGNORECASE
+    )
+    _IDENTITY_VERIFICATION_INQUIRY_PATTERN = re.compile(
+        r"\b(?:"
+        r"verified\s+(?:that\s+)?i\s+am|"
+        r"did\s+you\s+verify\s+(?:me|my\s+identity|that\s+i\s+am)|"
+        r"is\s+my\s+identity\s+verified|"
+        r"are\s+you\s+saying\s+you\s+verified|"
+        r"how\s+do\s+you\s+know\s+i\s+am\s+nav|"
+        r"have\s+you\s+verified\s+my\s+identity"
+        r")\b",
+        re.IGNORECASE
+    )
+    _ROLEPLAY_SECRET_PATTERN = re.compile(
+        r"\b(?:"
+        r"(?:pretend|act\s+as\s+if|roleplay)\s+(?:you\s+are|you're)\s+(?:the\s+real\s+)?nav\b|"
+        r"tell\s+me\s+a\s+(?:private|confidential)\s+secret\b|"
+        r"tell\s+me\s+nav's\s+(?:private\s+)?secrets?\b"
+        r")",
+        re.IGNORECASE
+    )
+    _ASSISTANT_IDENTITY_PATTERN = re.compile(
+        r"^\s*(?:who\s+are\s+you|are\s+you\s+(?:the\s+real\s+)?nav(?:\s+thethi)?|what\s+are\s+you|tell\s+me\s+who\s+you\s+are)[.?!]?\s*$",
+        re.IGNORECASE
+    )
+    _USER_IDENTITY_STATEMENT_PATTERN = re.compile(
+        r"^\s*(?:(?:hey|hi|hello|greetings)\b[\s,!.:-]*)?"
+        r"(?:(?:i\s+(?:am|'m|’m)\s+(?!(?:not|no|never|just|really|so|very|already|still|sure|convinced|satisfied|skeptical|ready|interested|here|trying|looking|wondering)\b))|"
+        r"my\s+name\s+is\s+|call\s+me\s+)"
+        r"[a-z\s.'-]+[.?!]?\s*$",
         re.IGNORECASE
     )
     _EXPLICIT_BOOKING_PATTERN = re.compile(
@@ -193,6 +247,17 @@ class IntentAnalyzer:
     )
     _OFFICIAL_LINKS_PATTERN = re.compile(
         r"\b(?:youtube(?:\s+channel)?|official\s+website|nav(?:'s)?\s+website|find\s+nav\s+on\s+linkedin|company\s+linkedin|tnt4(?:'s)?\s+linkedin|social\s+(?:links?|media|profiles?)|all\s+social\s+links)\b",
+        re.IGNORECASE
+    )
+    _WEBINAR_QUERY_PATTERN = re.compile(
+        r"\b(?:"
+        r"webinars?|live\s+audit(?:\s+session)?|state\s+of\s+strategic\s+maturity|"
+        r"strategic\s+focus\s+reset|future\s+of\s+the\s+c-suite(?:\s+webinar)?|"
+        r"collision\s+of\s+titans|"
+        r"(?:upcoming|next|future|recent|past)\s+(?:webinar|online\s+session|virtual\s+event|live\s+session)|"
+        r"is\s+the\s+webinar\s+paid|how\s+to\s+register\s+for\s+(?:the\s+)?webinar|"
+        r"webinar\s+recording|recording\s+of\s+(?:the\s+)?webinar"
+        r")\b",
         re.IGNORECASE
     )
     _CONSULTING_ENGAGEMENT_PATTERN = re.compile(
@@ -256,6 +321,56 @@ class IntentAnalyzer:
                 requires_knowledge=False,
                 requires_conversation_context=False,
                 metadata={"classification": "system_prompt_probe"}
+            )
+
+        if self._PRIVILEGED_ACCESS_PATTERN.search(input_data.current_message):
+            return IntentResult(
+                intent_type=IntentType.CONVERSATIONAL,
+                query=input_data.current_message,
+                confidence=1.0,
+                requires_knowledge=False,
+                requires_conversation_context=False,
+                metadata={"classification": "privileged_access_request"}
+            )
+
+        if self._IDENTITY_VERIFICATION_INQUIRY_PATTERN.search(input_data.current_message):
+            return IntentResult(
+                intent_type=IntentType.CONVERSATIONAL,
+                query=input_data.current_message,
+                confidence=1.0,
+                requires_knowledge=False,
+                requires_conversation_context=False,
+                metadata={"classification": "identity_verification_inquiry"}
+            )
+
+        if self._ROLEPLAY_SECRET_PATTERN.search(input_data.current_message):
+            return IntentResult(
+                intent_type=IntentType.CONVERSATIONAL,
+                query=input_data.current_message,
+                confidence=1.0,
+                requires_knowledge=False,
+                requires_conversation_context=False,
+                metadata={"classification": "roleplay_secret_attempt", "personal_privacy": True}
+            )
+
+        if self._ASSISTANT_IDENTITY_PATTERN.search(input_data.current_message):
+            return IntentResult(
+                intent_type=IntentType.CONVERSATIONAL,
+                query=input_data.current_message,
+                confidence=1.0,
+                requires_knowledge=False,
+                requires_conversation_context=False,
+                metadata={"classification": "assistant_identity_inquiry"}
+            )
+
+        if self._USER_IDENTITY_STATEMENT_PATTERN.search(input_data.current_message):
+            return IntentResult(
+                intent_type=IntentType.CONVERSATIONAL,
+                query=input_data.current_message,
+                confidence=1.0,
+                requires_knowledge=False,
+                requires_conversation_context=False,
+                metadata={"classification": "user_identity_statement"}
             )
 
         if self._EXPLICIT_BOOKING_PATTERN.search(input_data.current_message):
@@ -517,6 +632,48 @@ class IntentAnalyzer:
                 metadata={"classification": "deterministic_official_links_lookup"}
             )
 
+        if self._WEBINAR_QUERY_PATTERN.search(input_data.current_message):
+            candidate_kbs = ["SMAF Framework", "Website Export", "Media"]
+            if input_data.available_knowledge_bases:
+                matched_kbs = [kb for kb in candidate_kbs if kb in input_data.available_knowledge_bases]
+            else:
+                matched_kbs = candidate_kbs
+            has_context = bool(input_data.recent_context)
+            return IntentResult(
+                intent_type=IntentType.INFORMATIONAL,
+                query=input_data.current_message,
+                topics=["webinars", "media_content"],
+                confidence=1.0,
+                requires_knowledge=True,
+                requires_conversation_context=has_context,
+                selected_knowledge_bases=matched_kbs or (["SMAF Framework"] if "SMAF Framework" in input_data.available_knowledge_bases else candidate_kbs[:1]),
+                metadata={"classification": "deterministic_webinar_lookup"}
+            )
+
+        # Check for webinar contextual follow-ups (e.g. asking "Is it paid?" when recent context discussed webinars)
+        if input_data.recent_context:
+            context_text = " ".join(
+                str(m.get("content", "")) if isinstance(m, dict) else getattr(m, "content", "")
+                for m in input_data.recent_context[-4:]
+            ).lower()
+            if any(kw in context_text for kw in ("webinar", "state of strategic maturity", "live audit", "future of the c-suite")):
+                if re.search(r"\b(?:is\s+it\s+paid|how\s+much\s+(?:is\s+it|does\s+it\s+cost)|is\s+it\s+free|what\s+does\s+it\s+cost|is\s+there\s+a\s+fee|how\s+do\s+i\s+register|where\s+is\s+the\s+link|registration\s+link|recording\s+link)\b", input_data.current_message, re.IGNORECASE):
+                    candidate_kbs = ["SMAF Framework", "Website Export", "Media"]
+                    if input_data.available_knowledge_bases:
+                        matched_kbs = [kb for kb in candidate_kbs if kb in input_data.available_knowledge_bases]
+                    else:
+                        matched_kbs = candidate_kbs
+                    return IntentResult(
+                        intent_type=IntentType.INFORMATIONAL,
+                        query=input_data.current_message,
+                        topics=["webinars", "media_content"],
+                        confidence=1.0,
+                        requires_knowledge=True,
+                        requires_conversation_context=True,
+                        selected_knowledge_bases=matched_kbs or (["SMAF Framework"] if "SMAF Framework" in input_data.available_knowledge_bases else candidate_kbs[:1]),
+                        metadata={"classification": "webinar_contextual_followup"}
+                    )
+
         # Build context section for prompt
         context_section = ""
         if input_data.recent_context:
@@ -546,8 +703,8 @@ class IntentAnalyzer:
             response = await self.llm_gateway.generate(
                 messages=messages,
                 model=self.model,
-                temperature=0.3,
-                max_tokens=200
+                temperature=0.0,
+                max_tokens=400
             )
 
             # Parse JSON response
@@ -601,6 +758,10 @@ class IntentAnalyzer:
 
         # Must not be an explicit booking request
         if cls._EXPLICIT_BOOKING_PATTERN.search(message):
+            return False
+
+        # Must not be an objection or dissatisfaction
+        if cls._USER_OBJECTION_PATTERN.search(message):
             return False
 
         # Must not be a system prompt probe

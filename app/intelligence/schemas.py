@@ -22,6 +22,16 @@ class IntentType(str, Enum):
     UNKNOWN = "unknown"
 
 
+class LeadIntentState(str, Enum):
+    """Lead qualification intent categories."""
+    EXPLORING = "EXPLORING"
+    QUALIFIED_INTEREST = "QUALIFIED_INTEREST"
+    HIGH_INTENT = "HIGH_INTENT"
+    NOT_INTERESTED = "NOT_INTERESTED"
+    UNKNOWN = "UNKNOWN"
+
+
+
 class IntentResult(BaseModel):
     """Structured result of intent analysis."""
     intent_type: IntentType

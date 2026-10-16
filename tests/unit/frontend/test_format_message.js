@@ -85,4 +85,66 @@ console.log("Test 9 output:", out9);
 assert(out9.includes('<a href="https://nav.ac/cmc24" target="_blank" rel="noopener noreferrer">https://nav.ac/cmc24</a>'),
     "Expected autolink to be converted to clickable anchor");
 
+// Test 10: Explicit bold syntax (**within**)
+const input10 = "AI coordination is a dimension **within** those pillars—particularly around whether teams move from ad-hoc prompting to orchestrated, governed AI workflows.";
+const out10 = formatMessage(input10);
+console.log("Test 10 output:", out10);
+assert(out10.includes('dimension <strong>within</strong> those pillars'),
+    "Expected **within** to render as <strong>within</strong>");
+assert(!out10.includes('**'), "Must not expose literal double asterisks");
+
+// Test 11: Single-asterisk emphasis (*within*) rendered without exposing literal asterisks
+const input11 = "AI coordination is a dimension *within* those pillars—particularly around whether teams move from ad-hoc prompting to orchestrated, governed AI workflows.";
+const out11 = formatMessage(input11);
+console.log("Test 11 output:", out11);
+assert(out11.includes('dimension <em>within</em> those pillars'),
+    "Expected *within* to render with <em> tags instead of exposing literal asterisks");
+assert(!out11.includes('*within*'), "Must not expose literal asterisks around within");
+
+// Test 12: Legitimate italic text using single underscores
+const input12 = "This is _italicized_ text and this is *also italic*.";
+const out12 = formatMessage(input12);
+console.log("Test 12 output:", out12);
+assert(out12.includes('<em>italicized</em>') && out12.includes('<em>also italic</em>'),
+    "Expected standard italic rendering for both * and _ syntax");
+
+// Test 13: Mixed bold and italic formatting
+const input13 = "Here is **strong bold** and *gentle italic* with __another bold__ and _another italic_.";
+const out13 = formatMessage(input13);
+console.log("Test 13 output:", out13);
+assert(out13.includes('<strong>strong bold</strong>'), "Expected ** to be bold");
+assert(out13.includes('<em>gentle italic</em>'), "Expected * to be italic");
+assert(out13.includes('<strong>another bold</strong>'), "Expected __ to be bold");
+assert(out13.includes('<em>another italic</em>'), "Expected _ to be italic");
+
+// Test 14: Triple asterisks (bold italic)
+const input14 = "This is ***critical priority*** information.";
+const out14 = formatMessage(input14);
+console.log("Test 14 output:", out14);
+assert(out14.includes('<strong><em>critical priority</em></strong>'),
+    "Expected *** to render as <strong><em>");
+
+// Test 15: Inline code blocks preserve internal asterisks
+const input15 = "Run `calc(2 * 3)` to verify.";
+const out15 = formatMessage(input15);
+console.log("Test 15 output:", out15);
+assert(out15.includes('<code>calc(2 * 3)</code>'),
+    "Expected inline code to preserve backtick contents and asterisks intact");
+
+// Test 16: Mathematical and isolated asterisks are preserved literally
+const input16 = "Calculate 2 * 3 = 6 and 4 * 5 = 20.";
+const out16 = formatMessage(input16);
+console.log("Test 16 output:", out16);
+assert(out16.includes('2 * 3 = 6') && out16.includes('4 * 5 = 20'),
+    "Literal arithmetic asterisks surrounded by spaces must not be transformed into tags");
+
+// Test 17: XSS and unsafe markup safety
+const input17 = "<img src=x onerror=alert('xss')> **safe bold**";
+const out17 = formatMessage(input17);
+console.log("Test 17 output:", out17);
+assert(!out17.includes('<img'), "img tag must be escaped");
+assert(out17.includes('&lt;img src=x onerror=alert(&#039;xss&#039;)&gt;'), "img tag must be HTML-escaped");
+assert(out17.includes('<strong>safe bold</strong>'), "Safe bold should still render");
+
 console.log("ALL FRONTEND JAVASCRIPT FORMATTING TESTS PASSED SUCCESSFULLY!");
+

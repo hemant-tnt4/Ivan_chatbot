@@ -15,6 +15,9 @@ from app.conversation.guest_sessions import (
     GuestSession,
     GuestSessionService,
 )
+from app.conversation.context_manager import ConversationContextManager
+from app.conversation.fact_ledger import ConversationFactLedgerService
+from app.conversation.rolling_summary import RollingSummaryService
 from app.conversation.schemas import MessageRole
 from app.conversation.service import ConversationContextService
 from app.conversation.user_memory import UserMemoryService
@@ -24,7 +27,8 @@ from app.core.logging import logger
 from app.db.repositories.documents import DocumentRepository
 from app.intelligence.intent_analyzer import IntentAnalysisInput, IntentAnalyzer
 from app.intelligence.kb_router import KBRouter
-from app.intelligence.schemas import IntentResult, IntentType
+from app.intelligence.lead_intent import LeadIntentClassifier
+from app.intelligence.schemas import IntentResult, IntentType, LeadIntentState
 from app.orchestration.schemas import QAPipelineMetadata, QARequest, QAResponse, QAStatus
 from app.response.generator import ResponseGenerator
 from app.response.schemas import (
@@ -211,7 +215,18 @@ class ConversationQAOrchestrator:
         self.conversation_service = conversation_service or ConversationContextService(session)
         self.guest_session_service = guest_session_service or GuestSessionService(session)
         self.user_memory_service = user_memory_service or UserMemoryService(session)
+        self.fact_ledger_service = ConversationFactLedgerService(session)
+        self.rolling_summary_service = RollingSummaryService(session)
+        self.context_manager = ConversationContextManager(
+            session=session,
+            token_counter=get_token_counter(),
+            fact_ledger=self.fact_ledger_service,
+            rolling_summary=self.rolling_summary_service,
+            user_memory=self.user_memory_service,
+            conversation_service=self.conversation_service
+        )
         self.assessment_service = assessment_service or AssessmentService()
+        self.lead_classifier = LeadIntentClassifier()
 
         logger.info("ConversationQAOrchestrator initialized")
 
@@ -249,11 +264,42 @@ class ConversationQAOrchestrator:
                 session_id_was_supplied=request.session_id is not None
             )
             conversation_id = conversation_context.conversation_id
-            user_memory = await self.user_memory_service.remember_from_message(
-                guest_session.token_hash,
-                request.question,
-                user_id=conversation_context.user_id
+            turn_index = len(conversation_context.recent_messages) + 1 if conversation_context.recent_messages else 1
+
+            # Process user turn: extract exact facts into ledger, update rolling summary, and sync user memory
+            recorded_facts = await self.context_manager.process_user_turn(
+                conversation_id=conversation_id,
+                message=request.question,
+                guest_session_token_hash=guest_session.token_hash,
+                user_id=conversation_context.user_id,
+                turn=turn_index,
+                messages=conversation_context.recent_messages
             )
+            # Refresh conversation context's fact ledger and metadata so prompt and persistence preserve them
+            all_facts = await self.fact_ledger_service.get_facts_for_conversation(conversation_id, active_only=False)
+            if not conversation_context.metadata:
+                conversation_context.metadata = {}
+            conversation_context.metadata["fact_ledger"] = [f.model_dump(mode="json") for f in all_facts]
+
+            try:
+                user_memory = await self.user_memory_service.remember_from_message(
+                    guest_session.token_hash,
+                    request.question,
+                    user_id=conversation_context.user_id
+                )
+            except Exception:
+                user_memory = {}
+
+            if not isinstance(user_memory, dict):
+                user_memory = {}
+
+            # Merge structured ledger facts into user_memory (active facts only)
+            if all_facts:
+                user_memory = dict(user_memory)
+                user_memory["structured_facts"] = [f.model_dump(mode="json") for f in all_facts]
+                for f in all_facts:
+                    if getattr(f, "status", "active") == "active":
+                        user_memory[f.key] = f.original_value
             booking_res = await self.session.execute(
                 select(AppointmentModel)
                 .where(AppointmentModel.conversation_id == uuid.UUID(conversation_context.conversation_id))
@@ -278,27 +324,53 @@ class ConversationQAOrchestrator:
                         user_id=conversation_context.user_id
                     )
 
-            active_booking = existing_booking if (existing_booking and existing_booking.status == BookingStatus.PENDING.value) else None
-
             conv_metadata = dict(conversation_context.metadata or {})
+            is_early_objection = bool(self.lead_classifier.is_objection(request.question))
+
+            # Guardrail: If user previously declined booking, cancel any lingering unconfirmed pending booking in DB
+            is_previously_declined = conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
+            is_explicit_consent = bool(self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question))
+
+            if existing_booking and existing_booking.status == BookingStatus.PENDING.value:
+                if is_previously_declined and not is_explicit_consent:
+                    existing_booking.status = BookingStatus.CANCELLED.value
+                    existing_booking.state = BookingState.CANCELLED.value
+                    await self.session.commit()
+                    active_booking = None
+                else:
+                    active_booking = existing_booking
+            else:
+                active_booking = None
+
             is_pending_confirmation = (
                 conv_metadata.get("booking_confirmation_state") == "PENDING_BOOKING_CONFIRMATION"
                 or conv_metadata.get("pending_appointment_offer") is not None
             )
 
             if is_pending_confirmation:
-                q_clean = request.question.strip().lower()
-                has_inquiry = bool(
-                    AppointmentBookingService.INQUIRY_QUESTION_PATTERN.search(request.question)
-                    or "?" in request.question
-                )
-                is_explicit_consent = bool(self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question))
-                is_confirmation = (
-                    is_explicit_consent
-                    or (bool(self.CONFIRMATION_AFFIRMATIVE_PATTERN.search(q_clean)) and not has_inquiry)
-                )
-                is_declination = bool(self.CONFIRMATION_DECLINATION_PATTERN.search(q_clean))
-                is_ambiguous = bool(self.CONFIRMATION_AMBIGUOUS_PATTERN.search(q_clean))
+                if is_early_objection:
+                    # Dissatisfaction takes priority over booking confirmation
+                    conv_metadata.pop("booking_confirmation_state", None)
+                    conv_metadata.pop("pending_appointment_offer", None)
+                    conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
+                    conv_metadata["objection_active"] = True
+                    if active_booking is not None:
+                        active_booking.status = BookingStatus.CANCELLED.value
+                        active_booking.state = BookingState.CANCELLED.value
+                        await self.session.commit()
+                        active_booking = None
+                else:
+                    q_clean = request.question.strip().lower()
+                    has_inquiry = bool(
+                        AppointmentBookingService.INQUIRY_QUESTION_PATTERN.search(request.question)
+                        or "?" in request.question
+                    )
+                    is_confirmation = (
+                        is_explicit_consent
+                        or (bool(self.CONFIRMATION_AFFIRMATIVE_PATTERN.search(q_clean)) and not has_inquiry)
+                    )
+                    is_declination = bool(self.CONFIRMATION_DECLINATION_PATTERN.search(q_clean))
+                    is_ambiguous = bool(self.CONFIRMATION_AMBIGUOUS_PATTERN.search(q_clean))
 
                 if is_confirmation:
                     conv_metadata.pop("booking_confirmation_state", None)
@@ -354,6 +426,13 @@ class ConversationQAOrchestrator:
                 elif is_declination:
                     conv_metadata.pop("booking_confirmation_state", None)
                     conv_metadata.pop("pending_appointment_offer", None)
+                    conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
+                    conv_metadata["declined_offers_count"] = conv_metadata.get("declined_offers_count", 0) + 1
+                    if active_booking is not None:
+                        active_booking.status = BookingStatus.CANCELLED.value
+                        active_booking.state = BookingState.CANCELLED.value
+                        await self.session.commit()
+                        active_booking = None
                     if not has_inquiry:
                         pipeline_metadata.intent_type = IntentType.CONVERSATIONAL.value
                         pipeline_metadata.routing_decision = {
@@ -419,7 +498,7 @@ class ConversationQAOrchestrator:
                     initial_details["company_name"] = company
 
             # If currently in BOOKING_INTAKE:
-            if active_booking is not None:
+            if active_booking is not None and not is_early_objection:
                 booking_turn = await AppointmentBookingService(
                     self.session
                 ).handle_chat_turn(
@@ -504,7 +583,7 @@ class ConversationQAOrchestrator:
                         return qa_response
 
             # Case E: Explicit booking request with clear consent:
-            if self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question):
+            if self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question) and not is_early_objection:
                 conv_metadata.pop("booking_confirmation_state", None)
                 conv_metadata.pop("pending_appointment_offer", None)
                 booking_turn = await AppointmentBookingService(
@@ -546,9 +625,14 @@ class ConversationQAOrchestrator:
                     )
                     return qa_response
 
-            # Check for implicit appointment intent (with topic) unless query is about Nav's private information
+            # Check for implicit appointment intent (with topic) unless query is about Nav's private information, an objection, or user already declined
             is_privacy_inquiry = self._is_personal_privacy_query(request.question)
-            implicit_match = None if is_privacy_inquiry else AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(request.question)
+            is_blocked_from_booking = (
+                is_privacy_inquiry
+                or is_early_objection
+                or conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
+            )
+            implicit_match = None if is_blocked_from_booking else AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(request.question)
             if implicit_match:
                 topic = ""
                 if implicit_match.groups():
@@ -584,8 +668,8 @@ class ConversationQAOrchestrator:
                 )
                 return qa_response
 
-            # Check for general booking intent (never triggered for privacy queries):
-            if not is_privacy_inquiry and AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question):
+            # Check for general booking intent (never triggered for privacy queries, objections, or after declination):
+            if not is_blocked_from_booking and AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question):
                 offer_text = "Would you like to book an appointment with Nav?"
                 conv_metadata["booking_confirmation_state"] = "PENDING_BOOKING_CONFIRMATION"
                 conv_metadata["pending_appointment_offer"] = {"topic": ""}
@@ -657,73 +741,97 @@ class ConversationQAOrchestrator:
                 )
                 return qa_response
 
+            # Evaluate Objection Status and Lead Intent State
+            is_objection = bool(
+                (intent_result and (
+                    intent_result.metadata.get("user_objection")
+                    or intent_result.metadata.get("classification") == "user_objection"
+                ))
+                or self.lead_classifier.is_objection(request.question)
+            )
+            current_lead_state = conv_metadata.get("lead_intent_state")
+            new_lead_state = self.lead_classifier.evaluate(
+                request.question,
+                conversation_context,
+                current_state=current_lead_state
+            )
+            conv_metadata["lead_intent_state"] = new_lead_state.value
+            conv_metadata["objection_active"] = is_objection
+            pipeline_metadata.lead_intent_state = new_lead_state.value
+            pipeline_metadata.objection_active = is_objection
+            conversation_context.metadata = conv_metadata
+
             # If Intent Analysis identified APPOINTMENT_BOOKING (e.g. contextual / indirect request), trigger confirmation or booking service
             if intent_result.intent_type == IntentType.APPOINTMENT_BOOKING:
-                is_explicit_consent = bool(self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question))
-                if is_explicit_consent:
-                    initial_details = {}
-                    if user_memory:
-                        for k in ("name", "email", "phone"):
-                            if user_memory.get(k) and k not in initial_details:
-                                initial_details[k] = user_memory[k]
-                        company = user_memory.get("company_name") or user_memory.get("company")
-                        if company and "company_name" not in initial_details:
-                            initial_details["company_name"] = company
+                if is_objection or new_lead_state == LeadIntentState.NOT_INTERESTED:
+                    # User is objecting or previously declined - do NOT trigger booking or confirmation prompt
+                    pass
+                else:
+                    is_explicit_consent = bool(self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question))
+                    if is_explicit_consent:
+                        initial_details = {}
+                        if user_memory:
+                            for k in ("name", "email", "phone"):
+                                if user_memory.get(k) and k not in initial_details:
+                                    initial_details[k] = user_memory[k]
+                            company = user_memory.get("company_name") or user_memory.get("company")
+                            if company and "company_name" not in initial_details:
+                                initial_details["company_name"] = company
 
-                    conv_metadata.pop("booking_confirmation_state", None)
-                    conv_metadata.pop("pending_appointment_offer", None)
-                    booking_turn = await AppointmentBookingService(
-                        self.session
-                    ).handle_chat_turn(
-                        uuid.UUID(conversation_context.conversation_id),
-                        conversation_context.contact_id,
-                        request.question,
-                        initial_details=initial_details,
-                        force_booking_intent=True,
-                        phone_verified=conv_metadata.get("phone_verified", False)
-                    )
-                    if booking_turn is not None:
-                        answer, appointment_metadata = booking_turn
-                        if appointment_metadata.get("phone_verified"):
-                            conv_metadata["phone_verified"] = True
+                        conv_metadata.pop("booking_confirmation_state", None)
+                        conv_metadata.pop("pending_appointment_offer", None)
+                        booking_turn = await AppointmentBookingService(
+                            self.session
+                        ).handle_chat_turn(
+                            uuid.UUID(conversation_context.conversation_id),
+                            conversation_context.contact_id,
+                            request.question,
+                            initial_details=initial_details,
+                            force_booking_intent=True,
+                            phone_verified=conv_metadata.get("phone_verified", False)
+                        )
+                        if booking_turn is not None:
+                            answer, appointment_metadata = booking_turn
+                            if appointment_metadata.get("phone_verified"):
+                                conv_metadata["phone_verified"] = True
+                            pipeline_metadata.routing_decision = {
+                                "workflow": "appointment_booking",
+                                "deterministic": False
+                            }
+                            qa_response = QAResponse(
+                                answer=answer,
+                                status=QAStatus.SUCCESS,
+                                conversation_id=conversation_id,
+                                session_id=guest_session.session_id,
+                                request_id=request_id,
+                                metadata={
+                                    "pipeline_metadata": pipeline_metadata.model_dump(),
+                                    "appointment_booking": appointment_metadata
+                                }
+                            )
+                            conv_metadata["unresolved_topic_state"] = {}
+                            await self._persist_conversation(
+                                conversation_id,
+                                request.question,
+                                qa_response.answer,
+                                metadata=conv_metadata
+                            )
+                            return qa_response
+                    else:
+                        # Potential booking intent detected without explicit consent -> Ask for confirmation!
+                        conv_metadata["booking_confirmation_state"] = "PENDING_BOOKING_CONFIRMATION"
+                        conv_metadata["pending_appointment_offer"] = {"topic": ""}
+                        offer_text = "Would you like to book an appointment with Nav?"
+                        pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
                         pipeline_metadata.routing_decision = {
-                            "workflow": "appointment_booking",
-                            "deterministic": False
+                            "workflow": "appointment_confirmation_prompt",
+                            "deterministic": True
                         }
                         qa_response = QAResponse(
-                            answer=answer,
+                            answer=offer_text,
                             status=QAStatus.SUCCESS,
                             conversation_id=conversation_id,
                             session_id=guest_session.session_id,
-                            request_id=request_id,
-                            metadata={
-                                "pipeline_metadata": pipeline_metadata.model_dump(),
-                                "appointment_booking": appointment_metadata
-                            }
-                        )
-                        conv_metadata["unresolved_topic_state"] = {}
-                        await self._persist_conversation(
-                            conversation_id,
-                            request.question,
-                            qa_response.answer,
-                            metadata=conv_metadata
-                        )
-                        return qa_response
-                else:
-                    # Potential booking intent detected without explicit consent -> Ask for confirmation!
-                    conv_metadata["booking_confirmation_state"] = "PENDING_BOOKING_CONFIRMATION"
-                    conv_metadata["pending_appointment_offer"] = {"topic": ""}
-                    offer_text = "Would you like to book an appointment with Nav?"
-                    pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
-                    pipeline_metadata.routing_decision = {
-                        "workflow": "appointment_confirmation_prompt",
-                        "deterministic": True
-                    }
-                    qa_response = QAResponse(
-                        answer=offer_text,
-                        status=QAStatus.SUCCESS,
-                        conversation_id=conversation_id,
-                        session_id=guest_session.session_id,
                         request_id=request_id,
                         metadata={
                             "pipeline_metadata": pipeline_metadata.model_dump(),
@@ -814,7 +922,23 @@ class ConversationQAOrchestrator:
 
             # Stage 4: Retrieval
             logger.info(f"Stage: Retrieval for request_id={request_id}")
-            if not intent_result.requires_knowledge and not (routing_decision and routing_decision.knowledge_bases):
+            is_evidence_objection = bool(is_objection and re.search(r"\b(?:what\s+evidence|where(?:'s|\s+is)\s+(?:your|the)\s+evidence|prove\s+it)\b", request.question, re.IGNORECASE))
+            is_user_memory_recall = bool(
+                intent_result
+                and (
+                    intent_result.metadata.get("user_memory_recall")
+                    or intent_result.metadata.get("classification") == "user_memory_recall"
+                )
+            )
+            has_kb_mention = any(kw in request.question.lower() for kw in ["nav", "tnt4", "thethi", "smaf", "veto protocol", "maturity code"])
+            if is_user_memory_recall and not has_kb_mention:
+                retrieval_result = RetrievalResult(
+                    query=request.question,
+                    evidence=[],
+                    total_found=0,
+                    retrieval_metadata={"skipped": True, "reason": "user_memory_recall"}
+                )
+            elif (not intent_result.requires_knowledge and not (routing_decision and routing_decision.knowledge_bases)) and not is_evidence_objection:
                 retrieval_result = RetrievalResult(
                     query=request.question,
                     evidence=[],
@@ -899,7 +1023,8 @@ class ConversationQAOrchestrator:
                 routing_decision,
                 assembled_context.retrieved_evidence,
                 conversation_context,
-                external_state=external_state
+                external_state=external_state,
+                user_memory=user_memory
             )
             generation_retries = 0
             if any(
@@ -935,16 +1060,23 @@ class ConversationQAOrchestrator:
                     routing_decision,
                     assembled_context.retrieved_evidence,
                     conversation_context,
-                    external_state=external_state
+                    external_state=external_state,
+                    user_memory=user_memory
                 )
-            elif assembled_context.retrieved_evidence and any(
+            elif any(
                 violation.code in (
                     "UNSUPPORTED_PERCENTAGE_CLAIM",
                     "UNSUPPORTED_MONETARY_CLAIM",
                     "UNSUPPORTED_RANKING_CLAIM",
                     "UNSUPPORTED_DATE_CLAIM",
                     "UNSUPPORTED_LOCATION_CLAIM",
-                    "UNSUPPORTED_ACRONYM_EXPANSION"
+                    "UNSUPPORTED_ACRONYM_EXPANSION",
+                    "NO_EVIDENCE_FOR_CLAIMS",
+                    "OUTDATED_EVENT_AS_UPCOMING",
+                    "UNSUPPORTED_EVENT_PRICING_CLAIM",
+                    "UNVERIFIED_REGISTRATION_URL",
+                    "UNVERIFIED_RECORDING_URL",
+                    "DISALLOWED_THREAD_MARKER_INSTRUCTION"
                 )
                 for violation in validation_result.violations
             ):
@@ -952,6 +1084,24 @@ class ConversationQAOrchestrator:
                 logger.info(
                     f"Retrying response with grounding correction for request_id={request_id}: {claim_msgs}"
                 )
+                if is_objection:
+                    v_feedback = (
+                        f"The previous draft contained unsupported specific claims ({claim_msgs}). "
+                        "Regenerate a constructive, grounded response to the user's dissatisfaction. "
+                        "Acknowledge their feedback directly without arguing or repeating the same pitch. "
+                        "Correct any unverified assumptions made previously, offer plausible hypotheses rather than "
+                        "definitive conclusions, and ask one clear diagnostic question. Do not assert unverified facts "
+                        "or proprietary claims without evidence."
+                    )
+                else:
+                    v_feedback = (
+                        f"The previous draft contained unsupported specific claims ({claim_msgs}). "
+                        "Please regenerate a grounded response using strictly verified facts from the supplied evidence or user context. "
+                        "Synthesize supported capabilities clearly, and transparently qualify or acknowledge any unverified details "
+                        "without fabricating numbers, percentages, dates, rankings, or expansions. "
+                        "Do not present past events as upcoming, do not claim an event is paid or free unless explicit source evidence confirms it, "
+                        "and never instruct users to leave a 'FUTURE' marker or comment on a LinkedIn thread. Instead, guide them to message Nav directly on LinkedIn at [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/)."
+                    )
                 generation_result = await self._generate_response(
                     request.question,
                     intent_result,
@@ -960,12 +1110,7 @@ class ConversationQAOrchestrator:
                     conversation_context,
                     external_state=external_state,
                     user_memory=user_memory,
-                    validation_feedback=(
-                        f"The previous draft contained unsupported specific claims ({claim_msgs}). "
-                        "Please regenerate a grounded response using strictly verified facts from the supplied evidence. "
-                        "Synthesize supported capabilities clearly, and transparently qualify or acknowledge any unverified details "
-                        "without fabricating numbers, percentages, dates, rankings, or expansions."
-                    )
+                    validation_feedback=v_feedback
                 )
                 generation_retries = 1
                 pipeline_metadata.generation_model = str(generation_result.model) if getattr(generation_result, "model", None) and isinstance(generation_result.model, str) else None
@@ -977,7 +1122,8 @@ class ConversationQAOrchestrator:
                     routing_decision,
                     assembled_context.retrieved_evidence,
                     conversation_context,
-                    external_state=external_state
+                    external_state=external_state,
+                    user_memory=user_memory
                 )
             elif any(
                 violation.code in ("REASONING_DISCLOSURE", "PROMPT_DISCLOSURE")
@@ -1011,7 +1157,8 @@ class ConversationQAOrchestrator:
                     routing_decision,
                     assembled_context.retrieved_evidence,
                     conversation_context,
-                    external_state=external_state
+                    external_state=external_state,
+                    user_memory=user_memory
                 )
             pipeline_metadata.validation_summary = {
                 "status": validation_result.status.value,
@@ -1133,9 +1280,11 @@ class ConversationQAOrchestrator:
                 request_id,
                 pipeline_metadata,
                 intent_result=intent_result,
-                question=request.question
+                question=request.question,
+                is_objection=is_objection,
+                conversation_context=conversation_context
             )
-            if active_booking:
+            if active_booking and not is_objection:
                 missing_fields = AppointmentBookingService._missing_fields(active_booking)
                 qa_response.metadata["appointment_booking"] = {
                     "state": "collecting_details",
@@ -1155,7 +1304,7 @@ class ConversationQAOrchestrator:
         except ConversationAccessError:
             raise
         except Exception as e:
-            logger.error(f"QA Orchestrator error for request_id={request_id}: {e}")
+            logger.exception(f"QA Orchestrator error for request_id={request_id}: {e}")
             pipeline_metadata.error_stage = "pipeline"
             pipeline_metadata.error_message = str(e)
             
@@ -1179,39 +1328,12 @@ class ConversationQAOrchestrator:
         session_id_was_supplied: bool = False,
     ):
         """Load a conversation only after enforcing its guest-session ownership."""
-        if guest_session is None:
-            raise RuntimeError("Guest session must be resolved before loading context")
-
-        if conversation_id:
-            try:
-                context = await self.conversation_service.get_conversation_context(conversation_id)
-            except (ValueError, TypeError):
-                if session_id_was_supplied:
-                    raise ConversationAccessError(guest_session.session_id)
-                raise
-            if context is None:
-                if session_id_was_supplied:
-                    raise ConversationAccessError(guest_session.session_id)
-                raise ValueError(f"Conversation {conversation_id} not found")
-            if (
-                context.owner_session_hash != guest_session.token_hash
-            ):
-                raise ConversationAccessError(guest_session.session_id)
-        else:
-            context = await self.conversation_service.get_or_create_conversation_context(
-                session_id=guest_session.session_id,
-                contact_id=request_contact_id,
-                owner_session_hash=guest_session.token_hash
-            )
-
-        if request_contact_id and context.contact_id and context.contact_id != request_contact_id:
-            raise ConversationAccessError(guest_session.session_id)
-
-        logger.info(
-            f"Loaded conversation context for conversation_id={context.conversation_id} "
-            f"with {len(context.recent_messages)} recent messages"
+        return await self.context_manager.load_context(
+            conversation_id=conversation_id,
+            guest_session=guest_session,
+            request_contact_id=request_contact_id,
+            session_id_was_supplied=session_id_was_supplied
         )
-        return context
 
     async def _analyze_intent(
         self,
@@ -1371,6 +1493,32 @@ class ConversationQAOrchestrator:
                         if tkb not in routing_decision.knowledge_base_filters:
                             routing_decision.knowledge_base_filters.append(tkb)
 
+            # Objection context recovery
+            is_objection_query = bool(
+                (intent_result and (
+                    intent_result.metadata.get("user_objection")
+                    or intent_result.metadata.get("classification") == "user_objection"
+                ))
+                or self.lead_classifier.is_objection(effective_query)
+            )
+            if is_objection_query:
+                prior_user_msgs = [
+                    m.content for m in conversation_context.recent_messages
+                    if getattr(m, "role", None) in (MessageRole.USER, "user")
+                    and not self.lead_classifier.is_objection(m.content)
+                ]
+                if prior_user_msgs:
+                    latest_prior = prior_user_msgs[-1]
+                    effective_query = f"{latest_prior} AI CX customer experience strategy"
+                else:
+                    effective_query = f"{effective_query} Nav Thethi AI strategy advisory"
+
+                if routing_decision and routing_decision.knowledge_base_filters is not None:
+                    target_kbs = ["SMAF Framework", "Company", "Nav Persona", "Website Export"]
+                    for tkb in target_kbs:
+                        if tkb not in routing_decision.knowledge_base_filters:
+                            routing_decision.knowledge_base_filters.append(tkb)
+
         if routing_decision and routing_decision.metadata is not None:
             routing_decision.metadata["normalized_query"] = effective_query
 
@@ -1435,7 +1583,8 @@ class ConversationQAOrchestrator:
         routing_decision,
         retrieved_evidence,
         conversation_context,
-        external_state: Optional[ExternalState] = None
+        external_state: Optional[ExternalState] = None,
+        user_memory: Optional[dict] = None
     ):
         """Validate response using Phase 9 ResponseValidationOrchestrator."""
         validation_request = ValidationRequest(
@@ -1446,7 +1595,8 @@ class ConversationQAOrchestrator:
             intent_result=intent_result,
             routing_decision=routing_decision,
             retrieved_evidence=retrieved_evidence,
-            external_state=external_state
+            external_state=external_state,
+            user_memory=user_memory
         )
         return self.validation_orchestrator.validate(validation_request)
 
@@ -1566,7 +1716,9 @@ class ConversationQAOrchestrator:
         request_id: str,
         pipeline_metadata: QAPipelineMetadata,
         intent_result=None,
-        question: str = ""
+        question: str = "",
+        is_objection: bool = False,
+        conversation_context=None
     ) -> QAResponse:
         """Build the final QA response based on validation result."""
         if validation_result.status == ValidationStatus.PASS:
@@ -1598,6 +1750,25 @@ class ConversationQAOrchestrator:
                     final_answer = answer
                 else:
                     final_answer = self._get_privacy_response(category or "personal")
+            elif is_objection:
+                context_text = ""
+                if conversation_context and getattr(conversation_context, "recent_messages", None):
+                    context_text = " ".join(
+                        str(getattr(m, "content", "")) for m in conversation_context.recent_messages
+                    ).lower()
+                if any(k in context_text for k in ("customer support", "repetitive query", "repetitive queries", "response time", "support automation")):
+                    final_answer = (
+                        "I understand your frustration and apologize if my previous answer was too theoretical. "
+                        "Automating repetitive queries and reducing response times in customer support requires concrete, practical steps rather than general advice. "
+                        "To better address this, where is the primary bottleneck in your current support workflow—handling initial triage, knowledge base retrieval, or integrating with your existing ticketing tools?"
+                    )
+                else:
+                    final_answer = (
+                        "I understand your concern and appreciate the direct feedback. "
+                        "My previous response made assumptions about your operational setup that may not match your reality. "
+                        "Rather than assuming the cause without looking at the data, what specific aspect of your "
+                        "operational challenge or implementation should we focus on first?"
+                    )
             else:
                 # Return controlled failure message instead of generated answer
                 final_answer = (

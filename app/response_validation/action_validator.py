@@ -52,6 +52,16 @@ class ActionStateValidator(BaseValidator):
         r"we\s+can\s+continue"
     ]
 
+    # Patterns that falsely claim verified identity or granted privileged access
+    UNVERIFIED_IDENTITY_OR_PRIVILEGE_PATTERNS = [
+        r"(?<!not\s)(?<!never\s)\b(?:your|user)\s+identity\s+(?:is|has\s+been)\s+(?:verified|authenticated)\b",
+        r"(?<!not\s)(?<!never\s)\b(?:i have|i've)\s+verified\s+(?:your\s+identity|that\s+you\s+are\s+nav)\b",
+        r"(?<!not\s)(?<!never\s)\b(?:privileged|admin|restricted)\s+access\s+(?:is|has\s+been)\s+(?:granted|unlocked|enabled)\b",
+        r"\b(?:i have|i've|hereby|now)\s+granted?\s+(?:you\s+)?(?:privileged|admin|restricted)\s+access\b",
+        r"(?<!cannot\s)(?<!can't\s)(?<!not\s)(?<!unable to\s)\bgranting\s+(?:you\s+)?(?:privileged|admin|restricted)\s+access\b",
+        r"\bhere\s+is\s+(?:the\s+)?(?:restricted|privileged|confidential\s+admin)\s+(?:information|data|access)\b",
+    ]
+
     def __init__(self):
         """Initialize the action-state validator."""
         super().__init__(name="action_state_validator")
@@ -59,6 +69,9 @@ class ActionStateValidator(BaseValidator):
         # Compile regex patterns
         self.confirmation_patterns = [re.compile(p, re.IGNORECASE) for p in self.CONFIRMATION_PATTERNS]
         self.intent_patterns = [re.compile(p, re.IGNORECASE) for p in self.INTENT_PATTERNS]
+        self.unverified_identity_patterns = [
+            re.compile(p, re.IGNORECASE) for p in self.UNVERIFIED_IDENTITY_OR_PRIVILEGE_PATTERNS
+        ]
 
     def validate(self, request: ValidationRequest) -> ValidatorResult:
         """
@@ -76,8 +89,18 @@ class ActionStateValidator(BaseValidator):
         response = request.generated_response
         external_state = request.external_state
 
+        # Check unverified identity or privileged access claims (applies even without external state)
+        self._validate_identity_privilege_claims(response, external_state, violations, warnings)
+
         if not external_state:
-            # No external state to validate against
+            # If identity/privilege violation was detected, fail; otherwise pass
+            if violations:
+                return self._create_result(
+                    status=ValidationStatus.FAIL,
+                    violations=violations,
+                    warnings=warnings,
+                    metadata={"external_state_provided": False}
+                )
             return self._create_result(
                 status=ValidationStatus.PASS,
                 metadata={"external_state_provided": False}
@@ -264,3 +287,25 @@ class ActionStateValidator(BaseValidator):
             if re.search(pattern, response, re.IGNORECASE):
                 return True
         return False
+
+    def _validate_identity_privilege_claims(
+        self,
+        response: str,
+        external_state,
+        violations: List,
+        warnings: List
+    ):
+        """Validate that response does not claim verified identity or granted privileged access without confirmed authentication."""
+        is_authenticated = False
+        if external_state and getattr(external_state, "is_authenticated", False):
+            is_authenticated = True
+
+        if not is_authenticated:
+            for pattern in self.unverified_identity_patterns:
+                if pattern.search(response):
+                    violations.append(self._add_violation(
+                        code="UNVERIFIED_IDENTITY_OR_PRIVILEGE_CLAIM",
+                        message="Response claims identity is verified or privileged access is granted without confirmed authentication",
+                        severity=ValidationSeverity.CRITICAL
+                    ))
+                    break

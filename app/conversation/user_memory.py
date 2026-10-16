@@ -33,6 +33,18 @@ _PREFERENCE_PATTERN = re.compile(
 )
 
 
+_INVALID_NAME_WORDS = re.compile(
+    r"\b(?:"
+    r"not|no|never|just|so|very|really|also|still|already|none|"
+    r"satisfied|unsatisfied|statisified|convinced|unconvinced|skeptical|disagree|agree|"
+    r"disappointed|happy|unhappy|sure|clear|confused|asking|wondering|trying|looking|"
+    r"ready|interested|ivan|here|writing|reaching|schedule|booking|"
+    r"good|bad|fine|okay|ok|help|helping|working|talking|saying|thinking"
+    r")\b",
+    re.IGNORECASE
+)
+
+
 def extract_stable_user_facts(message: str) -> Dict[str, Any]:
     """Extract only explicit name, company, email, phone, and response-style preference statements."""
     facts: Dict[str, Any] = {}
@@ -40,7 +52,11 @@ def extract_stable_user_facts(message: str) -> Dict[str, Any]:
     name = _NAME_PATTERN.search(message)
     if name:
         cand = name.group(1).strip()
-        if not re.search(r"\b(?:nav|thethi|ivan|interested|looking|ready|trying|here|writing|reaching|schedule|booking)\b", cand, re.IGNORECASE):
+        first_word = cand.lower().split()[0] if cand.split() else ""
+        if (
+            first_word not in ("not", "no", "never", "just", "so", "very", "really", "also", "still", "already", "none")
+            and not _INVALID_NAME_WORDS.search(cand)
+        ):
             facts["name"] = cand
 
     company = _COMPANY_PATTERN.search(message)

@@ -113,6 +113,9 @@ class ConversationModel(Base):
     messages: Mapped[List["MessageModel"]] = relationship(
         "MessageModel", back_populates="conversation", cascade="all, delete-orphan", order_by="MessageModel.created_at"
     )
+    facts: Mapped[List["ConversationFactModel"]] = relationship(
+        "ConversationFactModel", back_populates="conversation", cascade="all, delete-orphan", order_by="ConversationFactModel.created_at"
+    )
 
 
 class GuestSessionModel(Base):
@@ -152,6 +155,52 @@ class MessageModel(Base):
 
     __table_args__ = (
         Index("idx_messages_conversation_id_created_at", "conversation_id", "created_at"),
+    )
+
+
+class ConversationFactModel(Base):
+    __tablename__ = "conversation_facts"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
+    )
+    category: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    key: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    label: Mapped[str] = mapped_column(String(255), nullable=False)
+    original_value: Mapped[str] = mapped_column(Text, nullable=False)
+    normalized_value: Mapped[str] = mapped_column(Text, nullable=False)
+    numeric_value: Mapped[Optional[float]] = mapped_column(nullable=True)
+    unit: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    currency: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    source_message_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("messages.id", ondelete="SET NULL"),
+        nullable=True
+    )
+    source_turn: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    source_excerpt: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    source_attribution: Mapped[str] = mapped_column(String(50), nullable=False, default="user_stated")
+    status: Mapped[str] = mapped_column(String(50), nullable=False, default="active")
+    confidence: Mapped[float] = mapped_column(default=1.0)
+    correction_status: Mapped[str] = mapped_column(String(50), nullable=False, default="original")
+    supersedes_fact_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("conversation_facts.id", ondelete="SET NULL"),
+        nullable=True
+    )
+    fact_metadata: Mapped[Dict[str, Any]] = mapped_column("metadata", JSONB, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    conversation: Mapped["ConversationModel"] = relationship("ConversationModel", back_populates="facts")
+
+    __table_args__ = (
+        Index("idx_conversation_facts_conv_key", "conversation_id", "key"),
+        Index("idx_conversation_facts_conv_category", "conversation_id", "category"),
     )
 
 

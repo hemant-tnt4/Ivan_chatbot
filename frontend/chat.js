@@ -221,35 +221,42 @@ function sanitizeUrl(url) {
 }
 
 function renderInlineMarkdown(escapedText) {
-    const links = [];
+    const tokens = [];
 
-    // 1. Convert markdown links: [text](url) with support for spacing and optional titles (including HTML-escaped quotes)
-    let processed = escapedText.replace(/\[([^\]]+)\]\s*\(\s*(https?:\/\/[^\s\)\"']+)(?:\s+(?:&quot;|&#039;|["'])[\s\S]*?(?:&quot;|&#039;|["']))?\s*\)/g, (match, anchorText, rawUrl) => {
+    // 1. Protect inline code spans: `code`
+    let processed = escapedText.replace(/`([^`\n]+)`/g, (match, codeContent) => {
+        const token = `___TOKEN_${tokens.length}___`;
+        tokens.push(`<code>${codeContent}</code>`);
+        return token;
+    });
+
+    // 2. Convert markdown links: [text](url) with support for spacing and optional titles (including HTML-escaped quotes)
+    processed = processed.replace(/\[([^\]]+)\]\s*\(\s*(https?:\/\/[^\s\)\"']+)(?:\s+(?:&quot;|&#039;|["'])[\s\S]*?(?:&quot;|&#039;|["']))?\s*\)/g, (match, anchorText, rawUrl) => {
         const decodedUrl = rawUrl.replace(/&amp;/g, '&');
         const safeUrl = sanitizeUrl(decodedUrl);
         if (safeUrl) {
             const escapedSafeUrl = escapeHtml(safeUrl);
-            const token = `___LINK_TOKEN_${links.length}___`;
-            links.push(`<a href="${escapedSafeUrl}" target="_blank" rel="noopener noreferrer">${anchorText}</a>`);
+            const token = `___TOKEN_${tokens.length}___`;
+            tokens.push(`<a href="${escapedSafeUrl}" target="_blank" rel="noopener noreferrer">${anchorText}</a>`);
             return token;
         }
         return match;
     });
 
-    // 2. Convert markdown autolinks: <https://url> (which became &lt;https://url&gt; after escapeHtml)
+    // 3. Convert markdown autolinks: <https://url> (which became &lt;https://url&gt; after escapeHtml)
     processed = processed.replace(/&lt;(https?:\/\/[^\s&<>"']+)&gt;/g, (match, rawUrl) => {
         const decodedUrl = rawUrl.replace(/&amp;/g, '&');
         const safeUrl = sanitizeUrl(decodedUrl);
         if (safeUrl) {
             const escapedSafeUrl = escapeHtml(safeUrl);
-            const token = `___LINK_TOKEN_${links.length}___`;
-            links.push(`<a href="${escapedSafeUrl}" target="_blank" rel="noopener noreferrer">${escapedSafeUrl}</a>`);
+            const token = `___TOKEN_${tokens.length}___`;
+            tokens.push(`<a href="${escapedSafeUrl}" target="_blank" rel="noopener noreferrer">${escapedSafeUrl}</a>`);
             return token;
         }
         return match;
     });
 
-    // 3. Convert standalone raw URLs (not inside markdown link tokens)
+    // 4. Convert standalone raw URLs (not inside markdown link tokens)
     processed = processed.replace(/(^|[\s(])(https?:\/\/[^\s)<>"']+)/g, (match, prefix, rawUrl) => {
         // Strip trailing punctuation so sentence-ending periods/commas don't break the URL
         const punctMatch = rawUrl.match(/([.,;:!?]+)$/);
@@ -263,19 +270,27 @@ function renderInlineMarkdown(escapedText) {
         const safeUrl = sanitizeUrl(decodedUrl);
         if (safeUrl) {
             const escapedSafeUrl = escapeHtml(safeUrl);
-            const token = `___LINK_TOKEN_${links.length}___`;
-            links.push(`<a href="${escapedSafeUrl}" target="_blank" rel="noopener noreferrer">${escapedSafeUrl}</a>`);
+            const token = `___TOKEN_${tokens.length}___`;
+            tokens.push(`<a href="${escapedSafeUrl}" target="_blank" rel="noopener noreferrer">${escapedSafeUrl}</a>`);
             return `${prefix}${token}${trailingPunct}`;
         }
         return match;
     });
 
-    // 4. Convert **bold** text
-    processed = processed.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    // 5. Convert ***bold italic*** text
+    processed = processed.replace(/\*\*\*([^*\s](?:[\s\S]*?[^*\s])?)\*\*\*/g, '<strong><em>$1</em></strong>');
 
-    // 5. Restore link tokens
-    for (let i = 0; i < links.length; i++) {
-        processed = processed.replace(`___LINK_TOKEN_${i}___`, links[i]);
+    // 6. Convert **bold** text
+    processed = processed.replace(/\*\*([^*\s](?:[\s\S]*?[^*\s])?)\*\*/g, '<strong>$1</strong>');
+    processed = processed.replace(/__([^_\s](?:[\s\S]*?[^_\s])?)__/g, '<strong>$1</strong>');
+
+    // 7. Convert *italic* text (ensuring asterisks surrounded by whitespace like math '2 * 3' are not matched)
+    processed = processed.replace(/(^|[^\w*])\*([^*\s](?:[\s\S]*?[^*\s])?)\*([^\w*]|$)/g, '$1<em>$2</em>$3');
+    processed = processed.replace(/(^|[^\w_])_([^_\s](?:[\s\S]*?[^_\s])?)_([^\w_]|$)/g, '$1<em>$2</em>$3');
+
+    // 8. Restore protected tokens
+    for (let i = 0; i < tokens.length; i++) {
+        processed = processed.replace(`___TOKEN_${i}___`, tokens[i]);
     }
 
     return processed;

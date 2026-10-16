@@ -97,6 +97,7 @@ class ValidationRequest(BaseModel):
     routing_decision: Optional[RoutingDecision] = None
     retrieved_evidence: List[RetrievedEvidence] = Field(default_factory=list)
     external_state: Optional[ExternalState] = None
+    user_memory: Optional[Dict[str, Any]] = None
     request_id: Optional[str] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
 

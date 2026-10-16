@@ -87,9 +87,32 @@ class AppointmentBookingService:
     CANCEL_PATTERN = re.compile(
         r"\b(?:cancel|stop|abort)\s+(?:(?:my|the|this|current)\s+)?"
         r"(?:booking|appointment|meeting)\b|"
-        r"^(?:cancel|stop|abort|cancel\s+it|never\s+mind)\b|"
+        r"^(?:cancel|stop|abort|cancel\s+it|never\s+mind|no|nope|no\s+thanks|no\s+thank\s+you|not\s+now|not\s+right\s+now|not\s+interested)\b|"
         r"\b(?:don't|do\s+not)\s+want\s+to\s+book\b|"
         r"\b(?:withdraw|cancel)\s+(?:my\s+)?(?:request|booking|appointment)\b",
+        re.IGNORECASE
+    )
+    OBJECTION_PATTERN = re.compile(
+        r"\b(?:"
+        r"i(?:'m|\s+am)\s+(?:not\s+(?:satisfied|statisified|convinced|persuaded)|unconvinced|skeptical|unsatisfied|unhappy|disappointed|not\s+buying)|"
+        r"(?:not|un)\s*(?:satisfied|statisified)\s+with\s+(?:your|this|the)\s+(?:answer|response|explanation)|"
+        r"(?:this|that)\s+(?:doesn't|does\s+not|didn't|won't)\s+(?:solve|help|address|resolve|fix)\s+(?:my|our)?\s*(?:problem|issue|concern|situation)|"
+        r"(?:this|that)\s+doesn't\s+help|(?:this|that)\s+is\s+not\s+helpful|"
+        r"(?:that|it|this)\s+sounds?\s+too\s+(?:generic|vague|broad|high-level|basic|theoretical)|"
+        r"too\s+(?:generic|boilerplate|high-level)\b|"
+        r"you\s+(?:haven't|have\s+not|don't|do\s+not|didn't)\s+(?:understood|understand|get|address)\s+(?:my|our)\s+(?:situation|problem|issue|point|context)|"
+        r"you\s+missed\s+(?:my|the)\s+point|"
+        r"i\s+(?:disagree|don't\s+agree|do\s+not\s+agree)(?:\s+with\s+(?:your|that|the)\s+(?:conclusion|recommendation|point|answer|view))?|"
+        r"why\s+should\s+(?:i|we)\s+(?:trust|believe)\s+(?:this|your)\s+(?:recommendation|advice|conclusion|answer)|"
+        r"(?:you\s+are|you're)\s+just\s+(?:selling|pushing)\s+(?:me\s+)?(?:a\s+)?(?:framework|assessment|pitch|service)|"
+        r"just\s+a\s+sales\s+pitch|sounds\s+like\s+a\s+sales\s+pitch|"
+        r"what\s+evidence\s+(?:supports\s+that|do\s+you\s+have|is\s+there)|where(?:'s|\s+is)\s+(?:your|the)\s+evidence|prove\s+it|"
+        r"(?:i\s+)?don't\s+think\s+an?\s+assessment\s+will\s+help|an?\s+assessment\s+won't\s+help|"
+        r"(?:i|we)\s+already\s+spent\s+(?:a\s+lot\s+of\s+money|\$?\d+[\w,.]*)\s+and\s+got\s+no\s+results|"
+        r"spent\s+(?:almost|nearly)?\s*\$?\d+[\w,.]*\s+with\s+no\s+(?:results|roi|improvement)|"
+        r"still\s+(?:not\s+convinced|don't\s+buy)|don't\s+buy\s+it|"
+        r"you\s+(?:still\s+)?haven't\s+(?:addressed|answered|resolved|explained)|you\s+didn't\s+answer|that's\s+not\s+what\s+i\s+asked"
+        r")\b",
         re.IGNORECASE
     )
     INQUIRY_QUESTION_PATTERN = re.compile(
@@ -457,6 +480,12 @@ class AppointmentBookingService:
                     reminder,
                     self._chat_metadata(booking, "collecting_details", missing_before)
                 )
+
+            # Check if user message is an objection or dissatisfaction with Ivan's previous response
+            if self.OBJECTION_PATTERN.search(user_message):
+                booking.state = BookingState.COLLECTING_DETAILS.value
+                await self.session.commit()
+                return None
 
             # Check if user is asking an informational, business, pricing, or expertise question
             # rather than providing the missing booking detail
@@ -1184,18 +1213,25 @@ class AppointmentBookingService:
         is_plain_name = bool(re.fullmatch(r"[A-Z][a-z'’-]+(?:\s+[A-Z][a-z'’-]+){1,2}", message.strip()))
         if name_match:
             cand_name = name_match.group(1).strip()
-            if not re.search(r"\b(?:nav|thethi|ivan)\b", cand_name, re.IGNORECASE):
+            first_w = cand_name.lower().split()[0] if cand_name.split() else ""
+            if (
+                first_w not in ("not", "no", "never", "just", "so", "very", "really", "also", "still", "already", "none")
+                and not re.search(r"\b(?:nav|thethi|ivan|satisfied|unsatisfied|statisified|convinced|skeptical|disagree|disappointed|happy)\b", cand_name, re.IGNORECASE)
+            ):
                 booking.name = cand_name
         elif not is_new_booking and booking.name is None and ("name" in missing_before) and (is_plain_name or (missing_before and missing_before[0] == "name")):
             candidate = message.strip()
+            first_cw = candidate.lower().split()[0] if candidate.split() else ""
             if (
                 len(candidate) <= 40
                 and len(candidate.split()) <= 3
+                and first_cw not in ("not", "no", "never", "just", "so", "very", "really", "also", "still", "already", "none")
                 and re.fullmatch(r"[A-Za-z][A-Za-z'’ -]{1,78}", candidate)
                 and not self.EMAIL_PATTERN.search(candidate)
                 and not self.INQUIRY_QUESTION_PATTERN.search(candidate)
+                and not self.OBJECTION_PATTERN.search(candidate)
                 and not re.search(
-                    r"\b(?:book|schedule|meeting|appointment|call|consultation|nav|ivan|thethi|company|corp|inc|ltd|yes|no|sure|please|ok|okay|yep|yeah|definitely|certainly|hello|hi|hey|thanks|thank you)\b",
+                    r"\b(?:book|schedule|meeting|appointment|call|consultation|nav|ivan|thethi|company|corp|inc|ltd|yes|no|sure|please|ok|okay|yep|yeah|definitely|certainly|hello|hi|hey|thanks|thank you|satisfied|unsatisfied|convinced|disagree|skeptical)\b",
                     candidate,
                     re.IGNORECASE
                 )

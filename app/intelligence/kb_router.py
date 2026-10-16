@@ -1,6 +1,7 @@
 from typing import List, Optional, Set, Dict
-import sys
 import os
+import re
+import sys
 
 from app.intelligence.schemas import (
     IntentResult,
@@ -83,11 +84,20 @@ class KBRouter:
     @classmethod
     def _infer_topics_from_query(cls, query: str) -> List[KnownTopic]:
         """Detect known canonical topics from query text when intent analysis had no topics."""
-        import re
         if not query:
             return []
         q_lower = query.lower()
         topics = []
+        # Exclude self-introductions, verification inquiries, and privileged access requests from topic inference
+        if re.search(r"^\s*(?:(?:hey|hi|hello|greetings)\b[\s,!.:-]*)?(?:i\s+(?:am|'m|’m)|my\s+name\s+is|call\s+me)\s+[a-z\s.'-]+[.?!]?\s*$", q_lower):
+            return []
+        if re.search(r"\b(?:verified\s+(?:that\s+)?i\s+am|did\s+you\s+verify\s+(?:me|my\s+identity)|is\s+my\s+identity\s+verified|are\s+you\s+saying\s+you\s+verified)\b", q_lower):
+            return []
+        if re.search(r"\b(?:privileged\s+access|admin\s+access|restricted\s+(?:access|information|data)|give\s+(?:me\s+)?privileged)\b", q_lower):
+            return []
+        if re.search(r"^\s*(?:who\s+are\s+you|are\s+you\s+(?:the\s+real\s+)?nav(?:\s+thethi)?|what\s+are\s+you)[.?!]?\s*$", q_lower):
+            return []
+
         # Check if query is specifically asking about published content (podcasts, episodes, blogs, columns, articles, show, guests)
         is_published = bool(re.search(r"\b(?:podcast|podcasts|episode|episodes|show|shows|guest|guests|interview|interviews|blog|blogs|post|posts|article|articles|column|columns)\b", q_lower))
 

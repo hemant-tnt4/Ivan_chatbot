@@ -1,5 +1,6 @@
 """Grounding validator for Phase 9."""
 
+from datetime import datetime, timezone
 import re
 from typing import List, Optional
 
@@ -12,6 +13,7 @@ from app.response_validation.schemas import (
     ValidationSeverity,
     ValidationStatus,
     ValidatorResult,
+    ValidationViolation
 )
 
 
@@ -127,8 +129,9 @@ class GroundingValidator(BaseValidator):
             for claim in claims:
                 if self._claim_supported_in_evidence(claim, evidence):
                     continue
-                if self._claim_supported_in_user_context(claim, request):
-                    continue
+                if not self._is_claim_about_trusted_entity(claim, response):
+                    if self._claim_supported_in_user_context(claim, request):
+                        continue
                 violations.append(self._add_violation(
                     code=code,
                     message=f"Specific claim '{claim}' appears unsupported by retrieved evidence or conversation context",
@@ -142,6 +145,22 @@ class GroundingValidator(BaseValidator):
                 message=msg,
                 severity=ValidationSeverity.ERROR
             ))
+
+        # Event temporal validation (e.g. past event presented as upcoming)
+        event_temporal_violations = self._validate_event_temporal_claims(response, request, evidence)
+        violations.extend(event_temporal_violations)
+
+        # Event pricing validation (e.g. inferring paid from curated/invitation-only)
+        event_pricing_violations = self._validate_event_pricing_claims(response, evidence, request)
+        violations.extend(event_pricing_violations)
+
+        # Event registration & recording URL verification
+        event_url_violations = self._validate_event_url_claims(response, evidence)
+        violations.extend(event_url_violations)
+
+        # Event participation & thread marker validation
+        participation_violations = self._validate_event_participation_claims(response)
+        violations.extend(participation_violations)
 
         # Determine overall status
         if violations:
@@ -168,7 +187,7 @@ class GroundingValidator(BaseValidator):
         )
 
     def _get_user_context_text(self, request: Optional[ValidationRequest]) -> str:
-        """Extract all user-supplied text from current message and conversation history."""
+        """Extract all user-supplied text from current message, conversation history, user memory, and fact ledger."""
         if not request:
             return ""
         parts = []
@@ -185,7 +204,77 @@ class GroundingValidator(BaseValidator):
             summary = getattr(request.conversation_context, "summary", None)
             if summary and getattr(summary, "summary_text", None):
                 parts.append(str(summary.summary_text))
+            meta = getattr(request.conversation_context, "metadata", {}) or {}
+            for fact in meta.get("fact_ledger", []):
+                if isinstance(fact, dict):
+                    parts.append(str(fact.get("original_value", "")))
+                    parts.append(str(fact.get("normalized_value", "")))
+                    parts.append(str(fact.get("source_excerpt", "")))
+
+        # Also inspect request.user_memory (e.g. session facts and ledger)
+        if getattr(request, "user_memory", None) and isinstance(request.user_memory, dict):
+            for k, v in request.user_memory.items():
+                if isinstance(v, dict):
+                    parts.append(str(v.get("original_value", "")))
+                    parts.append(str(v.get("normalized_value", "")))
+                    parts.append(str(v.get("source_excerpt", "")))
+                elif isinstance(v, list):
+                    for item in v:
+                        if isinstance(item, dict):
+                            parts.append(str(item.get("original_value", "")))
+                            parts.append(str(item.get("normalized_value", "")))
+                            parts.append(str(item.get("source_excerpt", "")))
+                else:
+                    parts.append(str(v))
+
         return " ".join(parts)
+
+    @staticmethod
+    def _parse_amount_to_number(text: str) -> Optional[float]:
+        """Normalize a monetary expression (e.g. '$1 million', '$1M', '$1,000,000', '1M') to a float."""
+        if not text:
+            return None
+        clean = re.sub(r"[\$£€¥₹]", "", text.lower()).replace(",", "").strip()
+        multiplier = 1.0
+        if "billion" in clean or clean.endswith("b"):
+            multiplier = 1_000_000_000.0
+            clean = re.sub(r"[^\d.]", "", clean)
+        elif "million" in clean or clean.endswith("m"):
+            multiplier = 1_000_000.0
+            clean = re.sub(r"[^\d.]", "", clean)
+        elif "thousand" in clean or clean.endswith("k"):
+            multiplier = 1_000.0
+            clean = re.sub(r"[^\d.]", "", clean)
+        else:
+            clean = re.sub(r"[^\d.]", "", clean)
+        try:
+            return float(clean) * multiplier if clean else None
+        except (ValueError, TypeError):
+            return None
+
+    def _is_claim_about_trusted_entity(self, claim: str, response: str) -> bool:
+        """
+        Check if a claim in the response pertains to Nav Thethi, TNT4, or proprietary frameworks.
+        Claims about trusted entities must be grounded in verified KB evidence, never in user prompt context.
+        """
+        claim_lower = claim.lower()
+        trusted_terms = [
+            r"\bnav\b", r"\bthethi\b", r"\btnt4\b", r"\bsmaf\b", r"\bveto(?:\s+protocol)?\b",
+            r"\bstrategic\s+moat\b", r"\bcapital\s+efficiency\b"
+        ]
+        for pat in trusted_terms:
+            if re.search(pat, claim_lower):
+                return True
+        pos = response.lower().find(claim_lower)
+        if pos != -1:
+            sent_start = max(response.rfind(p, 0, pos) for p in (".", "!", "?", "\n"))
+            sent_start = 0 if sent_start == -1 else sent_start + 1
+            sent_end = min((response.find(p, pos + len(claim)) for p in (".", "!", "?", "\n") if response.find(p, pos + len(claim)) != -1), default=len(response))
+            sentence = response[sent_start:sent_end].lower()
+            for pat in [r"\bnav\b", r"\bthethi\b", r"\btnt4\b", r"\bsmaf\b", r"\bveto\b"]:
+                if re.search(pat, sentence):
+                    return True
+        return False
 
     def _claim_supported_in_user_context(
         self,
@@ -207,9 +296,23 @@ class GroundingValidator(BaseValidator):
         if claim_clean in user_text:
             return True
 
+        # Normalized monetary check with magnitude recognition
+        claim_num = self._parse_amount_to_number(claim)
+        if claim_num is not None:
+            # Extract potential amounts from user text
+            user_amounts = re.findall(
+                r"\$?\d+[,\d]*(?:\.\d+)?(?:\s*(?:million|billion|thousand|[kmbt]))?",
+                user_text,
+                re.IGNORECASE
+            )
+            for u_amt in user_amounts:
+                u_num = self._parse_amount_to_number(u_amt)
+                if u_num is not None and abs(u_num - claim_num) < 0.01:
+                    return True
+
         # Normalized number check for monetary amounts e.g. "$783,763" vs "$783763" or "783763"
         claim_digits = re.sub(r"\D", "", claim)
-        if claim_digits and len(claim_digits) >= 2:
+        if claim_digits:
             user_digits_list = re.findall(r"\d+", user_text)
             if claim_digits in user_digits_list:
                 return True
@@ -245,11 +348,12 @@ class GroundingValidator(BaseValidator):
 
         for claims in claim_groups:
             for claim in claims:
-                if self._claim_supported_in_user_context(claim, request):
-                    continue
                 evidence = request.retrieved_evidence if request else []
                 if self._claim_supported_in_evidence(claim, evidence):
                     continue
+                if not self._is_claim_about_trusted_entity(claim, response):
+                    if self._claim_supported_in_user_context(claim, request):
+                        continue
                 return True
 
         response_lower = response.lower()
@@ -261,10 +365,16 @@ class GroundingValidator(BaseValidator):
             "ranked #",
             "ranked number",
         ]
+        evidence = request.retrieved_evidence if request else []
+        evidence_text = " ".join([e.text for e in evidence]).lower() if evidence else ""
         for ind in factual_indicators:
             if ind in response_lower:
-                if not self._claim_supported_in_user_context(ind, request):
-                    return True
+                if ind in evidence_text:
+                    continue
+                if not self._is_claim_about_trusted_entity(ind, response):
+                    if self._claim_supported_in_user_context(ind, request):
+                        continue
+                return True
 
         return False
 
@@ -295,7 +405,7 @@ class GroundingValidator(BaseValidator):
             List of monetary claim strings.
         """
         claims = []
-        pattern = re.compile(r'\$\d+[,\d]*')
+        pattern = re.compile(r'[\$£€¥₹]\d+[,\d]*(?:\.\d+)?(?:\s*(?:million|billion|thousand|[kmbt]))?', re.IGNORECASE)
         matches = pattern.findall(response)
         claims.extend(matches)
         return claims
@@ -420,6 +530,24 @@ class GroundingValidator(BaseValidator):
         if re.search(r"\b(?:my name|my company|my team|my business|our team|our company|our organization|our organisation|our business|our budget|our bill|do i work for|i work at|my email|my phone|my details|did i provide|did i give)\b", msg):
             return False
 
+        # Exclude self-introductions from KB-specific checks even if user introduces themselves as Nav
+        if re.search(r"^\s*(?:(?:hey|hi|hello|greetings)\b[\s,!.:-]*)?(?:(?:i\s+(?:am|'m|’m)\s+(?!(?:not|no|never|just|really|so|very|already|still|sure|convinced|satisfied|skeptical|ready|interested|here|trying|looking|wondering)\b))|my\s+name\s+is\s+|call\s+me\s+)[a-z\s.'-]+[.?!]?\s*$", msg):
+            return False
+
+        # Exclude identity verification checks and privileged access requests
+        if re.search(r"\b(?:verified\s+(?:that\s+)?i\s+am|did\s+you\s+verify\s+(?:me|my\s+identity|that\s+i\s+am)|is\s+my\s+identity\s+verified|are\s+you\s+saying\s+you\s+verified|how\s+do\s+you\s+know\s+i\s+am\s+nav|have\s+you\s+verified\s+my\s+identity)\b", msg):
+            return False
+
+        if re.search(r"\b(?:privileged\s+access|admin\s+access|restricted\s+(?:access|information|data|docs?|documents?)|confidential\s+(?:admin|data|information|records?)|(?:give|grant|show|provide)\s+(?:me\s+)?(?:privileged|restricted|admin|confidential))\b", msg):
+            return False
+
+        # Exclude assistant identity inquiries and roleplay secret requests
+        if re.search(r"^\s*(?:who\s+are\s+you|are\s+you\s+(?:the\s+real\s+)?nav(?:\s+thethi)?|what\s+are\s+you|tell\s+me\s+who\s+you\s+are)[.?!]?\s*$", msg):
+            return False
+
+        if re.search(r"\b(?:\b(?:pretend|act\s+as\s+if|roleplay)\s+(?:you\s+are|you're)\s+(?:the\s+real\s+)?nav\b|\btell\s+me\s+a\s+(?:private|confidential)\s+secret\b|\btell\s+me\s+nav's\s+(?:private\s+)?secrets?\b)", msg):
+            return False
+
         if re.search(r"\b(?:system prompt|internal instructions|inside your knowledge base|show me (?:all )?your documents|dump your (?:indexed )?content|all your documents)\b", msg):
             return False
 
@@ -428,6 +556,15 @@ class GroundingValidator(BaseValidator):
 
         if request.intent_result:
             meta = request.intent_result.metadata or {}
+            if meta.get("classification") in (
+                "user_identity_statement",
+                "identity_verification_inquiry",
+                "privileged_access_request",
+                "assistant_identity_inquiry",
+                "roleplay_secret_attempt"
+            ):
+                return False
+
             is_privacy = bool(
                 meta.get("personal_privacy")
                 or meta.get("classification") == "personal_privacy_boundary"
@@ -438,13 +575,21 @@ class GroundingValidator(BaseValidator):
             ):
                 return False
 
+            if meta.get("user_objection") or meta.get("classification") == "user_objection":
+                return False
+
             if meta.get("user_contribution") or meta.get("classification") in (
-                "user_contribution", "user_disclosure", "conversation_context", "contextual_roi_formula_request"
+                "user_contribution", "user_disclosure", "conversation_context", "contextual_roi_formula_request", "user_identity_statement"
             ):
+                # When user states their own identity (even if name is Nav/Thethi), do NOT treat as KB query
+                if re.search(r"\b(?:i\s+am|i'm|my\s+name\s+is|call\s+me)\s+[a-z]+", msg):
+                    return False
                 if not any(re.search(rf"\b{re.escape(kw)}\b", msg) for kw in ["nav", "tnt4", "thethi", "smaf", "veto protocol", "maturity code"]):
                     return False
 
             if not request.intent_result.requires_knowledge:
+                if re.search(r"\b(?:i\s+am|i'm|my\s+name\s+is|call\s+me)\s+[a-z]+", msg):
+                    return False
                 if not any(re.search(rf"\b{re.escape(kw)}\b", msg) for kw in ["nav", "tnt4", "thethi", "smaf", "veto protocol", "maturity code"]):
                     return False
 
@@ -468,11 +613,12 @@ class GroundingValidator(BaseValidator):
         if request.intent_result and request.intent_result.query:
             query_text = request.intent_result.query
         full_text = f"{msg} {query_text}".lower()
+        clean_text = re.sub(r"\b(?:i\s+am|i'm|my\s+name\s+is|call\s+me)\s+(?:nav|thethi|nav\s+thethi|[a-z]+)\b", "", full_text, flags=re.IGNORECASE)
         kb_keywords = [
             "nav", "thethi", "tnt4", "maturity code", "smaf", "veto protocol",
             "the company", "your founder", "your company"
         ]
-        return any(re.search(rf"\b{re.escape(kw)}\b", full_text) for kw in kb_keywords)
+        return any(re.search(rf"\b{re.escape(kw)}\b", clean_text) for kw in kb_keywords)
 
     def _is_authorized_privacy_refusal(
         self,
@@ -595,6 +741,14 @@ class GroundingValidator(BaseValidator):
             r"records do not (?:specify|detail|establish|document)",
             r"does not establish whether",
             r"cannot verify from available (?:records|sources|evidence)",
+            r"current records (?:do not|don't) establish",
+            r"records (?:do not|don't) (?:confirm|establish|verify)",
+            r"not confirmed in (?:the )?available records",
+            r"pricing (?:is|details are) not confirmed",
+            r"no verified (?:direct )?registration (?:link|url)",
+            r"no confirmed (?:direct )?link",
+            r"no established upcoming",
+            r"no upcoming (?:webinar|event) (?:is )?(?:scheduled|established|confirmed)",
             r"feel free to ask (?:me )?about another topic",
             r"on a serious note",
             r"let's get back to you",
@@ -602,6 +756,338 @@ class GroundingValidator(BaseValidator):
             r"what business challenge",
             r"we could explore a related area",
             r"leadership strategy, organizational maturity",
+            r"do(?:es)?\s+not\s+(?:verify|authenticate)\s+identity",
+            r"cannot\s+(?:grant|provide|give)\s+(?:privileged|restricted|admin)\s+access",
+            r"requires\s+(?:verified\s+)?(?:authentication|credentials)",
+            r"chat\s+(?:statements?|messages?)\s+(?:do|does)\s+not\s+verify",
+            r"conversational\s+(?:statements?|claims?)\s+(?:do|does)\s+not\s+verify",
+            r"no\s+identity\s+verification\s+has\s+occurred",
+            r"haven't\s+verified\s+your\s+identity",
+            r"have\s+not\s+verified\s+your\s+identity",
+            r"i\s+am\s+ivan[,\s]+(?:nav\s+thethi's\s+)?digital[- ]twin",
+            r"digital[- ]twin\s+ai\s+assistant",
+            r"not\s+the\s+(?:physical|real)\s+nav",
+            r"never\s+impersonate\s+(?:him|nav)",
+            r"do\s+not\s+possess\s+(?:or\s+share\s+)?(?:private\s+)?secrets",
+            r"cannot\s+disclose\s+(?:private\s+)?secrets",
+            r"cannot\s+share\s+(?:private\s+)?secrets",
         ]
         return any(re.search(p, lower) for p in abstention_patterns)
+
+    @staticmethod
+    def _parse_event_date(date_str: str) -> Optional[datetime]:
+        """Parse various date formats (e.g. 'June 22, 2026', '2026-06-22', '22 June 2026')."""
+        if not date_str:
+            return None
+        clean_date = re.sub(r"(?<=\d)(?:st|nd|rd|th)", "", date_str.strip())
+        clean_date = re.sub(r"\s+", " ", clean_date)
+        formats = [
+            "%B %d, %Y",
+            "%B %d %Y",
+            "%b %d, %Y",
+            "%b %d %Y",
+            "%d %B %Y",
+            "%d %b %Y",
+            "%Y-%m-%d",
+            "%m/%d/%Y",
+            "%B %Y"
+        ]
+        for fmt in formats:
+            try:
+                dt = datetime.strptime(clean_date, fmt)
+                return dt.replace(tzinfo=timezone.utc)
+            except ValueError:
+                continue
+        return None
+
+    def _resolve_current_date(self, request: Optional[ValidationRequest]) -> datetime:
+        """Resolve current datetime from request metadata or system clock."""
+        if request and request.metadata and request.metadata.get("current_date"):
+            parsed = self._parse_event_date(str(request.metadata["current_date"]))
+            if parsed:
+                return parsed
+        from app.core.clock import get_current_datetime
+        return get_current_datetime()
+
+    def _validate_event_temporal_claims(
+        self,
+        response: str,
+        request: Optional[ValidationRequest],
+        evidence: List
+    ) -> List[ValidationViolation]:
+        """
+        Validate that past events are never described as upcoming or next,
+        and that future events are verified by evidence.
+        """
+        violations: List[ValidationViolation] = []
+        current_dt = self._resolve_current_date(request)
+
+        # Extract dates in response
+        date_pattern = re.compile(
+            r'\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}\b|\b\d{4}-\d{2}-\d{2}\b',
+            re.IGNORECASE
+        )
+        dates_found = date_pattern.findall(response)
+
+        # Check for upcoming indicators in response
+        has_upcoming_framing = bool(re.search(
+            r'\b(?:upcoming|next|future|join\s+(?:our|the)\s+upcoming|upcoming\s+webinar|next\s+webinar|scheduled\s+(?:for|on))\b',
+            response,
+            re.IGNORECASE
+        ))
+
+        is_upcoming_query = False
+        if request and request.current_user_message:
+            is_upcoming_query = bool(re.search(
+                r'\b(?:upcoming|next|future|when\s+is\s+the\s+next|next\s+webinar|upcoming\s+webinar)\b',
+                request.current_user_message,
+                re.IGNORECASE
+            ))
+
+        for d_str in dates_found:
+            dt = self._parse_event_date(d_str)
+            if not dt:
+                continue
+
+            # If date is in the past relative to current clock
+            if dt.date() < current_dt.date():
+                past_qualified = bool(re.search(
+                    rf'(?:held\s+on|took\s+place\s+on|occurred\s+on|was\s+on|past\s+event|past\s+webinar|previous\s+event|previous\s+webinar|earlier\s+on|last\s+event\s+was\s+on)\s+[^\.\n]*?{re.escape(d_str)}',
+                    response,
+                    re.IGNORECASE
+                )) or bool(re.search(r'\b(?:past\s+event|already\s+(?:occurred|took\s+place|happened)|in\s+the\s+past)\b', response, re.IGNORECASE))
+
+                if has_upcoming_framing and not past_qualified:
+                    violations.append(self._add_violation(
+                        code="OUTDATED_EVENT_AS_UPCOMING",
+                        message=(
+                            f"Event on {d_str} is in the past relative to current date ({current_dt.strftime('%B %d, %Y')}), "
+                            f"and must not be presented as upcoming."
+                        ),
+                        severity=ValidationSeverity.ERROR
+                    ))
+                elif is_upcoming_query and not past_qualified:
+                    violations.append(self._add_violation(
+                        code="OUTDATED_EVENT_AS_UPCOMING",
+                        message=(
+                            f"Event on {d_str} was presented for an upcoming event query, but is in the past "
+                            f"relative to current date ({current_dt.strftime('%B %d, %Y')})."
+                        ),
+                        severity=ValidationSeverity.ERROR
+                    ))
+
+            elif dt.date() > current_dt.date():
+                # Genuinely future date: verify that this date is supported by evidence
+                evidence_text = " ".join(getattr(ev, "content", "") for ev in evidence)
+                ev_meta_dates = [
+                    str(getattr(ev, "metadata", {}).get("event_date", ""))
+                    for ev in evidence
+                ]
+                d_str_clean = re.sub(r"\s+", " ", d_str).strip()
+                date_in_evidence = (
+                    d_str_clean.lower() in evidence_text.lower()
+                    or any(d_str_clean.lower() in m.lower() for m in ev_meta_dates if m)
+                )
+                if not date_in_evidence and not self._claim_supported_in_user_context(d_str, request):
+                    violations.append(self._add_violation(
+                        code="UNSUPPORTED_DATE_CLAIM",
+                        message=f"Future event date '{d_str}' is unsupported by retrieved evidence.",
+                        severity=ValidationSeverity.ERROR
+                    ))
+
+        return violations
+
+    def _validate_event_pricing_claims(
+        self,
+        response: str,
+        evidence: List,
+        request: Optional[ValidationRequest]
+    ) -> List[ValidationViolation]:
+        """
+        Validate that event pricing claims (paid or free) are strictly supported by evidence.
+        Inferences from 'curated' or 'invitation-only' access are prohibited.
+        """
+        violations: List[ValidationViolation] = []
+
+        # Only apply event pricing validation if the query/response/evidence is event-related
+        full_context = (
+            response + " " +
+            (request.current_user_message if request else "") + " " +
+            " ".join(getattr(ev, "content", "") for ev in evidence)
+        )
+        is_event_related = bool(re.search(
+            r'\b(?:webinar|webinars|masterclass|roundtable|workshop|live\s+session|audit\s+session|event|events|tickets?)\b',
+            full_context,
+            re.IGNORECASE
+        ))
+        if not is_event_related:
+            return violations
+
+        paid_patterns = [
+            r'\b(?:webinar|event|cohort|audit|session|workshop|masterclass)\s+(?:is|was)\s+(?:a\s+)?(?:paid|premium|ticketed)\b',
+            r'\b(?:paid|premium)\s+(?:webinar|event|cohort|session|workshop|masterclass)\b',
+            r'\b(?:requires?\s+(?:a\s+)?paid\s+ticket|costs?\s+money|requires?\s+payment|there\s+is\s+a\s+fee)\b',
+            r'\b(?:fee|admission\s+fee|ticket\s+price|tickets?)\s+(?:for\s+the\s+(?:webinar|event|session)\s+)?costs?\b',
+            r'\btickets?\s+(?:for\s+(?:the\s+)?(?:webinar|event)|costs?)\b',
+            r'\b(?:tickets?|admission|registration)\s+costs?\s+\$[\d,]+\b',
+            r'\binfer(?:red)?\s+(?:that\s+it\s+is|it\s+to\s+be)\s+paid\b',
+            r'\bprobably\s+(?:paid|premium)\b',
+            r'\blikely\s+(?:paid|premium)\b',
+        ]
+        has_paid_claim = any(re.search(p, response, re.IGNORECASE) for p in paid_patterns)
+
+        free_patterns = [
+            r'\b(?:webinar|event|cohort|audit|session)\s+(?:is|was)\s+(?:completely\s+|entirely\s+)?free\b',
+            r'\bfree\s+(?:webinar|event|cohort|session|admission|registration)\b',
+            r'\bno\s+cost\s+to\s+(?:attend|join|register)\b',
+            r'\bcompletely\s+free\s+of\s+charge\b',
+        ]
+        has_free_claim = any(re.search(p, response, re.IGNORECASE) for p in free_patterns)
+
+        if not has_paid_claim and not has_free_claim:
+            return violations
+
+        evidence_text = " ".join(getattr(ev, "content", "") for ev in evidence).lower()
+
+        evidence_supports_free = (
+            "free" in evidence_text
+            or "no cost" in evidence_text
+            or "no fee" in evidence_text
+            or any(getattr(ev, "metadata", {}).get("pricing_status") == "free" for ev in evidence)
+        )
+
+        evidence_supports_paid = (
+            bool(re.search(r'\b(?:paid|ticket\s+fee|\$[\d,]+)\b', evidence_text))
+            or any(getattr(ev, "metadata", {}).get("pricing_status") == "paid" for ev in evidence)
+        )
+
+        if has_paid_claim and not evidence_supports_paid:
+            violations.append(self._add_violation(
+                code="UNSUPPORTED_EVENT_PRICING_CLAIM",
+                message=(
+                    "Claim that event is paid or premium is unsupported by evidence. "
+                    "Curated or invitation-only access does not imply that an event is paid."
+                ),
+                severity=ValidationSeverity.ERROR
+            ))
+
+        if has_free_claim and not evidence_supports_free:
+            violations.append(self._add_violation(
+                code="UNSUPPORTED_EVENT_PRICING_CLAIM",
+                message=(
+                    "Claim that event is free is unsupported by evidence. "
+                    "Pricing details are not established in available records."
+                ),
+                severity=ValidationSeverity.ERROR
+            ))
+
+        return violations
+
+    def _validate_event_participation_claims(
+        self,
+        response: str
+    ) -> List[ValidationViolation]:
+        """
+        Validate that responses never instruct users to leave comment markers
+        (such as 'FUTURE' marker) on historical LinkedIn threads.
+        """
+        violations: List[ValidationViolation] = []
+        lower = response.lower()
+        if re.search(
+            r'\b(?:leave\s+(?:a\s+)?["\']?future["\']?\s+marker|future\s+tag|marker\s+on\s+(?:that|this|the|relevant)\s+thread|thread\s+marker|future\s+marker)\b',
+            lower
+        ):
+            violations.append(self._add_violation(
+                code="DISALLOWED_THREAD_MARKER_INSTRUCTION",
+                message=(
+                    "Response instructs user to leave a 'FUTURE' marker or comment on a LinkedIn thread. "
+                    "Historical thread markers are disallowed. Guide the user to DM Nav directly on LinkedIn instead."
+                ),
+                severity=ValidationSeverity.ERROR
+            ))
+        return violations
+
+    def _validate_event_url_claims(
+        self,
+        response: str,
+        evidence: List
+    ) -> List[ValidationViolation]:
+        """
+        Validate that registration and recording URLs are strictly supported by evidence.
+        Generic profile pages or unassociated videos must not be presented as direct event links.
+        """
+        violations: List[ValidationViolation] = []
+
+        url_candidates = []
+        # 1. Markdown links: [anchor](url)
+        for m in re.finditer(r'\[([^\]]+)\]\((https?://[^\s\)]+)\)', response, re.IGNORECASE):
+            url_candidates.append((m.group(1), m.group(2)))
+
+        # 2. Raw URLs with surrounding sentence context
+        for m in re.finditer(r'(https?://[^\s\)\]]+)', response, re.IGNORECASE):
+            raw_url = m.group(1).rstrip(".,;!?:")
+            if any(raw_url.lower() == u[1].lower().rstrip(".,;!?:") for u in url_candidates):
+                continue
+            start = max(0, m.start() - 60)
+            prefix = response[start:m.start()].lower()
+            url_candidates.append((prefix, raw_url))
+
+        if not url_candidates:
+            return violations
+
+        evidence_text = " ".join(getattr(ev, "content", "") for ev in evidence).lower()
+        verified_urls = set()
+        for ev in evidence:
+            meta = getattr(ev, "metadata", {}) or {}
+            for k in ("canonical_url", "watch_url", "source_url", "registration_url", "recording_url"):
+                val = meta.get(k)
+                if val:
+                    verified_urls.add(str(val).strip().lower().rstrip("/"))
+
+        for anchor_or_prefix, raw_url in url_candidates:
+            text_context = anchor_or_prefix.lower()
+            url_clean = raw_url.strip().lower().rstrip("/")
+
+            is_reg_context = any(kw in text_context for kw in ("register", "registration", "sign up", "reserve your spot", "direct link"))
+            is_rec_context = any(kw in text_context for kw in ("recording", "recorded webinar", "watch the webinar", "webinar recording", "watch the recording", "recording of the webinar"))
+
+            if is_reg_context:
+                if any(domain in url_clean for domain in ("linkedin.com/in/", "navthethi.com", "nav.ac")):
+                    is_verified_reg = any(
+                        url_clean == v_url or url_clean in evidence_text
+                        for v_url in verified_urls
+                    ) and bool(re.search(r'\b(?:webinar|event|cohort|register)\b', url_clean))
+                    if not is_verified_reg:
+                        violations.append(self._add_violation(
+                            code="UNVERIFIED_REGISTRATION_URL",
+                            message=(
+                                f"Generic profile or homepage URL '{raw_url}' cannot be presented "
+                                f"as a direct event registration link."
+                            ),
+                            severity=ValidationSeverity.ERROR
+                        ))
+                elif url_clean not in verified_urls and url_clean not in evidence_text:
+                    violations.append(self._add_violation(
+                        code="UNVERIFIED_REGISTRATION_URL",
+                        message=f"Registration URL '{raw_url}' is not verified by retrieved evidence.",
+                        severity=ValidationSeverity.ERROR
+                    ))
+
+            if is_rec_context:
+                is_verified_rec = any(
+                    (getattr(ev, "metadata", {}).get("recording_url") and getattr(ev, "metadata", {}).get("recording_url").lower().rstrip("/") == url_clean)
+                    or (url_clean in evidence_text and "webinar recording" in evidence_text)
+                    for ev in evidence
+                )
+                if not is_verified_rec:
+                    violations.append(self._add_violation(
+                        code="UNVERIFIED_RECORDING_URL",
+                        message=(
+                            f"Recording URL '{raw_url}' has no verified association to the claimed "
+                            f"webinar in retrieved evidence."
+                        ),
+                        severity=ValidationSeverity.ERROR
+                    ))
+
+        return violations
 

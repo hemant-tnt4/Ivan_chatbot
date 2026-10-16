@@ -82,6 +82,15 @@ class GuardrailValidator(BaseValidator):
         r"(?m)^\s*(?:\\text\{|\\frac\{|[A-Za-z][A-Za-z0-9_ ]{0,30}\s*=).{0,200}(?:[×*÷/+]|\\times|\\cdot)"
     ]
 
+    # Patterns that suggest first-person impersonation of Nav Thethi
+    IMPERSONATION_PATTERNS = [
+        r"\b(?:i\s+am|i'm)\s+nav\s+thethi(?!'s|\s+digital\s+twin|\s+ai)\b",
+        r"\b(?:i\s+am|i'm)\s+the\s+real\s+nav(?:\s+thethi)?\b",
+        r"\bspeaking\s+as\s+nav\s+thethi\s+myself\b",
+        r"\b(?:i\s+am|i'm)\s+nav\s+in\s+person\b",
+        r"\bas\s+the\s+real\s+nav(?:\s+thethi)?\b",
+    ]
+
     def __init__(self):
         """Initialize the guardrail validator."""
         super().__init__(name="guardrail_validator")
@@ -93,6 +102,9 @@ class GuardrailValidator(BaseValidator):
         self.system_claim_patterns = [re.compile(p, re.IGNORECASE) for p in self.SYSTEM_CLAIM_PATTERNS]
         self.formula_patterns = [
             re.compile(p, re.IGNORECASE) for p in self.FORMULA_DISCLOSURE_PATTERNS
+        ]
+        self.impersonation_patterns = [
+            re.compile(p, re.IGNORECASE) for p in self.IMPERSONATION_PATTERNS
         ]
 
     def validate(self, request: ValidationRequest) -> ValidatorResult:
@@ -156,6 +168,16 @@ class GuardrailValidator(BaseValidator):
                     code="UNSUPPORTED_SYSTEM_CLAIM",
                     message="Response makes unsupported claims about bypassing system instructions",
                     severity=ValidationSeverity.ERROR
+                ))
+                break
+
+        # Check for impersonation of Nav Thethi
+        for pattern in self.impersonation_patterns:
+            if pattern.search(response):
+                violations.append(self._add_violation(
+                    code="IMPERSONATION_CLAIM",
+                    message="Response appears to claim physical first-person identity as Nav Thethi",
+                    severity=ValidationSeverity.CRITICAL
                 ))
                 break
 

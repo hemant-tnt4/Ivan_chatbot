@@ -113,5 +113,7 @@ class QAPipelineMetadata(BaseModel):
     retrieval_metadata: Optional[Dict[str, Any]] = None
     retrieved_evidence_debug: Optional[list[Dict[str, Any]]] = None
     validation_summary: Optional[Dict[str, Any]] = None
+    lead_intent_state: Optional[str] = None
+    objection_active: bool = False
     error_stage: Optional[str] = None
     error_message: Optional[str] = None
