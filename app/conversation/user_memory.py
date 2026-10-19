@@ -1,0 +1,190 @@
+"""Session-scoped long-term user facts, separate from conversation transcripts."""
+
+import re
+from typing import Any, Dict, Optional
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models import UserMemoryModel
+
+
+_NAME_PATTERN = re.compile(
+    r"\b(?:my name is|call me|i am|i'm)\s+"
+    r"([A-Z][A-Za-z'’-]*(?:\s+[A-Z][A-Za-z'’-]*){0,2})",
+    re.IGNORECASE
+)
+_COMPANY_PATTERN = re.compile(
+    r"\b(?:i work at|i work for|my company is|i represent)\s+"
+    r"([A-Za-z0-9][A-Za-z0-9&'’-]*(?:\s+[A-Za-z0-9][A-Za-z0-9&'’-]*){0,5})",
+    re.IGNORECASE
+)
+_EMAIL_PATTERN = re.compile(
+    r"\b(?:my email is|email is|reach me at|contact me at)\s+([A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,})\b",
+    re.IGNORECASE
+)
+_PHONE_PATTERN = re.compile(
+    r"\b(?:my phone is|my phone number is|phone is|call me at|reach me at)\s+(\+?\d[\d\s().-]{5,}\d)\b",
+    re.IGNORECASE
+)
+_PREFERENCE_PATTERN = re.compile(
+    r"\b(?:i prefer|i like|please use|please keep)\s+([^.!?\n]{2,160})",
+    re.IGNORECASE
+)
+
+
+_INVALID_NAME_WORDS = re.compile(
+    r"\b(?:"
+    r"not|no|never|just|so|very|really|also|still|already|none|"
+    r"satisfied|unsatisfied|statisified|convinced|unconvinced|skeptical|disagree|agree|"
+    r"disappointed|happy|unhappy|sure|clear|confused|asking|wondering|trying|looking|"
+    r"ready|interested|ivan|here|writing|reaching|schedule|booking|"
+    r"good|bad|fine|okay|ok|help|helping|working|talking|saying|thinking"
+    r")\b",
+    re.IGNORECASE
+)
+
+
+def extract_stable_user_facts(message: str) -> Dict[str, Any]:
+    """Extract only explicit name, company, email, phone, and response-style preference statements."""
+    facts: Dict[str, Any] = {}
+
+    name = _NAME_PATTERN.search(message)
+    if name:
+        cand = name.group(1).strip()
+        first_word = cand.lower().split()[0] if cand.split() else ""
+        if (
+            first_word not in ("not", "no", "never", "just", "so", "very", "really", "also", "still", "already", "none")
+            and not _INVALID_NAME_WORDS.search(cand)
+        ):
+            facts["name"] = cand
+
+    company = _COMPANY_PATTERN.search(message)
+    if company:
+        facts["company"] = company.group(1).strip().rstrip(",")
+
+    email = _EMAIL_PATTERN.search(message)
+    if email:
+        facts["email"] = email.group(1).strip()
+
+    phone = _PHONE_PATTERN.search(message)
+    if phone:
+        facts["phone"] = phone.group(1).strip()
+
+    preference = _PREFERENCE_PATTERN.search(message)
+    if preference:
+        facts["preference"] = preference.group(1).strip().rstrip(",")
+
+    return facts
+
+
+class UserMemoryService:
+    def __init__(self, session: AsyncSession):
+        self.session = session
+
+    async def get_memory(
+        self,
+        session_token_hash: str,
+        user_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Read facts only for the owning session and, when present, matching user."""
+        statement = select(UserMemoryModel).where(
+            UserMemoryModel.session_token_hash == session_token_hash
+        )
+        if user_id is not None:
+            statement = statement.where(UserMemoryModel.user_id == user_id)
+        result = await self.session.execute(statement)
+        memory = result.scalar_one_or_none()
+        if memory is None:
+            return {}
+        if memory.user_id is not None and memory.user_id != user_id:
+            return {}
+        return dict(memory.memory_data)
+
+    async def remember_facts(
+        self,
+        session_token_hash: str,
+        facts: Dict[str, Any],
+        user_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Merge explicit dictionary of facts into this session's separate memory record."""
+        if not session_token_hash or not facts:
+            return {}
+        statement = select(UserMemoryModel).where(
+            UserMemoryModel.session_token_hash == session_token_hash
+        )
+        if user_id is not None:
+            statement = statement.where(UserMemoryModel.user_id == user_id)
+        result = await self.session.execute(statement)
+        memory = result.scalar_one_or_none()
+
+        if memory is None:
+            other_identity = await self.session.execute(
+                select(UserMemoryModel.session_token_hash).where(
+                    UserMemoryModel.session_token_hash == session_token_hash
+                )
+            )
+            if other_identity.scalar_one_or_none() is not None:
+                return {}
+            memory = UserMemoryModel(
+                session_token_hash=session_token_hash,
+                user_id=user_id,
+                memory_data={}
+            )
+            self.session.add(memory)
+            await self.session.flush()
+
+        if memory.user_id is not None and memory.user_id != user_id:
+            return {}
+
+        clean_facts = {k: v for k, v in facts.items() if v is not None and str(v).strip()}
+        if clean_facts:
+            memory.memory_data = {**memory.memory_data, **clean_facts}
+            if user_id is not None:
+                memory.user_id = user_id
+            await self.session.flush()
+
+        return dict(memory.memory_data)
+
+    async def remember_from_message(
+        self,
+        session_token_hash: str,
+        message: str,
+        user_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Merge explicit stable facts into this session's separate memory record."""
+        statement = select(UserMemoryModel).where(
+            UserMemoryModel.session_token_hash == session_token_hash
+        )
+        if user_id is not None:
+            statement = statement.where(UserMemoryModel.user_id == user_id)
+        result = await self.session.execute(statement)
+        memory = result.scalar_one_or_none()
+
+        if memory is None:
+            other_identity = await self.session.execute(
+                select(UserMemoryModel.session_token_hash).where(
+                    UserMemoryModel.session_token_hash == session_token_hash
+                )
+            )
+            if other_identity.scalar_one_or_none() is not None:
+                return {}
+            memory = UserMemoryModel(
+                session_token_hash=session_token_hash,
+                user_id=user_id,
+                memory_data={}
+            )
+            self.session.add(memory)
+            await self.session.flush()
+
+        if memory.user_id is not None and memory.user_id != user_id:
+            return {}
+
+        facts = extract_stable_user_facts(message)
+        if facts:
+            memory.memory_data = {**memory.memory_data, **facts}
+            if user_id is not None:
+                memory.user_id = user_id
+            await self.session.flush()
+
+        return dict(memory.memory_data)
