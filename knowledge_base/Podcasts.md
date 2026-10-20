@@ -72,7 +72,7 @@ The Nav Thethi Show
 
  The gap between corporate ambition and true operational yield is where modern leadership is tested. The Nav Thethi Show serves as a premier destination where host Nav Thethi sits down with the world’s most influential C-suite leaders, enterprise board members, and corporate visionaries to dissect the raw ground realities of modern business.
 
-https://www.youtube.com/watch?v=5SCFlMpBbPQ
+(Channel Teaser: [The Nav Thethi Show Teaser](https://www.youtube.com/watch?v=5SCFlMpBbPQ) — Note: This is an introductory 2-minute channel teaser/trailer, not a full podcast episode)
 
  We pull back the curtain on prevailing boardroom myths to deconstruct the actual personal decisions, predictive judgment, and definitive actions required to drive genuine business strategy and AI transformation.
 

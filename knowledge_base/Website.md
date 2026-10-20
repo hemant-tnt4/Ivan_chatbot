@@ -10100,7 +10100,7 @@ https://www.youtube.com/watch?v=8P4Zq3NMndI
 
   The Core Focus:  Confronting the 15,505 product MarTech explosion and 0.79% flatline growth. This panel establishes top-down macro blueprints, introduces the AI Utility Function to reclassify data as strategic capital, and maps the transition to a 70% project-driven economy.
 
-  Watch the Episode 1 on YouTube >>
+  (Note: This executive live audit panel is part of the Future of the C-Suite series. Recordings and video discourse are hosted on the official [Maturity Code on YouTube](https://www.youtube.com/@MaturityCode/) channel; no standalone individual episode link is published.)
 
  Episode 2: The Integration Mandate (August 18, 2026)
 
