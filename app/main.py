@@ -25,6 +25,8 @@ async def lifespan(app: FastAPI):
     setup_logging()
     validate_auth_configuration()
     logger.info(f"Starting {settings.PROJECT_NAME} in environment: {settings.ENVIRONMENT}")
+    from app.db.init_db import initialize_database_and_seed
+    await initialize_database_and_seed()
     yield
     logger.info("Shutting down application...")
 
