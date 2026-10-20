@@ -311,7 +311,7 @@ function renderInlineMarkdown(escapedText) {
 
     // 1. Protect inline code spans: `code`
     let processed = escapedText.replace(/`([^`\n]+)`/g, (match, codeContent) => {
-        const token = `___TOKEN_${tokens.length}___`;
+        const token = `@@@TOKEN_${tokens.length}@@@`;
         tokens.push(`<code>${codeContent}</code>`);
         return token;
     });
@@ -322,7 +322,7 @@ function renderInlineMarkdown(escapedText) {
         const safeUrl = sanitizeUrl(decodedUrl);
         if (safeUrl) {
             const escapedSafeUrl = escapeHtml(safeUrl);
-            const token = `___TOKEN_${tokens.length}___`;
+            const token = `@@@TOKEN_${tokens.length}@@@`;
             tokens.push(`<a href="${escapedSafeUrl}" target="_blank" rel="noopener noreferrer">${anchorText}</a>`);
             return token;
         }
@@ -335,7 +335,7 @@ function renderInlineMarkdown(escapedText) {
         const safeUrl = sanitizeUrl(decodedUrl);
         if (safeUrl) {
             const escapedSafeUrl = escapeHtml(safeUrl);
-            const token = `___TOKEN_${tokens.length}___`;
+            const token = `@@@TOKEN_${tokens.length}@@@`;
             tokens.push(`<a href="${escapedSafeUrl}" target="_blank" rel="noopener noreferrer">${escapedSafeUrl}</a>`);
             return token;
         }
@@ -356,7 +356,7 @@ function renderInlineMarkdown(escapedText) {
         const safeUrl = sanitizeUrl(decodedUrl);
         if (safeUrl) {
             const escapedSafeUrl = escapeHtml(safeUrl);
-            const token = `___TOKEN_${tokens.length}___`;
+            const token = `@@@TOKEN_${tokens.length}@@@`;
             tokens.push(`<a href="${escapedSafeUrl}" target="_blank" rel="noopener noreferrer">${escapedSafeUrl}</a>`);
             return `${prefix}${token}${trailingPunct}`;
         }
@@ -376,7 +376,7 @@ function renderInlineMarkdown(escapedText) {
 
     // 8. Restore protected tokens
     for (let i = 0; i < tokens.length; i++) {
-        processed = processed.replace(`___TOKEN_${i}___`, tokens[i]);
+        processed = processed.replace(`@@@TOKEN_${i}@@@`, tokens[i]);
     }
 
     return processed;
