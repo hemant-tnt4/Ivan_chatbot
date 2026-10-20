@@ -24,6 +24,23 @@ class Settings(BaseSettings):
     POSTGRES_DB: str = "ai_engine_db"
     DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres_password@localhost:5432/ai_engine_db"
 
+    @field_validator("DATABASE_URL", mode="before")
+    @classmethod
+    def assemble_database_url(cls, v: Optional[str]) -> str:
+        if not v or not isinstance(v, str):
+            return v
+        v = v.strip()
+        if v.startswith("postgres://"):
+            v = v.replace("postgres://", "postgresql+asyncpg://", 1)
+        elif v.startswith("postgresql://") and not v.startswith("postgresql+asyncpg://"):
+            v = v.replace("postgresql://", "postgresql+asyncpg://", 1)
+        if "sslmode=" in v:
+            v = v.replace("sslmode=require", "ssl=require")
+            v = v.replace("sslmode=prefer", "ssl=prefer")
+            v = v.replace("sslmode=disable", "ssl=disable")
+            v = v.replace("sslmode=no-verify", "ssl=prefer")
+        return v
+
     # LLM Gateway
     OPENROUTER_API_KEY: SecretStr = SecretStr("")
     OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
