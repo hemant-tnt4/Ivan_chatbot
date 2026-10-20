@@ -13,6 +13,7 @@ from app.api.v1.appointments import router as appointments_router
 from app.api.v1.dependencies import validate_auth_configuration
 from app.api.v1.health import router as health_router
 from app.conversation_ai.router import router as ghl_router
+from app.admin.router import router as admin_router
 from app.core.config import settings
 from app.core.exceptions import AIEngineException
 from app.core.logging import logger, setup_logging
@@ -64,6 +65,7 @@ app.include_router(chat_router, prefix="/api/v1")
 app.include_router(crawl_router, prefix="/api/v1")
 app.include_router(appointments_router, prefix="/api/v1")
 app.include_router(ghl_router, prefix="/api/v1")
+app.include_router(admin_router, prefix="/api/v1")
 
 # Serve static frontend files
 frontend_path = Path(__file__).parent.parent / "frontend"
@@ -81,11 +83,32 @@ if frontend_path.exists():
             }
         )
 
+# Serve admin panel static files
+admin_panel_path = Path(__file__).parent.parent / "admin_panel"
+if admin_panel_path.exists():
+    app.mount("/admin-panel/static", StaticFiles(directory=str(admin_panel_path)), name="admin_panel_static")
+
+    @app.get("/admin-panel")
+    @app.get("/admin-panel/")
+    async def serve_admin_panel():
+        return FileResponse(
+            str(admin_panel_path / "index.html"),
+            headers={
+                "Cache-Control": "no-cache, no-store, must-revalidate",
+                "Pragma": "no-cache",
+                "Expires": "0",
+            }
+        )
+
 
 @app.middleware("http")
 async def add_static_no_cache_headers(request: Request, call_next):
     response = await call_next(request)
-    if request.url.path.startswith("/static/") or request.url.path == "/":
+    if (
+        request.url.path.startswith("/static/")
+        or request.url.path == "/"
+        or request.url.path.startswith("/admin-panel")
+    ):
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"

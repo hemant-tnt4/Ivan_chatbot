@@ -79,6 +79,7 @@ class Settings(BaseSettings):
     # a WARNING on startup).  Never set in production.                    #
     # ------------------------------------------------------------------ #
     IVAN_API_KEY: SecretStr = SecretStr("")
+    ADMIN_JWT_SECRET: SecretStr = SecretStr("")
 
     # When true AND ENVIRONMENT == "development": skip X-Ivan-API-Key check.
     IVAN_AUTH_DISABLED: bool = False
