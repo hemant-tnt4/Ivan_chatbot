@@ -79,6 +79,9 @@ from app.admin.schemas import (
     ChunkExclusionTargetItem,
     ChunkItem,
     ChunkListResponse,
+    ChunkQuickCorrectRequest,
+    ChunkQuickCorrectResponse,
+    ChunkQuickExcludeRequest,
     ChunkUpdateRequest,
     ConversationDetailResponse,
     ConversationListItem,
@@ -92,19 +95,26 @@ from app.admin.schemas import (
     ExclusionCreateRequest,
     ExclusionReassignRequest,
     KBStatsResponse,
+    MessageDirectCorrectRequest,
+    MessageDirectCorrectResponse,
+    MessageEvaluationCreateRequest,
+    MessageEvaluationResponse,
     ReindexResponse,
 )
 from app.core.logging import logger
 from app.db.models import (
     AdminAuditLogModel,
     AdminUserModel,
+    ChunkCorrectionModel,
     ChunkExclusionModel,
     ChunkExclusionTargetModel,
     ConversationModel,
     DocumentChunkModel,
     DocumentModel,
+    MessageEvaluationModel,
     MessageModel,
 )
+from app.exclusion.hashing import calculate_content_hash
 from app.exclusion.service import (
     confirm_exclusion,
     create_exclusion,
@@ -113,6 +123,8 @@ from app.exclusion.service import (
     verify_and_update_is_excluded,
 )
 from app.db.session import get_db_session
+from app.retrieval.embeddings import get_embedding_service
+
 
 router = APIRouter(prefix="/admin", tags=["Admin Panel"])
 
@@ -698,10 +710,134 @@ async def delete_chunk(
     logger.info(f"Admin '{user.username}' deleted chunk {chunk_id}")
 
 
+@router.post("/kb/chunks/{chunk_id}/quick-correct", response_model=ChunkQuickCorrectResponse)
+async def quick_correct_chunk(
+    chunk_id: uuid.UUID,
+    body: ChunkQuickCorrectRequest,
+    user: AdminUserModel = Depends(_require_admin_role),
+    db: AsyncSession = Depends(get_db_session),
+) -> ChunkQuickCorrectResponse:
+    """
+    In-place correction and re-embedding of a knowledge chunk.
+    Recalculates tokens, generates fresh vector embedding, updates database,
+    registers correction history in chunk_corrections, and optionally syncs the markdown file on disk.
+    """
+    chunk = await _get_chunk_or_404(db, chunk_id)
+    doc = await _get_doc_or_404(db, chunk.document_id)
+
+    old_content = chunk.content
+    old_hash = calculate_content_hash(old_content)
+    new_hash = calculate_content_hash(body.new_content)
+
+    # 1. Recount tokens
+    try:
+        from app.core.token_counter import get_token_counter
+        token_counter = get_token_counter()
+        new_tokens = token_counter.count_tokens(body.new_content)
+    except Exception:
+        new_tokens = len(body.new_content.split())
+
+    # 2. Generate new vector embedding
+    embedding_service = get_embedding_service()
+    try:
+        new_embedding = await embedding_service.embed_text(body.new_content)
+    except Exception as exc:
+        logger.error(f"Failed to generate embedding for corrected chunk {chunk_id}: {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to generate vector embedding: {str(exc)}"
+        )
+
+    # 3. Update database chunk record
+    chunk.content = body.new_content
+    chunk.token_count = new_tokens
+    chunk.embedding = new_embedding
+    chunk.is_excluded = False
+
+    # 4. Record correction history
+    existing_corr = (
+        await db.execute(
+            select(ChunkCorrectionModel).where(
+                ChunkCorrectionModel.document_name == doc.name,
+                ChunkCorrectionModel.content_hash == old_hash,
+                ChunkCorrectionModel.status == "active",
+            )
+        )
+    ).scalar_one_or_none()
+
+    if existing_corr:
+        existing_corr.corrected_content = body.new_content
+        existing_corr.created_by = user.id
+    else:
+        correction = ChunkCorrectionModel(
+            id=uuid.uuid4(),
+            document_name=doc.name,
+            heading_path=chunk.heading_path,
+            content_hash=old_hash,
+            corrected_content=body.new_content,
+            status="active",
+            created_by=user.id,
+        )
+        db.add(correction)
+    await db.commit()
+
+    # 5. Optional disk synchronization
+    disk_file_synced = False
+    if body.sync_disk_file:
+        try:
+            kb_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "knowledge_base"))
+            file_path = os.path.join(kb_dir, doc.name)
+            if os.path.exists(file_path):
+                with open(file_path, "r", encoding="utf-8") as f:
+                    file_text = f.read()
+
+                if old_content in file_text:
+                    file_text = file_text.replace(old_content, body.new_content, 1)
+                    with open(file_path, "w", encoding="utf-8") as f:
+                        f.write(file_text)
+                    disk_file_synced = True
+                else:
+                    logger.warning(f"Could not locate exact chunk snippet in {file_path} for disk synchronization.")
+        except Exception as exc:
+            logger.error(f"Disk file synchronization warning for {doc.name}: {exc}")
+
+    # 6. Audit log
+    await _log_audit(
+        db,
+        user,
+        action="chunk.quick_correct",
+        target_type="chunk",
+        target_id=str(chunk_id),
+        details={
+            "document_name": doc.name,
+            "heading_path": chunk.heading_path,
+            "old_hash": old_hash,
+            "new_hash": new_hash,
+            "old_tokens": chunk.token_count,
+            "new_tokens": new_tokens,
+            "disk_synced": disk_file_synced,
+            "reason": body.reason,
+        },
+    )
+
+    logger.info(f"Admin '{user.username}' quick-corrected and re-embedded chunk {chunk_id} in '{doc.name}'")
+
+    return ChunkQuickCorrectResponse(
+        success=True,
+        chunk_id=chunk.id,
+        document_name=doc.name,
+        token_count=new_tokens,
+        content_hash=new_hash,
+        disk_file_synced=disk_file_synced,
+        message="Chunk successfully updated and re-embedded into vector database. Chatbot retrieval updated.",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Crawl trigger (runs directly via WebCrawlerService)
 # ---------------------------------------------------------------------------
 @router.post("/kb/crawl", status_code=status.HTTP_200_OK)
+
 async def admin_crawl(
     body: dict,
     user: AdminUserModel = Depends(_require_admin_role),
@@ -1021,7 +1157,9 @@ async def get_conversation(
     conv = (
         await db.execute(
             select(ConversationModel)
-            .options(selectinload(ConversationModel.messages))
+            .options(
+                selectinload(ConversationModel.messages).selectinload(MessageModel.evaluations)
+            )
             .where(ConversationModel.id == conv_id)
         )
     ).scalar_one_or_none()
@@ -1036,6 +1174,21 @@ async def get_conversation(
             content=m.content,
             msg_metadata=m.msg_metadata or {},
             created_at=m.created_at,
+            evaluations=[
+                MessageEvaluationResponse(
+                    id=e.id,
+                    conversation_id=e.conversation_id,
+                    message_id=e.message_id,
+                    admin_user_id=e.admin_user_id,
+                    is_helpful=e.is_helpful,
+                    reason=e.reason,
+                    notes=e.notes,
+                    metadata=e.eval_metadata or {},
+                    created_at=e.created_at,
+                    updated_at=e.updated_at,
+                )
+                for e in (m.evaluations or [])
+            ],
         )
         for m in sorted(conv.messages, key=lambda x: x.created_at)
     ]
@@ -1083,6 +1236,347 @@ async def delete_conversation(
     )
 
     return {"success": True, "message": f"Conversation session '{session_id}' deleted successfully."}
+
+
+# ---------------------------------------------------------------------------
+# Message Evaluations & Active Learning Feedback
+# ---------------------------------------------------------------------------
+@router.post("/messages/{message_id}/evaluation", response_model=MessageEvaluationResponse)
+async def evaluate_message(
+    message_id: uuid.UUID,
+    body: MessageEvaluationCreateRequest,
+    user: AdminUserModel = Depends(_require_admin),
+    db: AsyncSession = Depends(get_db_session),
+) -> MessageEvaluationResponse:
+    """
+    Submit administrator feedback (👍 / 👎) for an assistant message response.
+    Upserts feedback record into message_evaluations and logs an audit trail.
+    """
+    msg = (
+        await db.execute(select(MessageModel).where(MessageModel.id == message_id))
+    ).scalar_one_or_none()
+    if not msg:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found")
+
+    existing = (
+        await db.execute(
+            select(MessageEvaluationModel).where(
+                MessageEvaluationModel.message_id == message_id,
+                MessageEvaluationModel.admin_user_id == user.id,
+            )
+        )
+    ).scalar_one_or_none()
+
+    if existing:
+        existing.is_helpful = body.is_helpful
+        existing.reason = body.reason
+        existing.notes = body.notes
+        existing.eval_metadata = body.metadata or {}
+        existing.updated_at = func.now()
+        evaluation = existing
+    else:
+        evaluation = MessageEvaluationModel(
+            id=uuid.uuid4(),
+            conversation_id=body.conversation_id or msg.conversation_id,
+            message_id=message_id,
+            admin_user_id=user.id,
+            is_helpful=body.is_helpful,
+            reason=body.reason,
+            notes=body.notes,
+            eval_metadata=body.metadata or {},
+        )
+        db.add(evaluation)
+
+    await db.commit()
+    await db.refresh(evaluation)
+
+    await _log_audit(
+        db,
+        user,
+        action="message.evaluate",
+        target_type="message",
+        target_id=str(message_id),
+        details={
+            "is_helpful": body.is_helpful,
+            "reason": body.reason,
+            "conversation_id": str(msg.conversation_id),
+        },
+    )
+
+    return MessageEvaluationResponse(
+        id=evaluation.id,
+        conversation_id=evaluation.conversation_id,
+        message_id=evaluation.message_id,
+        admin_user_id=evaluation.admin_user_id,
+        is_helpful=evaluation.is_helpful,
+        reason=evaluation.reason,
+        notes=evaluation.notes,
+        metadata=evaluation.eval_metadata or {},
+        created_at=evaluation.created_at,
+        updated_at=evaluation.updated_at,
+    )
+
+
+@router.get("/messages/{message_id}/evaluation", response_model=Optional[MessageEvaluationResponse])
+async def get_message_evaluation(
+    message_id: uuid.UUID,
+    user: AdminUserModel = Depends(_require_admin),
+    db: AsyncSession = Depends(get_db_session),
+) -> Optional[MessageEvaluationResponse]:
+    """Retrieve existing evaluation for a message submitted by the active user."""
+    evaluation = (
+        await db.execute(
+            select(MessageEvaluationModel).where(
+                MessageEvaluationModel.message_id == message_id,
+                MessageEvaluationModel.admin_user_id == user.id,
+            )
+        )
+    ).scalar_one_or_none()
+
+    if not evaluation:
+        return None
+
+    return MessageEvaluationResponse(
+        id=evaluation.id,
+        conversation_id=evaluation.conversation_id,
+        message_id=evaluation.message_id,
+        admin_user_id=evaluation.admin_user_id,
+        is_helpful=evaluation.is_helpful,
+        reason=evaluation.reason,
+        notes=evaluation.notes,
+        metadata=evaluation.eval_metadata or {},
+        created_at=evaluation.created_at,
+        updated_at=evaluation.updated_at,
+    )
+
+
+def _resolve_primary_chunk_info(
+    bot_content: str,
+    corrected_answer: str,
+    retrieved_chunks: list[dict],
+) -> list[dict]:
+    """Rank candidate chunks by hybrid relevance to bot response and corrected answer."""
+    def get_terms(text: str) -> set[str]:
+        words = re.findall(r"\b[a-zA-Z0-9_-]{3,}\b", text.lower())
+        stopwords = {
+            "the", "and", "for", "with", "that", "this", "from", "are", "was", "were",
+            "have", "has", "had", "can", "could", "would", "should", "will", "you", "your",
+            "about", "what", "which", "when", "where", "who", "whom", "how", "all", "any",
+        }
+        return {w for w in words if w not in stopwords}
+
+    target_terms = get_terms(bot_content) | get_terms(corrected_answer)
+
+    def score_chunk(c: dict) -> float:
+        chunk_text = c.get("content", "")
+        chunk_terms = get_terms(chunk_text)
+        overlap = len(target_terms & chunk_terms) / len(target_terms) if target_terms else 0.0
+        sim = float(c.get("similarity_score") or 0.5)
+        return (0.6 * overlap) + (0.4 * sim)
+
+    return sorted(retrieved_chunks, key=score_chunk, reverse=True)
+
+
+@router.post("/messages/{message_id}/direct-correct", response_model=MessageDirectCorrectResponse)
+async def direct_correct_message(
+    message_id: uuid.UUID,
+    body: MessageDirectCorrectRequest,
+    user: AdminUserModel = Depends(_require_admin_role),
+    db: AsyncSession = Depends(get_db_session),
+) -> MessageDirectCorrectResponse:
+    """
+    Approach 1: One-Box Direct Answer Correction & In-Place Retraining.
+    Auto-resolves the primary responsible knowledge chunk from message provenance,
+    updates the chunk content in-place, regenerates vector embedding in PostgreSQL HNSW index,
+    synchronizes disk markdown file, logs the evaluation, and records the audit trail.
+    """
+    msg = (
+        await db.execute(select(MessageModel).where(MessageModel.id == message_id))
+    ).scalar_one_or_none()
+    if not msg:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found")
+
+    metadata = msg.msg_metadata or {}
+    retrieved_chunks = metadata.get("retrieved_chunks", [])
+    if not retrieved_chunks:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This message has no retrieved knowledge chunks recorded in provenance metadata.",
+        )
+
+    # 1. Rank candidate chunks using hybrid lexical n-gram and vector similarity scoring
+    ranked_chunks = _resolve_primary_chunk_info(
+        bot_content=msg.content or "",
+        corrected_answer=body.corrected_answer,
+        retrieved_chunks=retrieved_chunks,
+    )
+
+    # 2. Locate the primary chunk in PostgreSQL document_chunks
+    primary_chunk: Optional[DocumentChunkModel] = None
+    for cand in ranked_chunks:
+        cid_str = cand.get("chunk_id")
+        if not cid_str:
+            continue
+        try:
+            cand_uuid = uuid.UUID(str(cid_str))
+        except (ValueError, TypeError):
+            continue
+
+        c_model = (
+            await db.execute(select(DocumentChunkModel).where(DocumentChunkModel.id == cand_uuid))
+        ).scalar_one_or_none()
+        if c_model:
+            primary_chunk = c_model
+            break
+
+    if not primary_chunk:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Could not find any of the retrieved chunks in the database (they may have been deleted).",
+        )
+
+    doc = await _get_doc_or_404(db, primary_chunk.document_id)
+    old_content = primary_chunk.content
+    old_hash = calculate_content_hash(old_content)
+    new_hash = calculate_content_hash(body.corrected_answer)
+
+    # 3. Recount tokens
+    try:
+        from app.core.token_counter import get_token_counter
+        token_counter = get_token_counter()
+        new_tokens = token_counter.count_tokens(body.corrected_answer)
+    except Exception:
+        new_tokens = len(body.corrected_answer.split())
+
+    # 4. Generate fresh 1536-dimensional vector embedding
+    embedding_service = get_embedding_service()
+    try:
+        new_embedding = await embedding_service.embed_text(body.corrected_answer)
+    except Exception as exc:
+        logger.error(f"Failed to generate embedding for corrected answer: {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to generate vector embedding: {str(exc)}",
+        )
+
+    # 5. In-Place Update in document_chunks (Zero-Conflict Guarantee: exact same row ID)
+    primary_chunk.content = body.corrected_answer
+    primary_chunk.token_count = new_tokens
+    primary_chunk.embedding = new_embedding
+    primary_chunk.is_excluded = False
+
+    # 6. Upsert ChunkCorrectionModel
+    existing_corr = (
+        await db.execute(
+            select(ChunkCorrectionModel).where(
+                ChunkCorrectionModel.document_name == doc.name,
+                ChunkCorrectionModel.content_hash == old_hash,
+                ChunkCorrectionModel.status == "active",
+            )
+        )
+    ).scalar_one_or_none()
+
+    if existing_corr:
+        existing_corr.corrected_content = body.corrected_answer
+        existing_corr.created_by = user.id
+    else:
+        correction = ChunkCorrectionModel(
+            id=uuid.uuid4(),
+            document_name=doc.name,
+            heading_path=primary_chunk.heading_path,
+            content_hash=old_hash,
+            corrected_content=body.corrected_answer,
+            status="active",
+            created_by=user.id,
+        )
+        db.add(correction)
+
+    # 7. Upsert MessageEvaluationModel (negative feedback recording the correction)
+    eval_record = (
+        await db.execute(
+            select(MessageEvaluationModel).where(
+                MessageEvaluationModel.message_id == message_id,
+                MessageEvaluationModel.admin_user_id == user.id,
+            )
+        )
+    ).scalar_one_or_none()
+
+    eval_metadata = {
+        "direct_corrected": True,
+        "primary_chunk_id": str(primary_chunk.id),
+        "document_name": doc.name,
+        "heading_path": primary_chunk.heading_path,
+    }
+
+    if eval_record:
+        eval_record.is_helpful = False
+        eval_record.reason = body.issue_category or "direct_correction"
+        eval_record.notes = body.notes or f"Corrected primary chunk in {doc.name}"
+        eval_record.eval_metadata = eval_metadata
+        eval_record.updated_at = func.now()
+    else:
+        eval_record = MessageEvaluationModel(
+            id=uuid.uuid4(),
+            conversation_id=body.conversation_id or msg.conversation_id,
+            message_id=message_id,
+            admin_user_id=user.id,
+            is_helpful=False,
+            reason=body.issue_category or "direct_correction",
+            notes=body.notes or f"Corrected primary chunk in {doc.name}",
+            eval_metadata=eval_metadata,
+        )
+        db.add(eval_record)
+
+    await db.commit()
+
+    # 8. Synchronize source Markdown file on disk
+    disk_file_synced = False
+    if body.sync_disk_file:
+        try:
+            kb_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "knowledge_base"))
+            file_path = os.path.join(kb_dir, doc.name)
+            if os.path.exists(file_path):
+                with open(file_path, "r", encoding="utf-8") as f:
+                    file_text = f.read()
+
+                if old_content in file_text:
+                    file_text = file_text.replace(old_content, body.corrected_answer, 1)
+                    with open(file_path, "w", encoding="utf-8") as f:
+                        f.write(file_text)
+                    disk_file_synced = True
+                else:
+                    logger.warning(f"Could not locate exact chunk snippet in {file_path} for disk synchronization.")
+        except Exception as exc:
+            logger.error(f"Disk file synchronization warning for {doc.name}: {exc}")
+
+    # 9. Audit Logging
+    await _log_audit(
+        db,
+        user,
+        action="message.direct_correct",
+        target_type="message",
+        target_id=str(message_id),
+        details={
+            "chunk_id": str(primary_chunk.id),
+            "document_name": doc.name,
+            "heading_path": primary_chunk.heading_path,
+            "token_count": new_tokens,
+            "disk_file_synced": disk_file_synced,
+        },
+    )
+
+    return MessageDirectCorrectResponse(
+        success=True,
+        message_id=message_id,
+        chunk_id=primary_chunk.id,
+        document_name=doc.name,
+        heading_path=primary_chunk.heading_path,
+        token_count=new_tokens,
+        content_hash=new_hash,
+        disk_file_synced=disk_file_synced,
+        message=f"Primary chunk in '{doc.name}' updated and retrained in-place. Vector index refreshed.",
+    )
+
 
 
 # ---------------------------------------------------------------------------
@@ -1378,4 +1872,59 @@ async def admin_clear_orphaned_exclusion(
 
     exclusion = await _get_exclusion_or_404(db, exclusion.id)
     return _exclusion_to_item(exclusion)
+
+
+@router.post("/kb/chunks/{chunk_id}/quick-exclude", response_model=ChunkExclusionItem)
+async def quick_exclude_chunk(
+    chunk_id: uuid.UUID,
+    body: ChunkQuickExcludeRequest,
+    user: AdminUserModel = Depends(_require_admin_role),
+    db: AsyncSession = Depends(get_db_session),
+) -> ChunkExclusionItem:
+    """Quickly exclude a chunk from all future prompt retrieval."""
+    chunk = await _get_chunk_or_404(db, chunk_id)
+    doc = await _get_doc_or_404(db, chunk.document_id)
+
+    # Check if active exclusion already exists for this chunk/content
+    chunk_hash = calculate_content_hash(chunk.content)
+    existing = (
+        await db.execute(
+            select(ChunkExclusionModel)
+            .options(selectinload(ChunkExclusionModel.exclusion_targets))
+            .where(
+                ChunkExclusionModel.document_name == doc.name,
+                ChunkExclusionModel.active.is_(True),
+                ChunkExclusionModel.content_hash == chunk_hash,
+            )
+        )
+    ).scalar_one_or_none()
+
+    if existing:
+        chunk.is_excluded = True
+        if body.reason:
+            existing.reason = body.reason
+        await db.commit()
+        return _exclusion_to_item(existing)
+
+    exclusion = await create_exclusion(
+        session=db,
+        document_name=doc.name,
+        chunk_id=chunk.id,
+        reason=body.reason or "Quick excluded via transcript feedback",
+        created_by=user.id,
+    )
+    await db.commit()
+
+    await _log_audit(
+        db,
+        user,
+        action="chunk.quick_exclude",
+        target_type="chunk",
+        target_id=str(chunk.id),
+        details={"document_name": doc.name, "reason": body.reason},
+    )
+
+    exclusion = await _get_exclusion_or_404(db, exclusion.id)
+    return _exclusion_to_item(exclusion)
+
 

@@ -23,8 +23,7 @@ from app.core.config import settings
 from app.core.exceptions import AIEngineException
 from app.core.logging import logger
 from app.db.repositories.documents import DocumentRepository
-from ingestion.loader import calculate_content_hash
-from ingestion.loader import calculate_content_hash
+from app.exclusion.hashing import calculate_content_hash
 from app.intelligence.intent_analyzer import IntentAnalysisInput, IntentAnalyzer
 from app.intelligence.kb_router import KBRouter
 from app.intelligence.schemas import IntentResult, IntentType
@@ -753,17 +752,15 @@ class ConversationQAOrchestrator:
                         )
                         conv_metadata["unresolved_topic_state"] = {}
                         booking_mem_used = bool(user_memory and any(bool(user_memory.get(k)) for k in ("name", "email", "phone", "company")))
-                        booking_mem_used = bool(user_memory and any(bool(user_memory.get(k)) for k in ("name", "email", "phone", "company")))
                         await self._persist_conversation(
                             conversation_id,
                             request.question,
                             qa_response.answer,
                             metadata=conv_metadata,
-                            assistant_msg_metadata=build_provenance_payload([], None, memory_used=booking_mem_used, contact_id=contact_id)
-                            metadata=conv_metadata,
-                            assistant_msg_metadata=build_provenance_payload([], None, memory_used=booking_mem_used, contact_id=contact_id)
+                            assistant_msg_metadata=build_provenance_payload([], None, memory_used=booking_mem_used, contact_id=contact_id),
                         )
                         return qa_response
+
 
                 elif is_declination:
                     conv_metadata.pop("booking_confirmation_state", None)
@@ -864,13 +861,13 @@ class ConversationQAOrchestrator:
                         }
                     )
                     conv_metadata["unresolved_topic_state"] = {}
-                booking_mem_used = bool(user_memory and any(bool(user_memory.get(k)) for k in ("name", "email", "phone", "company")))
+                    booking_mem_used = bool(user_memory and any(bool(user_memory.get(k)) for k in ("name", "email", "phone", "company")))
                     await self._persist_conversation(
                         conversation_id,
                         request.question,
                         qa_response.answer,
                         metadata=conv_metadata,
-                    assistant_msg_metadata=build_provenance_payload([], None, memory_used=booking_mem_used, contact_id=contact_id)
+                        assistant_msg_metadata=build_provenance_payload([], None, memory_used=booking_mem_used, contact_id=contact_id)
                     )
                     return qa_response
 
@@ -912,12 +909,12 @@ class ConversationQAOrchestrator:
                         )
                         conv_metadata["unresolved_topic_state"] = {}
                         booking_mem_used = bool(user_memory and any(bool(user_memory.get(k)) for k in ("name", "email", "phone", "company")))
-                await self._persist_conversation(
+                        await self._persist_conversation(
                             conversation_id,
                             request.question,
                             qa_response.answer,
                             metadata=conv_metadata,
-                    assistant_msg_metadata=build_provenance_payload([], None, memory_used=booking_mem_used, contact_id=contact_id)
+                            assistant_msg_metadata=build_provenance_payload([], None, memory_used=booking_mem_used, contact_id=contact_id)
                         )
                         return qa_response
 
@@ -1106,8 +1103,6 @@ class ConversationQAOrchestrator:
                     qa_response.answer,
                     metadata=conv_metadata,
                     assistant_msg_metadata=build_provenance_payload([], None, memory_used=False, contact_id=contact_id)
-                    metadata=conv_metadata,
-                    assistant_msg_metadata=build_provenance_payload([], None, memory_used=False, contact_id=contact_id)
                 )
                 return qa_response
 
@@ -1157,12 +1152,12 @@ class ConversationQAOrchestrator:
                         )
                         conv_metadata["unresolved_topic_state"] = {}
                         booking_mem_used = bool(user_memory and any(bool(user_memory.get(k)) for k in ("name", "email", "phone", "company")))
-                    await self._persist_conversation(
+                        await self._persist_conversation(
                             conversation_id,
                             request.question,
                             qa_response.answer,
                             metadata=conv_metadata,
-                        assistant_msg_metadata=build_provenance_payload([], None, memory_used=booking_mem_used, contact_id=contact_id)
+                            assistant_msg_metadata=build_provenance_payload([], None, memory_used=booking_mem_used, contact_id=contact_id)
                         )
                         return qa_response
                 else:
@@ -1621,7 +1616,6 @@ class ConversationQAOrchestrator:
                 request.question,
                 qa_response.answer,
                 metadata=conv_metadata,
-                assistant_msg_metadata=provenance_payload,
                 assistant_msg_metadata=provenance_payload
             )
 
@@ -2006,8 +2000,6 @@ class ConversationQAOrchestrator:
         assistant_response: str,
         metadata: Optional[dict] = None,
         assistant_msg_metadata: Optional[dict] = None
-        metadata: Optional[dict] = None,
-        assistant_msg_metadata: Optional[dict] = None
     ):
         """Persist a complete turn atomically before returning success."""
         try:
@@ -2021,15 +2013,9 @@ class ConversationQAOrchestrator:
             if assistant_msg_metadata is None:
                 assistant_msg_metadata = build_provenance_payload([], None, memory_used=False)
 
-            # Ensure assistant messages always have structured provenance metadata
-            if assistant_msg_metadata is None:
-                assistant_msg_metadata = build_provenance_payload([], None, memory_used=False)
-
             await self.conversation_service.append_message(
                 conversation_id=conversation_id,
                 role=MessageRole.ASSISTANT,
-                content=assistant_response,
-                metadata=assistant_msg_metadata
                 content=assistant_response,
                 metadata=assistant_msg_metadata
             )

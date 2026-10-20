@@ -168,6 +168,70 @@ class AdminAuditLogResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Message Evaluations & Active Learning Feedback
+# ---------------------------------------------------------------------------
+class MessageEvaluationCreateRequest(BaseModel):
+    conversation_id: uuid.UUID
+    is_helpful: bool
+    reason: Optional[str] = Field(default=None, max_length=100)
+    notes: Optional[str] = None
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+
+
+class MessageEvaluationResponse(BaseModel):
+    id: uuid.UUID
+    conversation_id: uuid.UUID
+    message_id: uuid.UUID
+    admin_user_id: uuid.UUID
+    is_helpful: bool
+    reason: Optional[str] = None
+    notes: Optional[str] = None
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+    updated_at: datetime
+
+
+class ChunkQuickCorrectRequest(BaseModel):
+    new_content: str = Field(..., min_length=1, max_length=50_000)
+    sync_disk_file: bool = Field(default=True)
+    reason: Optional[str] = Field(default=None, max_length=255)
+
+
+class ChunkQuickCorrectResponse(BaseModel):
+    success: bool
+    chunk_id: uuid.UUID
+    document_name: str
+    token_count: int
+    content_hash: str
+    disk_file_synced: bool
+    message: str
+
+
+class ChunkQuickExcludeRequest(BaseModel):
+    reason: Optional[str] = Field(default=None, max_length=500)
+
+
+class MessageDirectCorrectRequest(BaseModel):
+    conversation_id: uuid.UUID
+    corrected_answer: str = Field(..., min_length=5, max_length=50_000, description="The authoritative verified answer")
+    issue_category: Optional[str] = Field(default="incorrect_fact", max_length=100)
+    notes: Optional[str] = Field(default=None, max_length=2000)
+    sync_disk_file: bool = Field(default=True)
+
+
+class MessageDirectCorrectResponse(BaseModel):
+    success: bool
+    message_id: uuid.UUID
+    chunk_id: uuid.UUID
+    document_name: str
+    heading_path: Optional[str] = None
+    token_count: int
+    content_hash: str
+    disk_file_synced: bool
+    message: str
+
+
+# ---------------------------------------------------------------------------
 # Conversations & Sessions
 # ---------------------------------------------------------------------------
 class ConversationListItem(BaseModel):
@@ -198,6 +262,7 @@ class ConversationMessageItem(BaseModel):
     content: str
     msg_metadata: Dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
+    evaluations: List[MessageEvaluationResponse] = Field(default_factory=list)
 
 
 class ConversationDetailResponse(BaseModel):
@@ -212,6 +277,7 @@ class ConversationDetailResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     messages: List[ConversationMessageItem] = Field(default_factory=list)
+
 
 
 # ---------------------------------------------------------------------------
@@ -264,5 +330,6 @@ class ExclusionConfirmRequest(BaseModel):
 
 class ExclusionReassignRequest(BaseModel):
     new_chunk_id: uuid.UUID
+
 
 

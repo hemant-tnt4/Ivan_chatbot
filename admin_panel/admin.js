@@ -7,7 +7,7 @@
 
 // ------------------------------------------------------------------ Config
 const API = '/api/v1/admin';
-const TOKEN_KEY   = 'ivan_admin_access';
+const TOKEN_KEY = 'ivan_admin_access';
 const REFRESH_KEY = 'ivan_admin_refresh';
 
 // ------------------------------------------------------------------ State
@@ -18,11 +18,13 @@ let state = {
   chunks: { docId: null, docName: '', items: [], total: 0, page: 1, pageSize: 50 },
   convs: { items: [], total: 0, page: 1, pageSize: 20, search: '', activeId: null },
   activeConvDetail: null,
+  activeProvMsgId: null,
   audit: { items: [], total: 0, page: 1, pageSize: 25, action: '' },
   deletePending: { type: null, id: null },
   editChunk: { id: null },
   selectedUploadFile: null,
 };
+
 
 // ------------------------------------------------------------------ Helpers
 const $ = (id) => document.getElementById(id);
@@ -53,12 +55,12 @@ function escHtml(str) {
 
 function debounce(fn, ms) {
   let timer;
-  return function(...args) { clearTimeout(timer); timer = setTimeout(() => fn.apply(this, args), ms); };
+  return function (...args) { clearTimeout(timer); timer = setTimeout(() => fn.apply(this, args), ms); };
 }
 
 // ------------------------------------------------------------------ Auth/HTTP
-function getToken()    { return localStorage.getItem(TOKEN_KEY); }
-function getRefresh()  { return localStorage.getItem(REFRESH_KEY); }
+function getToken() { return localStorage.getItem(TOKEN_KEY); }
+function getRefresh() { return localStorage.getItem(REFRESH_KEY); }
 function setTokens(a, r) { localStorage.setItem(TOKEN_KEY, a); localStorage.setItem(REFRESH_KEY, r); }
 function clearTokens() { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(REFRESH_KEY); }
 
@@ -115,16 +117,16 @@ async function apiJSON(path, opts = {}) {
 }
 
 // ------------------------------------------------------------------ Navigation
-function showLogin()  { hide($('page-app')); show($('page-login')); $('page-login').classList.add('active'); }
-function showApp()    { hide($('page-login')); show($('page-app')); $('page-app').classList.remove('hidden'); }
+function showLogin() { hide($('page-app')); show($('page-login')); $('page-login').classList.add('active'); }
+function showApp() { hide($('page-login')); show($('page-app')); $('page-app').classList.remove('hidden'); }
 
 function switchView(name) {
   document.querySelectorAll('.view').forEach(v => { v.classList.add('hidden'); v.classList.remove('active'); });
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
   const view = document.getElementById(`view-${name}`);
-  const nav  = document.getElementById(`nav-${name}`);
+  const nav = document.getElementById(`nav-${name}`);
   if (view) { view.classList.remove('hidden'); view.classList.add('active'); }
-  if (nav)  nav.classList.add('active');
+  if (nav) nav.classList.add('active');
   $('view-title').textContent = {
     dashboard: 'Dashboard',
     documents: 'Knowledge Base Documents',
@@ -183,7 +185,7 @@ $('toggle-pw').addEventListener('click', () => {
 });
 
 $('logout-btn').addEventListener('click', async () => {
-  await apiFetch('/auth/logout', { method: 'POST' }).catch(() => {});
+  await apiFetch('/auth/logout', { method: 'POST' }).catch(() => { });
   clearTokens();
   state.user = null;
   showLogin();
@@ -215,17 +217,17 @@ document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
 async function loadStats() {
   try {
     const data = await apiJSON('/kb/stats');
-    $('stat-docs-val').textContent   = fmtNum(data.total_documents);
+    $('stat-docs-val').textContent = fmtNum(data.total_documents);
     $('stat-chunks-val').textContent = fmtNum(data.total_chunks);
-    $('stat-convs-val').textContent  = fmtNum(data.total_conversations);
-    $('stat-msgs-val').textContent   = fmtNum(data.total_messages);
+    $('stat-convs-val').textContent = fmtNum(data.total_conversations);
+    $('stat-msgs-val').textContent = fmtNum(data.total_messages);
     document.querySelectorAll('.stat-card').forEach(c => c.classList.remove('loading-shimmer'));
 
     const tbody = $('kb-tbody');
     tbody.innerHTML = data.knowledge_bases.length
       ? data.knowledge_bases.map(kb =>
-          `<tr><td><strong>${escHtml(kb.name)}</strong></td><td>${fmtNum(kb.documents)}</td></tr>`
-        ).join('')
+        `<tr><td><strong>${escHtml(kb.name)}</strong></td><td>${fmtNum(kb.documents)}</td></tr>`
+      ).join('')
       : `<tr><td colspan="2" class="empty-row">No knowledge bases found</td></tr>`;
   } catch (err) {
     toast('Failed to load stats: ' + err.message, 'error');
@@ -629,12 +631,12 @@ $('crawl-form').addEventListener('submit', async (e) => {
 
   const payload = {
     ...(urls ? { urls } : {}),
-    max_depth:       parseInt($('crawl-depth').value, 10),
-    max_pages:       parseInt($('crawl-pages').value, 10),
-    request_delay:   parseFloat($('crawl-delay').value),
+    max_depth: parseInt($('crawl-depth').value, 10),
+    max_pages: parseInt($('crawl-pages').value, 10),
+    request_delay: parseFloat($('crawl-delay').value),
     target_filename: $('crawl-filename').value.trim() || 'Website.md',
-    auto_ingest:     $('crawl-auto-ingest').checked,
-    append_mode:     $('crawl-append').checked,
+    auto_ingest: $('crawl-auto-ingest').checked,
+    append_mode: $('crawl-append').checked,
   };
 
   try {
@@ -757,8 +759,8 @@ async function loadUsers() {
         <td>${fmtDate(u.created_at)}</td>
         <td>
           ${u.id !== state.user?.id
-            ? `<button class="btn btn-danger btn-sm" onclick="deleteAdminUser('${u.id}', '${escHtml(u.username)}')">Delete</button>`
-            : '<span class="muted" style="font-size:11px">Current User</span>'}
+        ? `<button class="btn btn-danger btn-sm" onclick="deleteAdminUser('${u.id}', '${escHtml(u.username)}')">Delete</button>`
+        : '<span class="muted" style="font-size:11px">Current User</span>'}
         </td>
       </tr>
     `).join('');
@@ -994,17 +996,46 @@ async function selectConversation(convId) {
       const avatarIcon = isUser ? '👤' : '◆';
       const timeStr = formatTime(msg.created_at);
 
+      if (isUser) {
+        return `
+          <div class="chat-row ${roleClass}">
+            <div class="chat-bubble ${bubbleClass}">
+              <div class="chat-text">${formatMessageText(msg.content)}</div>
+              <span class="chat-time">${timeStr}</span>
+            </div>
+            <div class="chat-avatar ${avatarClass}" title="User">${avatarIcon}</div>
+          </div>
+        `;
+      }
+
+      // Assistant response: check evaluation and provenance chunks
+      const evalItem = msg.evaluations && msg.evaluations.length ? msg.evaluations[0] : null;
+      const isHelpful = evalItem?.is_helpful === true;
+      const isUnhelpful = evalItem?.is_helpful === false;
+      const helpfulClass = isHelpful ? ' active-helpful' : '';
+      const unhelpfulClass = isUnhelpful ? ' active-unhelpful' : '';
+
+      const chunks = msg.msg_metadata?.retrieved_chunks || [];
+      const chunkCount = chunks.length;
+
       return `
         <div class="chat-row ${roleClass}">
-          ${!isUser ? `<div class="chat-avatar ${avatarClass}" title="Ivan Assistant">${avatarIcon}</div>` : ''}
+          <div class="chat-avatar ${avatarClass}" title="Ivan Assistant">${avatarIcon}</div>
           <div class="chat-bubble ${bubbleClass}">
             <div class="chat-text">${formatMessageText(msg.content)}</div>
-            <span class="chat-time">${timeStr}</span>
+            <div class="bot-bubble-footer">
+              <span class="chat-time">${timeStr}</span>
+              <div class="bot-bubble-actions">
+                <button class="msg-btn${helpfulClass}" id="btn-helpful-${msg.id}" title="Mark as helpful & accurate" onclick="quickRateMessage('${msg.id}', true)">👍</button>
+                <button class="msg-btn${unhelpfulClass}" id="btn-unhelpful-${msg.id}" title="Dislike / Inaccurate & inspect sources" onclick="openProvenanceDrawer('${msg.id}')">👎</button>
+                ${chunkCount > 0 ? `<button class="msg-btn prov-btn" title="Inspect ${chunkCount} retrieved knowledge sources" onclick="openProvenanceDrawer('${msg.id}')">🔍 ${chunkCount} Sources</button>` : ''}
+              </div>
+            </div>
           </div>
-          ${isUser ? `<div class="chat-avatar ${avatarClass}" title="User">${avatarIcon}</div>` : ''}
         </div>
       `;
     }).join('');
+
 
     streamEl.scrollTop = streamEl.scrollHeight;
 
@@ -1086,7 +1117,343 @@ $('conv-refresh-btn').addEventListener('click', loadConversations);
 $('conv-copy-btn').addEventListener('click', copyTranscript);
 $('conv-delete-btn').addEventListener('click', openDeleteConvModal);
 
+// ------------------------------------------------------------------ Provenance & Knowledge Correction
+window.quickRateMessage = async (msgId, isHelpful) => {
+  if (!state.activeConvDetail) return;
+  try {
+    const res = await apiJSON(`/messages/${msgId}/evaluation`, {
+      method: 'POST',
+      body: JSON.stringify({
+        conversation_id: state.activeConvDetail.id,
+        is_helpful: isHelpful,
+        reason: isHelpful ? 'accurate' : 'other',
+      }),
+    });
+
+    const msg = state.activeConvDetail.messages.find(m => m.id === msgId);
+    if (msg) msg.evaluations = [res];
+
+    const hBtn = $(`btn-helpful-${msgId}`);
+    const uhBtn = $(`btn-unhelpful-${msgId}`);
+    if (hBtn) hBtn.classList.toggle('active-helpful', isHelpful);
+    if (uhBtn) uhBtn.classList.toggle('active-unhelpful', !isHelpful);
+
+    toast(isHelpful ? 'Response marked as helpful' : 'Response marked as unhelpful', 'success');
+  } catch (err) {
+    toast('Failed to record rating: ' + err.message, 'error');
+  }
+};
+
+window.openProvenanceDrawer = (msgId) => {
+  if (!state.activeConvDetail) return;
+  const msg = state.activeConvDetail.messages.find(m => m.id === msgId);
+  if (!msg) return;
+
+  state.activeProvMsgId = msgId;
+
+  // 1. Message preview & Direct Correction prefill
+  const msgPreviewEl = $('drawer-msg-preview');
+  if (msgPreviewEl) msgPreviewEl.textContent = msg.content;
+
+  const directInput = $('direct-correct-answer');
+  if (directInput) {
+    directInput.value = msg.content || '';
+  }
+  const directResult = $('direct-correct-result');
+  if (directResult) {
+    hide(directResult);
+    directResult.innerHTML = '';
+  }
+
+  // 2. Evaluation status
+  const evalItem = msg.evaluations && msg.evaluations.length ? msg.evaluations[0] : null;
+  const isHelpful = evalItem?.is_helpful === true;
+  const isUnhelpful = evalItem?.is_helpful === false;
+
+  const badgeEl = $('drawer-eval-badge');
+  if (badgeEl) {
+    if (isHelpful) {
+      badgeEl.textContent = '👍 Accurate';
+      badgeEl.className = 'badge badge-lead';
+    } else if (isUnhelpful) {
+      badgeEl.textContent = '👎 Disliked';
+      badgeEl.className = 'badge badge-delete';
+    } else {
+      badgeEl.textContent = 'Unrated';
+      badgeEl.className = 'badge';
+    }
+  }
+
+  const hBtn = $('btn-eval-helpful');
+  const uhBtn = $('btn-eval-unhelpful');
+  if (hBtn) hBtn.classList.toggle('active-helpful', isHelpful);
+  if (uhBtn) uhBtn.classList.toggle('active-unhelpful', isUnhelpful);
+
+  if (isUnhelpful) {
+    show($('eval-form-box'));
+    if ($('eval-reason')) $('eval-reason').value = evalItem?.reason || 'incorrect_fact';
+    if ($('eval-notes')) $('eval-notes').value = evalItem?.notes || '';
+  } else {
+    hide($('eval-form-box'));
+    if ($('eval-reason')) $('eval-reason').value = 'incorrect_fact';
+    if ($('eval-notes')) $('eval-notes').value = '';
+  }
+
+  // 3. Retrieved Chunks
+  const chunks = msg.msg_metadata?.retrieved_chunks || [];
+  if ($('drawer-chunk-badge')) {
+    $('drawer-chunk-badge').textContent = `${chunks.length} Chunks`;
+  }
+
+  const sourcesList = $('drawer-sources-list');
+  if (sourcesList) {
+    if (!chunks.length) {
+      sourcesList.innerHTML = `<p class="muted" style="padding:10px 0;">No knowledge base chunks were used for this response (e.g. conversational response, greeting, or booking action).</p>`;
+    } else {
+      const isViewer = state.user?.role === 'viewer';
+      sourcesList.innerHTML = chunks.map((c, idx) => {
+        const simPercent = c.similarity_score ? (c.similarity_score * 100).toFixed(1) + '%' : '—';
+        const docName = c.document_name || 'Document';
+        const heading = c.heading_path ? escHtml(c.heading_path) : 'Top Level';
+        const content = c.content || '';
+        const chunkId = c.chunk_id;
+
+        return `
+          <div class="source-chunk-card" id="source-card-${chunkId}">
+            <div class="source-chunk-top">
+              <span class="source-doc-name">📄 ${escHtml(docName)}</span>
+              <span class="source-sim-pill" title="Similarity match score">${simPercent} Match</span>
+            </div>
+            <div class="source-heading">📌 <span>${heading}</span></div>
+            <div class="source-content-box" id="chunk-display-${chunkId}">${escHtml(content)}</div>
+            
+            <div class="chunk-edit-wrapper hidden" id="chunk-edit-wrap-${chunkId}">
+              <textarea class="textarea" id="chunk-edit-input-${chunkId}">${escHtml(content)}</textarea>
+              <div style="display:flex;justify-content:flex-end;gap:6px;">
+                <button class="btn btn-ghost btn-sm" onclick="cancelEditSourceChunk('${chunkId}')">Cancel</button>
+                <button class="btn btn-primary btn-sm" onclick="saveAndRetrainChunk('${chunkId}')">Save & Retrain</button>
+              </div>
+            </div>
+
+            ${!isViewer && chunkId ? `
+              <div class="source-card-actions" id="chunk-actions-${chunkId}">
+                <button class="btn btn-ghost btn-sm" onclick="startEditSourceChunk('${chunkId}')">✏️ Edit & Retrain</button>
+                <button class="btn btn-danger btn-sm" onclick="quickExcludeSourceChunk('${chunkId}')">🚫 Exclude</button>
+              </div>
+            ` : ''}
+          </div>
+        `;
+      }).join('');
+    }
+  }
+
+  show($('drawer-provenance'));
+};
+
+$('drawer-prov-close')?.addEventListener('click', () => hide($('drawer-provenance')));
+
+// Approach 1: Save Correction & Auto-Retrain Knowledge Base
+$('btn-direct-correct')?.addEventListener('click', async () => {
+  if (!state.activeProvMsgId || !state.activeConvDetail) return;
+  const answerEl = $('direct-correct-answer');
+  const correctedAnswer = answerEl?.value.trim();
+  if (!correctedAnswer) {
+    toast('Please enter the corrected answer', 'error');
+    return;
+  }
+  const category = $('direct-correct-category')?.value || 'incorrect_fact';
+  const notes = $('direct-correct-notes')?.value.trim() || '';
+
+  const btn = $('btn-direct-correct');
+  const btnText = $('btn-direct-correct-text');
+  const spinner = $('btn-direct-correct-spinner');
+  const resultBox = $('direct-correct-result');
+
+  if (btn) btn.disabled = true;
+  if (spinner) show(spinner);
+  if (btnText) btnText.textContent = 'Auto-Retraining Vector DB...';
+
+  try {
+    const res = await apiJSON(`/messages/${state.activeProvMsgId}/direct-correct`, {
+      method: 'POST',
+      body: JSON.stringify({
+        conversation_id: state.activeConvDetail.id,
+        corrected_answer: correctedAnswer,
+        issue_category: category,
+        notes: notes,
+        sync_disk_file: true,
+      }),
+    });
+
+    const badgeEl = $('drawer-eval-badge');
+    if (badgeEl) {
+      badgeEl.textContent = '✅ Retrained';
+      badgeEl.className = 'badge badge-lead';
+    }
+
+    if (resultBox) {
+      show(resultBox);
+      resultBox.innerHTML = `
+        <div class="result-success-box">
+          <div style="font-weight:600; color:#34d399; margin-bottom:4px;">
+            🎉 Successfully Retrained & Re-Indexed In-Place!
+          </div>
+          <div class="text-sm muted">
+            Document: <strong>${escHtml(res.document_name)}</strong> &bull; Tokens: <strong>${res.token_count}</strong><br/>
+            Disk File Synced: <strong>${res.disk_file_synced ? 'Yes' : 'No'}</strong>
+          </div>
+        </div>
+      `;
+    }
+
+    if (res.chunk_id) {
+      const card = $(`source-card-${res.chunk_id}`);
+      if (card) {
+        card.classList.add('is-updated');
+        const dispEl = $(`chunk-display-${res.chunk_id}`);
+        if (dispEl) dispEl.textContent = correctedAnswer;
+      }
+    }
+
+    toast(`Retrained in-place: ${res.document_name} (${res.token_count} tokens)`, 'success', 5000);
+  } catch (err) {
+    toast('Retraining failed: ' + err.message, 'error');
+    if (resultBox) {
+      show(resultBox);
+      resultBox.innerHTML = `<div class="result-error-box">Retraining error: ${escHtml(err.message)}</div>`;
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+    if (spinner) hide(spinner);
+    if (btnText) btnText.textContent = '🚀 Save Correction & Auto-Retrain Knowledge Base';
+  }
+});
+
+
+$('btn-eval-helpful')?.addEventListener('click', () => {
+  $('btn-eval-helpful').classList.add('active-helpful');
+  $('btn-eval-unhelpful').classList.remove('active-unhelpful');
+  hide($('eval-form-box'));
+  if (state.activeProvMsgId) {
+    quickRateMessage(state.activeProvMsgId, true);
+    const badgeEl = $('drawer-eval-badge');
+    if (badgeEl) {
+      badgeEl.textContent = '👍 Accurate';
+      badgeEl.className = 'badge badge-lead';
+    }
+  }
+});
+
+$('btn-eval-unhelpful')?.addEventListener('click', () => {
+  $('btn-eval-unhelpful').classList.add('active-unhelpful');
+  $('btn-eval-helpful').classList.remove('active-helpful');
+  show($('eval-form-box'));
+});
+
+$('btn-submit-eval')?.addEventListener('click', async () => {
+  if (!state.activeProvMsgId || !state.activeConvDetail) return;
+  const reason = $('eval-reason')?.value;
+  const notes = $('eval-notes')?.value.trim();
+
+  try {
+    const res = await apiJSON(`/messages/${state.activeProvMsgId}/evaluation`, {
+      method: 'POST',
+      body: JSON.stringify({
+        conversation_id: state.activeConvDetail.id,
+        is_helpful: false,
+        reason: reason,
+        notes: notes,
+      }),
+    });
+
+    const msg = state.activeConvDetail.messages.find(m => m.id === state.activeProvMsgId);
+    if (msg) msg.evaluations = [res];
+
+    const hBtn = $(`btn-helpful-${state.activeProvMsgId}`);
+    const uhBtn = $(`btn-unhelpful-${state.activeProvMsgId}`);
+    if (hBtn) hBtn.classList.remove('active-helpful');
+    if (uhBtn) uhBtn.classList.add('active-unhelpful');
+
+    const badgeEl = $('drawer-eval-badge');
+    if (badgeEl) {
+      badgeEl.textContent = '👎 Disliked';
+      badgeEl.className = 'badge badge-delete';
+    }
+
+    toast('Feedback recorded: Inaccurate', 'success');
+  } catch (err) {
+    toast('Failed to save feedback: ' + err.message, 'error');
+  }
+});
+
+window.startEditSourceChunk = (chunkId) => {
+  hide($(`chunk-display-${chunkId}`));
+  hide($(`chunk-actions-${chunkId}`));
+  show($(`chunk-edit-wrap-${chunkId}`));
+};
+
+window.cancelEditSourceChunk = (chunkId) => {
+  show($(`chunk-display-${chunkId}`));
+  show($(`chunk-actions-${chunkId}`));
+  hide($(`chunk-edit-wrap-${chunkId}`));
+};
+
+window.saveAndRetrainChunk = async (chunkId) => {
+  const inputEl = $(`chunk-edit-input-${chunkId}`);
+  const newContent = inputEl?.value.trim();
+  if (!newContent) {
+    toast('Chunk content cannot be empty', 'error');
+    return;
+  }
+
+  try {
+    const res = await apiJSON(`/kb/chunks/${chunkId}/quick-correct`, {
+      method: 'POST',
+      body: JSON.stringify({
+        new_content: newContent,
+        sync_disk_file: true,
+        reason: 'Corrected via chat evaluation drawer',
+      }),
+    });
+
+    const dispEl = $(`chunk-display-${chunkId}`);
+    if (dispEl) dispEl.textContent = newContent;
+    cancelEditSourceChunk(chunkId);
+
+    const card = $(`source-card-${chunkId}`);
+    if (card) card.classList.add('is-updated');
+
+    toast(`Chunk retrained & re-embedded! (${res.token_count} tokens)`, 'success', 5000);
+  } catch (err) {
+    toast('Failed to retrain chunk: ' + err.message, 'error');
+  }
+};
+
+window.quickExcludeSourceChunk = async (chunkId) => {
+  const reason = prompt('Reason for excluding this chunk from future chatbot retrieval:', 'Inaccurate / outdated fact');
+  if (reason === null) return;
+
+  try {
+    await apiJSON(`/kb/chunks/${chunkId}/quick-exclude`, {
+      method: 'POST',
+      body: JSON.stringify({ reason: reason || 'Excluded via transcript feedback' }),
+    });
+
+    const card = $(`source-card-${chunkId}`);
+    if (card) {
+      card.classList.add('is-excluded');
+      const actions = $(`chunk-actions-${chunkId}`);
+      if (actions) actions.innerHTML = `<span class="badge badge-delete">Excluded from retrieval</span>`;
+    }
+
+    toast('Chunk excluded from future chatbot queries', 'success');
+  } catch (err) {
+    toast('Failed to exclude chunk: ' + err.message, 'error');
+  }
+};
+
 // ------------------------------------------------------------------ Bootstrap
+
 async function init() {
   const token = getToken();
   if (token) {
