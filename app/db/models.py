@@ -84,6 +84,7 @@ class DocumentChunkModel(Base):
     persona_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
     chunk_metadata: Mapped[Dict[str, Any]] = mapped_column("metadata", JSONB, default=dict)
     embedding: Mapped[Optional[List[float]]] = mapped_column(Vector(settings.EMBEDDING_DIMENSION), nullable=True)
+    is_excluded: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, server_default=text("false"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     document: Mapped["DocumentModel"] = relationship("DocumentModel", back_populates="chunks")
@@ -96,6 +97,7 @@ class DocumentChunkModel(Base):
     __table_args__ = (
         Index("idx_document_chunks_document_id", "document_id"),
         Index("idx_document_chunks_heading_path", "heading_path"),
+        Index("idx_document_chunks_is_excluded", "is_excluded"),
         Index("idx_document_chunks_metadata", "metadata", postgresql_using="gin"),
         Index(
             "idx_document_chunks_embedding_hnsw",

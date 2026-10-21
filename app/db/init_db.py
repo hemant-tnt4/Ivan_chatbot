@@ -21,6 +21,18 @@ async def initialize_database_and_seed():
 
             # 2. Create any missing tables (idempotent - skips existing tables)
             await conn.run_sync(Base.metadata.create_all)
+
+            # 3. Ensure required columns on existing tables exist
+            try:
+                await conn.execute(
+                    text("ALTER TABLE document_chunks ADD COLUMN IF NOT EXISTS is_excluded BOOLEAN NOT NULL DEFAULT false;")
+                )
+                await conn.execute(
+                    text("CREATE INDEX IF NOT EXISTS idx_document_chunks_is_excluded ON document_chunks (is_excluded);")
+                )
+            except Exception as col_err:
+                logger.warning(f"Notice ensuring document_chunks.is_excluded: {col_err}")
+
             logger.info("Database schema verification and creation complete.")
 
         # 3. Seed default admin user if admin_users table is empty
