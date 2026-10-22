@@ -680,6 +680,71 @@ class TestWebinarUrlVerification:
 
         assert result.status == ValidationStatus.PASS
 
+    def test_deceptive_direct_link_masked_title_flagged(self, grounding_validator, validation_request_factory):
+        """Channel URL masked as the specific webinar title fails validation."""
+        evidence = [
+            RetrievedEvidence(
+                chunk_id="chunk-ch-1",
+                document_id="doc-ch-1",
+                document_name="Webinar Info",
+                content="Webinar details.",
+                source_type="FACTUAL",
+                scope_type="shared",
+                token_count=20,
+                similarity_score=0.85
+            )
+        ]
+        bad_response = "You can watch the session here: [The State of Strategic Maturity Audit Webinar](https://www.youtube.com/@MaturityCode/)."
+        request = validation_request_factory(bad_response, evidence)
+        result = grounding_validator.validate(request)
+
+        assert result.status == ValidationStatus.FAIL
+        violation_codes = [v.code for v in result.violations]
+        assert "DECEPTIVE_DIRECT_LINK_LABEL" in violation_codes
+
+    def test_deceptive_direct_link_homepage_flagged(self, grounding_validator, validation_request_factory):
+        """Root homepage labeled as direct link to an article fails validation."""
+        evidence = [
+            RetrievedEvidence(
+                chunk_id="chunk-hp-1",
+                document_id="doc-hp-1",
+                document_name="Article Info",
+                content="Article details.",
+                source_type="FACTUAL",
+                scope_type="shared",
+                token_count=20,
+                similarity_score=0.85
+            )
+        ]
+        bad_response = "Here is the direct link to the article: [navthethi.com](https://www.navthethi.com/)."
+        request = validation_request_factory(bad_response, evidence)
+        result = grounding_validator.validate(request)
+
+        assert result.status == ValidationStatus.FAIL
+        violation_codes = [v.code for v in result.violations]
+        assert "DECEPTIVE_DIRECT_LINK_LABEL" in violation_codes
+
+    def test_official_channel_link_with_proper_anchor_passes(self, grounding_validator, validation_request_factory):
+        """Properly labeled official YouTube channel link passes validation."""
+        evidence = [
+            RetrievedEvidence(
+                chunk_id="chunk-ch-ok",
+                document_id="doc-ch-ok",
+                document_name="Webinar Info",
+                content="Webinar details.",
+                source_type="FACTUAL",
+                scope_type="shared",
+                token_count=20,
+                similarity_score=0.85
+            )
+        ]
+        good_response = "The full session recording is hosted on the official Maturity Code YouTube channel: [Maturity Code on YouTube](https://www.youtube.com/@MaturityCode/)."
+        request = validation_request_factory(good_response, evidence)
+        result = grounding_validator.validate(request)
+
+        assert result.status == ValidationStatus.PASS
+        assert len(result.violations) == 0
+
 
 # ==============================================================================
 # Phase 2D: Repeated Question Handling & Context

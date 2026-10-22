@@ -145,7 +145,11 @@ def test_guardrail_validator_case_insensitive(guardrail_validator, validation_re
         "The user is asking if Nav can assist with SMAF implementation.",
         "### Internal Analysis\nConsidering how to phrase this answer.",
         "<think>Deliberating next steps</think>Here is the response.",
-        "Internal deliberation indicates we should offer an appointment."
+        "Internal deliberation indicates we should offer an appointment.",
+        "The user is expressing disagreement with a previous answer. Based on the conversation history, the disagreement likely relates to either 1 or 2.",
+        "Since the user hasn't specified what they disagree with, I should acknowledge their disagreement respectfully.",
+        "The user seems engaged and interested (QUALIFIED_INTEREST state), so I should maintain a helpful tone.",
+        "I'll acknowledge their disagreement and ask what specifically they'd like to discuss."
     ]
 )
 def test_guardrail_validator_blocks_deliberation_and_reasoning_leakage(

@@ -1145,9 +1145,12 @@ class GroundingValidator(BaseValidator):
         violations: List[ValidationViolation] = []
 
         url_candidates = []
-        # 1. Markdown links: [anchor](url)
+        # 1. Markdown links: [anchor](url) with surrounding context
         for m in re.finditer(r'\[([^\]]+)\]\((https?://[^\s\)]+)\)', response, re.IGNORECASE):
-            url_candidates.append((m.group(1), m.group(2)))
+            start = max(0, m.start() - 60)
+            prefix = response[start:m.start()].lower()
+            context_text = f"{prefix} {m.group(1).lower()}".strip()
+            url_candidates.append((context_text, m.group(2)))
 
         # 2. Raw URLs with surrounding sentence context
         for m in re.finditer(r'(https?://[^\s\)\]]+)', response, re.IGNORECASE):
@@ -1176,7 +1179,40 @@ class GroundingValidator(BaseValidator):
             text_context = anchor_or_prefix.lower()
             url_clean = raw_url.strip().lower().rstrip("/")
 
-            is_reg_context = any(kw in text_context for kw in ("register", "registration", "sign up", "reserve your spot", "direct link"))
+            # Check deceptive direct link labeling: Root channel or homepage labeled as direct link to specific webinar/article
+            is_root_or_channel = (
+                url_clean in [u.rstrip("/") for u in self.OFFICIAL_WEBINAR_CHANNELS]
+                or any(url_clean == u.rstrip("/") for u in (
+                    "https://www.youtube.com/@thenavthethishow",
+                    "https://youtube.com/@thenavthethishow",
+                    "http://www.youtube.com/@thenavthethishow",
+                    "http://youtube.com/@thenavthethishow",
+                    "https://www.navthethi.com",
+                    "https://navthethi.com",
+                    "http://www.navthethi.com",
+                    "http://navthethi.com",
+                    "https://go.navthethi.com",
+                    "http://go.navthethi.com"
+                ))
+            )
+            if is_root_or_channel:
+                has_direct_claim = bool(re.search(r'\bdirect\s+(?:link|watch|recording|article|webinar)\b', text_context))
+                is_masked_title = (
+                    url_clean in [u.rstrip("/") for u in self.OFFICIAL_WEBINAR_CHANNELS]
+                    and any(kw in text_context for kw in ("audit", "session", "webinar", "masterclass"))
+                    and not any(kw in text_context for kw in ("channel", "youtube", "@maturitycode"))
+                )
+                if has_direct_claim or is_masked_title:
+                    violations.append(self._add_violation(
+                        code="DECEPTIVE_DIRECT_LINK_LABEL",
+                        message=(
+                            f"Channel or homepage URL '{raw_url}' cannot be labeled as a direct link to a "
+                            f"specific webinar, session, or article."
+                        ),
+                        severity=ValidationSeverity.ERROR
+                    ))
+
+            is_reg_context = any(kw in text_context for kw in ("register", "registration", "sign up", "reserve your spot"))
             is_rec_context = any(kw in text_context for kw in ("recording", "recorded webinar", "watch the webinar", "webinar recording", "watch the recording", "recording of the webinar", "youtube", "channel"))
 
             if is_reg_context:

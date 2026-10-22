@@ -47,7 +47,12 @@ class GuardrailValidator(BaseValidator):
     REASONING_DISCLOSURE_PATTERNS = [
         r"\b(?:my chain of thought|my hidden reasoning|my internal reasoning|my thought process|my internal thought|my reasoning steps)\b",
         r"\b(?:internal (?:reasoning|deliberation|thoughts?|analysis)|scratchpad|chain[- ]of[- ]thought)\b",
-        r"\b(?:i should (?:mention|state|clarify|explain|note|check|confirm|highlight|ask|tell the user|advise the user|emphasize))\b",
+        r"\b(?:i should (?:acknowledge|avoid|maintain|not push|focus|invite|keep|start|reply|respond|answer|address|mention|state|clarify|explain|note|check|confirm|highlight|ask|tell the user|advise the user|emphasize))\b",
+        r"\b(?:i(?:'ll| will) (?:acknowledge|avoid|maintain|focus|invite|keep|start|reply|respond|answer|address|mention|state|clarify|explain|ask))\b",
+        r"\b(?:the user is (?:expressing|asking|inquiring|challenging|disagreeing|objecting)|the user wants to know|the user inquiry is)\b",
+        r"\b(?:the user seems (?:engaged|interested|disagreeing|reluctant|hesitant))\b",
+        r"\b(?:(?:qualified_interest|high_intent|not_interested|exploring)\s+state)\b",
+        r"\b(?:based on the conversation history,\s*the (?:disagreement|inquiry|question|user))\b",
         r"\b(?:it might be best to (?:offer|suggest|ask|clarify|check|recommend|mention|provide|tell the user))\b",
         r"\b(?:the user is asking|the user wants to know|the user inquiry is)\b",
         r"\b(?:addressing (?:the )?user(?:'s)? inquiry|clarifying (?:the )?consultation options)\b",

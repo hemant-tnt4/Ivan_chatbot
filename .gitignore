@@ -5,3 +5,5 @@
 __pycache__/
 *.py[cod]
 ai_conversation_engine.egg-info/
+../../.agents/
+./

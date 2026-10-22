@@ -162,7 +162,10 @@ class IntentAnalyzer:
         r"\b(?:what\s+is\s+my\s+(?:name|email|company|phone|business)|"
         r"who\s+am\s+i|"
         r"(?:what|which)\s+company\s+do\s+i\s+work\s+for|"
-        r"what\s+email(?:\s+address)?\s+did\s+i\s+provide)\b",
+        r"what\s+email(?:\s+address)?\s+did\s+i\s+provide|"
+        r"what\s+(?:was|is)\s+my\s+first\s+question|"
+        r"what\s+did\s+i\s+(?:first\s+ask|ask\s+first)|"
+        r"my\s+first\s+question)\b",
         re.IGNORECASE
     )
     _VAGUE_REQUEST_PATTERN = re.compile(

@@ -95,7 +95,7 @@ class ResponsePromptBuilder:
             request.conversation_context.summary
             and request.conversation_context.summary.summary_text
         )
-        history_window = 12 if has_summary else 25
+        history_window = 24 if has_summary else 40
         windowed_messages = recent_messages[-history_window:]
 
         # Check if the last message in window duplicates the current user message
@@ -165,6 +165,22 @@ class ResponsePromptBuilder:
                 f"Summary: {request.conversation_context.summary.summary_text}"
             )
 
+        # First question of conversation anchor (guarantees memory of opening topic)
+        first_q = None
+        if request.conversation_context and getattr(request.conversation_context, "metadata", None):
+            first_q = request.conversation_context.metadata.get("first_user_message")
+        if not first_q and request.conversation_context and request.conversation_context.recent_messages:
+            for m in request.conversation_context.recent_messages:
+                if getattr(m, "role", None) in (MessageRole.USER, "user"):
+                    first_q = m.content
+                    break
+        if first_q:
+            parts.append(
+                f"CONVERSATION OPENING (FIRST USER QUESTION):\n"
+                f"The user's very first question in this conversation was: \"{first_q}\".\n"
+                f"If the user asks what their first question was, answer directly with this opening question."
+            )
+
         # Stored User Memory & Exact-Fact Ledger
         ledger_facts = []
         if request.conversation_context and getattr(request.conversation_context, "metadata", None):
@@ -217,7 +233,9 @@ class ResponsePromptBuilder:
                     "2. Directly address the actual subject of the previous answer. "
                     "3. Ask at most ONE relevant diagnostic question to clarify their specific need. "
                     "4. STRICT PROHIBITION: Do NOT offer booking, do NOT ask for contact details (email/phone/name), and do NOT mention calendar invitations. "
-                    "Booking intake is strictly unauthorized until the user explicitly requests to book.)"
+                    "Booking intake is strictly unauthorized until the user explicitly requests to book. "
+                    "CRITICAL: Do NOT output internal reasoning, third-person notes about the user, or self-directed planning. "
+                    "Return ONLY the direct response to the user as Ivan.)"
                 )
 
         if self._is_repeated_query(request):
@@ -279,7 +297,7 @@ class ResponsePromptBuilder:
             parts.append("Recent messages:")
             # If summary is present, last 12 messages allow summaries to complement rather than replace exact facts.
             # Without summary, up to 25 messages preserve chronological context.
-            history_window = 12 if has_summary else 25
+            history_window = 24 if has_summary else 40
             for msg in context.recent_messages[-history_window:]:
                 role_label = msg.role.value.upper()
                 parts.append(f"  {role_label}: {msg.content}")

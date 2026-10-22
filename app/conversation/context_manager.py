@@ -133,6 +133,11 @@ class ConversationContextManager:
 
         meta = dict(base_ctx.metadata or {})
         meta["fact_ledger"] = [f.model_dump(mode="json") for f in facts]
+        if not meta.get("first_user_message") and all_messages:
+            for m in all_messages:
+                if getattr(m, "role", None) in (MessageRole.USER, "user"):
+                    meta["first_user_message"] = m.content
+                    break
 
         context = ConversationContext(
             conversation_id=actual_conv_id,

@@ -380,3 +380,30 @@ def test_prompt_builder_no_context(prompt_builder):
     assert messages[0].role == MessageRole.SYSTEM
     assert messages[1].role == MessageRole.USER
     assert "CURRENT USER MESSAGE:" in messages[1].content
+
+
+def test_prompt_builder_includes_first_user_question_anchor(prompt_builder):
+    """Test that the first user question anchor is formatted into user context."""
+    context = ConversationContext(
+        conversation_id="conv-1",
+        session_id="session-1",
+        recent_messages=[
+            Message(
+                id="msg-1",
+                conversation_id="conv-1",
+                role=MessageRole.USER,
+                content="is nav has doing work on ai agents and automations",
+                created_at="2024-01-01T00:00:00"
+            )
+        ],
+        metadata={"first_user_message": "is nav has doing work on ai agents and automations"}
+    )
+    request = ResponseGenerationRequest(
+        current_user_message="what was my first question",
+        conversation_context=context
+    )
+    messages = prompt_builder.build(request)
+    user_content = messages[-1].content
+    assert "CONVERSATION OPENING (FIRST USER QUESTION):" in user_content
+    assert "is nav has doing work on ai agents and automations" in user_content
+

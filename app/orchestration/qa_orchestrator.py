@@ -280,6 +280,14 @@ class ConversationQAOrchestrator:
             if not conversation_context.metadata:
                 conversation_context.metadata = {}
             conversation_context.metadata["fact_ledger"] = [f.model_dump(mode="json") for f in all_facts]
+            if not conversation_context.metadata.get("first_user_message"):
+                if conversation_context.recent_messages:
+                    for m in conversation_context.recent_messages:
+                        if getattr(m, "role", None) in (MessageRole.USER, "user"):
+                            conversation_context.metadata["first_user_message"] = m.content
+                            break
+                if not conversation_context.metadata.get("first_user_message"):
+                    conversation_context.metadata["first_user_message"] = request.question
 
             try:
                 user_memory = await self.user_memory_service.remember_from_message(
@@ -1366,6 +1374,14 @@ class ConversationQAOrchestrator:
             if not conversation_context.metadata:
                 conversation_context.metadata = {}
             conversation_context.metadata["fact_ledger"] = [f.model_dump(mode="json") for f in all_facts]
+            if not conversation_context.metadata.get("first_user_message"):
+                if conversation_context.recent_messages:
+                    for m in conversation_context.recent_messages:
+                        if getattr(m, "role", None) in (MessageRole.USER, "user"):
+                            conversation_context.metadata["first_user_message"] = m.content
+                            break
+                if not conversation_context.metadata.get("first_user_message"):
+                    conversation_context.metadata["first_user_message"] = request.question
 
             try:
                 user_memory = await self.user_memory_service.remember_from_message(
@@ -2221,6 +2237,24 @@ class ConversationQAOrchestrator:
                     effective_query = f"{effective_query} {col_title_match.group(0)}"
                 else:
                     effective_query = f"{effective_query} latest column"
+
+            # Check for statistic/research follow-up (e.g. "what is Gartner statistic", "what statistic", "what was that number")
+            has_stat_ref = bool(re.search(
+                r'\b(?:what\s+(?:is|was)\s+(?:the\s+)?(?:gartner\s+)?(?:statistic|stat|number|figure|percentage|research|data)|'
+                r'what\s+(?:was\s+)?(?:that\s+)?(?:statistic|stat|number|figure|percentage)|'
+                r'explain\s+(?:that\s+)?(?:statistic|stat|number)|'
+                r'what\s+is\s+gartner\s+statistic)\b',
+                effective_query,
+                re.IGNORECASE
+            ))
+            if has_stat_ref:
+                gartner_match = re.search(r'(?:gartner[^\.\n]*?(?:martech|waste|budget|40%|underutilized)[^\.\n]*)', context_text, re.IGNORECASE)
+                if gartner_match:
+                    effective_query = f"{effective_query} {gartner_match.group(0)}"
+                elif "gartner" in context_text.lower():
+                    g_sentences = [s.strip() for s in re.split(r'[\.\n]', context_text) if "gartner" in s.lower()]
+                    if g_sentences:
+                        effective_query = f"{effective_query} {g_sentences[-1]}"
 
             # Check for publication date follow-up ("when was it published", "what date was it published", "when was that published")
             has_date_followup = bool(re.search(r'\b(?:when\s+was\s+(?:it|that|this)\s+published|what\s+date\s+was\s+(?:it|that)\s+published|when\s+was\s+it\s+released|publication\s+date)\b', effective_query, re.IGNORECASE))
