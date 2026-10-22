@@ -42,6 +42,9 @@ class CrawlResponse(BaseModel):
     scraped_urls: List[str]
     ingested: bool
     chunks_ingested: int
+    total_discovered: int = 0
+    pages_remaining: int = 0
+    max_pages: int = 20
     message: str
 
 
@@ -79,6 +82,9 @@ async def crawl_websites(
             scraped_urls=report.scraped_urls,
             ingested=report.ingested,
             chunks_ingested=report.chunks_ingested,
+            total_discovered=report.total_discovered,
+            pages_remaining=report.pages_remaining,
+            max_pages=report.max_pages,
             message=report.message
         )
 

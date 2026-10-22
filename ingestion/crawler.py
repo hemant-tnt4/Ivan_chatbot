@@ -159,6 +159,9 @@ class CrawlReport(BaseModel):
     ingested: bool
     chunks_ingested: int
     message: str
+    total_discovered: int = 0
+    pages_remaining: int = 0
+    max_pages: int = 20
 
 
 # ============================================================================
@@ -524,11 +527,15 @@ class HTMLContentExtractor:
 class AsyncWebCrawler:
     """Asynchronous BFS web crawler with politeness and domain filtering."""
 
-    def __init__(self, config: CrawlConfig):
+    def __init__(self, config: CrawlConfig, progress_callback: Optional[Any] = None):
         self.config = config
+        self.progress_callback = progress_callback
         self.visited: Set[str] = set()
+        self.discovered_urls: Set[str] = set()
         self.scraped_pages: List[ScrapedPage] = []
         self.failed_urls: List[str] = []
+        self.current_url: Optional[str] = None
+        self._stop_event = asyncio.Event()
 
         # Determine allowed domains
         if self.config.allowed_domains:
@@ -538,13 +545,36 @@ class AsyncWebCrawler:
                 urlparse(u).netloc.lower() for u in self.config.urls if urlparse(u).netloc
             }
 
+    def _notify_progress(self, status: str = "crawling", queue_size: int = 0, current_url: Optional[str] = None):
+        """Notifies optional progress callback of current crawler metrics."""
+        if not self.progress_callback:
+            return
+        try:
+            stats = {
+                "status": status,
+                "pages_scraped": len(self.scraped_pages),
+                "pages_failed": len(self.failed_urls),
+                "max_pages": self.config.max_pages,
+                "queue_remaining": queue_size,
+                "total_discovered": len(self.discovered_urls),
+                "pages_left_to_fetch": max(0, self.config.max_pages - len(self.scraped_pages)),
+                "current_url": current_url or self.current_url or "",
+            }
+            if asyncio.iscoroutinefunction(self.progress_callback):
+                asyncio.create_task(self.progress_callback(stats))
+            else:
+                self.progress_callback(stats)
+        except Exception as e:
+            logger.debug(f"Progress callback error: {e}")
+
     async def crawl(self) -> List[ScrapedPage]:
-        """Runs the BFS crawler across all seed URLs."""
+        """Runs the BFS crawler across all seed URLs with deadlock-free queue draining."""
         queue: asyncio.Queue[Tuple[str, int]] = asyncio.Queue()
 
         for url in self.config.urls:
             normalized = self._normalize_url(url)
             if normalized:
+                self.discovered_urls.add(normalized)
                 await queue.put((normalized, 1))
 
         # Probe automated discovery endpoints (sitemaps, RSS feeds) for root domains (excluding social/leaf domains)
@@ -559,7 +589,10 @@ class AsyncWebCrawler:
                 for path in ("/sitemap.xml", "/sitemap_index.xml", "/feed", "/rss.xml", "/blog/feed", "/columns/feed"):
                     probe_url = self._normalize_url(f"{base}{path}")
                     if probe_url and probe_url not in self.visited:
+                        self.discovered_urls.add(probe_url)
                         await queue.put((probe_url, 1))
+
+        self._notify_progress("crawling", queue.qsize())
 
         headers = {
             "User-Agent": (
@@ -583,7 +616,19 @@ class AsyncWebCrawler:
                 for _ in range(self.config.concurrency)
             ]
 
-            await queue.join()
+            # Wait for queue join with guaranteed timeout protection and drain fallback
+            try:
+                join_timeout = max(30.0, float(self.config.max_pages) * (self.config.timeout_seconds + self.config.request_delay) + 15.0)
+                await asyncio.wait_for(queue.join(), timeout=join_timeout)
+            except asyncio.TimeoutError:
+                logger.warning("Crawler queue.join() reached timeout guard; safely draining queue.")
+                self._stop_event.set()
+                while not queue.empty():
+                    try:
+                        queue.get_nowait()
+                        queue.task_done()
+                    except (asyncio.QueueEmpty, ValueError):
+                        break
 
             # Cancel workers once queue is processed
             for w in workers:
@@ -592,8 +637,9 @@ class AsyncWebCrawler:
 
         logger.info(
             f"Crawler finished: Scraped {len(self.scraped_pages)} pages | "
-            f"Failed: {len(self.failed_urls)} URLs"
+            f"Failed: {len(self.failed_urls)} URLs | Discovered: {len(self.discovered_urls)} URLs"
         )
+        self._notify_progress("finished", 0)
         return self.scraped_pages
 
     async def _worker(
@@ -602,33 +648,42 @@ class AsyncWebCrawler:
         client: httpx.AsyncClient,
         semaphore: asyncio.Semaphore
     ):
-        """Worker task processing URLs from queue."""
+        """Worker task processing URLs from queue with graceful stop draining."""
         while True:
             try:
-                url, depth = await queue.get()
+                url, depth = await asyncio.wait_for(queue.get(), timeout=1.0)
+            except asyncio.TimeoutError:
+                if self._stop_event.is_set() or queue.empty():
+                    break
+                continue
             except asyncio.CancelledError:
                 break
 
-            if len(self.scraped_pages) >= self.config.max_pages:
+            # If crawler reached max_pages or stop signal received, drain remaining tasks cleanly
+            if self._stop_event.is_set() or len(self.scraped_pages) >= self.config.max_pages:
+                self._stop_event.set()
                 queue.task_done()
-                break
+                continue
 
             if url in self.visited:
                 queue.task_done()
                 continue
 
             self.visited.add(url)
+            self.current_url = url
+            self._notify_progress("crawling", queue.qsize(), current_url=url)
 
             async with semaphore:
                 try:
                     await self._scrape_url(url, depth, queue, client)
-                    if self.config.request_delay > 0:
+                    if self.config.request_delay > 0 and not self._stop_event.is_set():
                         await asyncio.sleep(self.config.request_delay)
                 except Exception as e:
                     logger.warning(f"Error scraping {url}: {e}")
                     self.failed_urls.append(url)
                 finally:
                     queue.task_done()
+                    self._notify_progress("crawling", queue.qsize())
 
     async def _scrape_url(
         self,
@@ -666,7 +721,8 @@ class AsyncWebCrawler:
             if discovered:
                 logger.info(f"Discovered {len(discovered)} URLs from sitemap/feed at {url}")
                 for link in discovered:
-                    if link not in self.visited and len(self.visited) + queue.qsize() < self.config.max_pages * 2:
+                    self.discovered_urls.add(link)
+                    if not self._stop_event.is_set() and link not in self.visited and len(self.visited) + queue.qsize() < self.config.max_pages * 2:
                         await queue.put((link, 1))
             return
 
@@ -687,12 +743,15 @@ class AsyncWebCrawler:
         domain = urlparse(url).netloc.lower()
         is_leaf = any(s in domain for s in SOCIAL_OR_LEAF_DOMAINS)
         if is_leaf or depth >= self.config.max_depth or len(self.scraped_pages) >= self.config.max_pages:
+            if len(self.scraped_pages) >= self.config.max_pages:
+                self._stop_event.set()
             return
 
         # Extract internal links for next depth level
         new_links = self._extract_links(html_text, str(response.url))
         for link in new_links:
-            if link not in self.visited and len(self.visited) + queue.qsize() < self.config.max_pages * 2:
+            self.discovered_urls.add(link)
+            if not self._stop_event.is_set() and link not in self.visited and len(self.visited) + queue.qsize() < self.config.max_pages * 2:
                 await queue.put((link, depth + 1))
 
     def _extract_xml_urls(self, xml_text: str, base_url: str) -> List[str]:
@@ -977,7 +1036,11 @@ class WebCrawlerService:
     """Unified service for crawling, saving to KB, and ingesting into DB."""
 
     @classmethod
-    async def run(cls, config: CrawlConfig) -> CrawlReport:
+    async def run(
+        cls,
+        config: CrawlConfig,
+        progress_callback: Optional[Any] = None
+    ) -> CrawlReport:
         """Executes crawl -> save to KB -> optionally ingest into database."""
         # 1. Determine Target File Name and Append Mode
         target_filename = config.target_filename
@@ -997,8 +1060,11 @@ class WebCrawlerService:
 
         # 2. Run Crawler
         logger.info(f"Starting web crawl for {len(config.urls)} seed URLs -> '{target_filename}'")
-        crawler = AsyncWebCrawler(config)
+        crawler = AsyncWebCrawler(config, progress_callback=progress_callback)
         pages = await crawler.crawl()
+
+        total_discovered = len(crawler.discovered_urls)
+        pages_remaining = max(0, total_discovered - len(crawler.visited))
 
         if not pages:
             return CrawlReport(
@@ -1010,6 +1076,9 @@ class WebCrawlerService:
                 scraped_urls=[],
                 ingested=False,
                 chunks_ingested=0,
+                total_discovered=total_discovered,
+                pages_remaining=pages_remaining,
+                max_pages=config.max_pages,
                 message="No content could be scraped from the provided URLs."
             )
 
@@ -1028,6 +1097,25 @@ class WebCrawlerService:
 
         # 4. Optional Automatic Ingestion into Database
         if config.auto_ingest:
+            if progress_callback:
+                try:
+                    stats = {
+                        "status": "ingesting",
+                        "pages_scraped": len(pages),
+                        "pages_failed": len(crawler.failed_urls),
+                        "max_pages": config.max_pages,
+                        "queue_remaining": 0,
+                        "total_discovered": total_discovered,
+                        "pages_left_to_fetch": 0,
+                        "current_url": f"Vectorizing and ingesting '{target_filename}' into database...",
+                    }
+                    if asyncio.iscoroutinefunction(progress_callback):
+                        asyncio.create_task(progress_callback(stats))
+                    else:
+                        progress_callback(stats)
+                except Exception:
+                    pass
+
             try:
                 from ingestion.runner import IngestionPipeline
                 logger.info(f"Auto-ingesting '{target_filename}' into vector database...")
@@ -1051,9 +1139,12 @@ class WebCrawlerService:
             scraped_urls=[p.url for p in pages],
             ingested=ingested,
             chunks_ingested=chunks_created,
+            total_discovered=total_discovered,
+            pages_remaining=pages_remaining,
+            max_pages=config.max_pages,
             message=(
                 f"Successfully scraped {len(pages)} pages ({total_chars:,} characters) "
-                f"into '{target_filename}'.{ingest_message}"
+                f"into '{target_filename}'. Discovered {total_discovered} total URLs on site ({pages_remaining} unvisited).{ingest_message}"
             )
         )
 

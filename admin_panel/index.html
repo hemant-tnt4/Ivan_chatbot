@@ -265,6 +265,52 @@
           </form>
         </div>
 
+        <!-- Live Crawl Progress Card -->
+        <div id="crawl-progress" class="card glass hidden" style="margin-top: 1.5rem;">
+          <div class="card-header" style="display:flex; justify-content:space-between; align-items:center;">
+            <div>
+              <h3 class="card-title" style="display:flex; align-items:center; gap:0.6rem;">
+                <span id="crawl-progress-spinner" class="spinner" style="display:inline-block; width:16px; height:16px;"></span>
+                Live Crawl &amp; Ingestion Progress
+              </h3>
+              <p class="card-sub" id="crawl-progress-status-text">Crawl in progress...</p>
+            </div>
+            <span id="crawl-progress-badge" class="role-badge" style="background: rgba(108,99,255,0.2); color: #a5b4fc; border: 1px solid rgba(108,99,255,0.4);">RUNNING</span>
+          </div>
+          <div style="padding: 1.25rem 1.5rem;">
+            <!-- Progress Bar -->
+            <div style="background: rgba(255,255,255,0.06); border-radius: 999px; height: 10px; overflow: hidden; margin-bottom: 1.25rem; border: 1px solid rgba(255,255,255,0.1);">
+              <div id="crawl-progress-bar" style="background: linear-gradient(90deg, #6366f1, #a855f7); width: 0%; height: 100%; transition: width 0.3s ease; border-radius: 999px;"></div>
+            </div>
+
+            <!-- Stats Grid -->
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 1rem; margin-bottom: 1rem;">
+              <div class="card glass" style="padding: 0.75rem 1rem; margin-bottom: 0;">
+                <div style="font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; font-weight: 600; letter-spacing: 0.05em;">Pages Scraped</div>
+                <div id="crawl-stat-scraped" style="font-size: 1.5rem; font-weight: 700; color: #38bdf8; margin-top: 0.25rem;">0</div>
+              </div>
+              <div class="card glass" style="padding: 0.75rem 1rem; margin-bottom: 0;">
+                <div style="font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; font-weight: 600; letter-spacing: 0.05em;">Pages Left to Fetch</div>
+                <div id="crawl-stat-left" style="font-size: 1.5rem; font-weight: 700; color: #f59e0b; margin-top: 0.25rem;">0</div>
+              </div>
+              <div class="card glass" style="padding: 0.75rem 1rem; margin-bottom: 0;">
+                <div style="font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; font-weight: 600; letter-spacing: 0.05em;">Queue Remaining</div>
+                <div id="crawl-stat-queue" style="font-size: 1.5rem; font-weight: 700; color: #a855f7; margin-top: 0.25rem;">0</div>
+              </div>
+              <div class="card glass" style="padding: 0.75rem 1rem; margin-bottom: 0;">
+                <div style="font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; font-weight: 600; letter-spacing: 0.05em;">Total Discovered</div>
+                <div id="crawl-stat-discovered" style="font-size: 1.5rem; font-weight: 700; color: #10b981; margin-top: 0.25rem;">0</div>
+              </div>
+            </div>
+
+            <!-- Current URL ticker -->
+            <div style="font-size: 0.82rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 0.5rem; background: rgba(0,0,0,0.25); padding: 0.5rem 0.85rem; border-radius: 8px; border: 1px solid var(--border);">
+              <span style="font-weight: 600; color: var(--text); flex-shrink: 0;">Current Target:</span>
+              <span id="crawl-current-url" class="mono" style="color: var(--text-dim); overflow: hidden; text-overflow: ellipsis;">Initializing...</span>
+            </div>
+          </div>
+        </div>
+
         <div id="crawl-result" class="card glass hidden">
           <div class="card-header">
             <h3 class="card-title">Crawl Execution Report</h3>

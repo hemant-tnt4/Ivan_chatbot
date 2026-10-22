@@ -23,6 +23,7 @@ let state = {
   deletePending: { type: null, id: null },
   editChunk: { id: null },
   selectedUploadFile: null,
+  crawl: { activeJobId: null, pollTimer: null },
 };
 
 
@@ -138,6 +139,7 @@ function switchView(name) {
 
   if (name === 'dashboard') loadStats();
   if (name === 'documents') { loadCategories(); loadDocs(); }
+  if (name === 'crawl') checkActiveCrawlStatus();
   if (name === 'conversations') loadConversations();
   if (name === 'audit') loadAuditLogs();
   if (name === 'users') loadUsers();
@@ -622,49 +624,192 @@ $('crawl-form').addEventListener('submit', async (e) => {
   const btn = $('crawl-btn');
   const errEl = $('crawl-error');
   const resultEl = $('crawl-result');
-  hide(errEl); hide(resultEl);
+  const progressEl = $('crawl-progress');
+
+  hide(errEl);
+  hide(resultEl);
   btn.disabled = true;
-  show($('crawl-spinner')); hide($('crawl-btn-text'));
+  show($('crawl-spinner'));
+  hide($('crawl-btn-text'));
 
   const rawUrls = $('crawl-urls').value.trim();
   const urls = rawUrls ? rawUrls.split('\n').map(u => u.trim()).filter(Boolean) : undefined;
+  const maxPages = parseInt($('crawl-pages').value, 10) || 20;
 
   const payload = {
     ...(urls ? { urls } : {}),
-    max_depth: parseInt($('crawl-depth').value, 10),
-    max_pages: parseInt($('crawl-pages').value, 10),
-    request_delay: parseFloat($('crawl-delay').value),
+    max_depth: parseInt($('crawl-depth').value, 10) || 1,
+    max_pages: maxPages,
+    request_delay: parseFloat($('crawl-delay').value) || 0.3,
     target_filename: $('crawl-filename').value.trim() || 'Website.md',
     auto_ingest: $('crawl-auto-ingest').checked,
     append_mode: $('crawl-append').checked,
   };
 
+  // Reset & show live progress card
+  $('crawl-stat-scraped').textContent = '0';
+  $('crawl-stat-left').textContent = String(maxPages);
+  $('crawl-stat-queue').textContent = String(urls ? urls.length : 3);
+  $('crawl-stat-discovered').textContent = String(urls ? urls.length : 3);
+  $('crawl-progress-bar').style.width = '0%';
+  $('crawl-current-url').textContent = 'Initializing crawler workers…';
+  $('crawl-progress-status-text').textContent = 'Crawl job queued…';
+  show($('crawl-progress-spinner'));
+  const badge = $('crawl-progress-badge');
+  badge.textContent = 'RUNNING';
+  badge.style.background = 'rgba(108,99,255,0.2)';
+  badge.style.color = '#a5b4fc';
+  badge.style.borderColor = 'rgba(108,99,255,0.4)';
+  show(progressEl);
+
   try {
     const data = await apiJSON('/kb/crawl', { method: 'POST', body: JSON.stringify(payload) });
-    renderCrawlResult(data);
-    show(resultEl);
-    toast('Crawl complete!', 'success');
-    if (data.ingested) { loadStats(); loadDocs(); }
+    if (data.job_id) {
+      state.crawl.activeJobId = data.job_id;
+      startCrawlPolling(data.job_id);
+      toast('Web crawl started in background.', 'info');
+    } else {
+      // Direct synchronous response fallback
+      renderCrawlResult(data);
+      show(resultEl);
+      hide(progressEl);
+      btn.disabled = false;
+      hide($('crawl-spinner'));
+      show($('crawl-btn-text'));
+      toast('Crawl complete!', 'success');
+      if (data.ingested) { loadStats(); loadDocs(); }
+    }
   } catch (err) {
     errEl.textContent = err.message;
     show(errEl);
-  } finally {
+    hide(progressEl);
     btn.disabled = false;
-    hide($('crawl-spinner')); show($('crawl-btn-text'));
+    hide($('crawl-spinner'));
+    show($('crawl-btn-text'));
   }
 });
 
+function startCrawlPolling(jobId) {
+  stopCrawlPolling();
+  state.crawl.activeJobId = jobId;
+
+  async function poll() {
+    try {
+      const status = await apiJSON(`/kb/crawl/status?job_id=${encodeURIComponent(jobId)}`);
+      if (!status || status.status === 'idle') {
+        stopCrawlPolling();
+        return;
+      }
+
+      // Live metrics update
+      $('crawl-stat-scraped').textContent = fmtNum(status.pages_scraped ?? 0);
+      $('crawl-stat-left').textContent = fmtNum(status.pages_left_to_fetch ?? 0);
+      $('crawl-stat-queue').textContent = fmtNum(status.queue_remaining ?? 0);
+      $('crawl-stat-discovered').textContent = fmtNum(status.total_discovered ?? 0);
+      $('crawl-progress-bar').style.width = `${Math.max(0, Math.min(100, status.progress_pct ?? 0))}%`;
+
+      if (status.current_url) {
+        $('crawl-current-url').textContent = status.current_url;
+        $('crawl-current-url').title = status.current_url;
+      }
+
+      if (status.status === 'running') {
+        const scraped = status.pages_scraped ?? 0;
+        const maxPages = status.max_pages ?? 20;
+        const left = status.pages_left_to_fetch ?? Math.max(0, maxPages - scraped);
+        $('crawl-progress-status-text').textContent =
+          `Scraping & ingesting (${scraped}/${maxPages} scraped, ${left} pages left to fetch)…`;
+      } else if (status.status === 'completed') {
+        stopCrawlPolling();
+        $('crawl-progress-bar').style.width = '100%';
+        $('crawl-progress-status-text').textContent = 'Crawl and ingestion completed successfully.';
+        hide($('crawl-progress-spinner'));
+        const badge = $('crawl-progress-badge');
+        badge.textContent = 'COMPLETED';
+        badge.style.background = 'rgba(34,197,94,0.2)';
+        badge.style.color = '#86efac';
+        badge.style.borderColor = 'rgba(34,197,94,0.4)';
+
+        const resultData = status.result || status;
+        renderCrawlResult(resultData);
+        show($('crawl-result'));
+        toast('Web crawl & knowledge ingestion complete!', 'success');
+
+        const btn = $('crawl-btn');
+        btn.disabled = false;
+        hide($('crawl-spinner'));
+        show($('crawl-btn-text'));
+
+        if (resultData.ingested) {
+          loadStats();
+          loadDocs();
+        }
+      } else if (status.status === 'failed') {
+        stopCrawlPolling();
+        hide($('crawl-progress-spinner'));
+        const badge = $('crawl-progress-badge');
+        badge.textContent = 'FAILED';
+        badge.style.background = 'rgba(239,68,68,0.2)';
+        badge.style.color = '#fca5a5';
+        badge.style.borderColor = 'rgba(239,68,68,0.4)';
+        $('crawl-progress-status-text').textContent = 'Crawl execution failed.';
+
+        const errEl = $('crawl-error');
+        errEl.textContent = status.error || 'Crawl failed with an unknown error.';
+        show(errEl);
+
+        const btn = $('crawl-btn');
+        btn.disabled = false;
+        hide($('crawl-spinner'));
+        show($('crawl-btn-text'));
+      }
+    } catch (err) {
+      console.warn('Crawl status poll error:', err);
+    }
+  }
+
+  // Poll immediately once, then repeat every 1.2s
+  poll();
+  state.crawl.pollTimer = setInterval(poll, 1200);
+}
+
+function stopCrawlPolling() {
+  if (state.crawl.pollTimer) {
+    clearInterval(state.crawl.pollTimer);
+    state.crawl.pollTimer = null;
+  }
+}
+
+async function checkActiveCrawlStatus() {
+  try {
+    const status = await apiJSON('/kb/crawl/status');
+    if (status && status.status === 'running') {
+      const btn = $('crawl-btn');
+      btn.disabled = true;
+      show($('crawl-spinner'));
+      hide($('crawl-btn-text'));
+      show($('crawl-progress'));
+      startCrawlPolling(status.job_id);
+    }
+  } catch (err) {
+    console.warn('Error checking active crawl status:', err);
+  }
+}
+
 function renderCrawlResult(data) {
+  const pagesRemaining = data.pages_remaining !== undefined ? data.pages_remaining : 0;
+  const totalDiscovered = data.total_discovered || data.pages_scraped;
   $('crawl-result-body').innerHTML = `
     <div class="result-kv">
-      <span class="k">Status</span>         <span class="v">${data.success ? '✅ Success' : '❌ Failed'}</span>
-      <span class="k">Target File</span>    <span class="v"><code>${escHtml(data.target_file)}</code></span>
-      <span class="k">Pages Scraped</span>  <span class="v">${data.pages_scraped}</span>
-      <span class="k">Pages Failed</span>   <span class="v">${data.pages_failed}</span>
-      <span class="k">Characters</span>     <span class="v">${fmtNum(data.total_characters)}</span>
-      <span class="k">Vector Ingested</span><span class="v">${data.ingested ? '✅ Yes' : '❌ No'}</span>
-      <span class="k">Chunks Stored</span>  <span class="v">${fmtNum(data.chunks_ingested)}</span>
-      <span class="k">Report Details</span> <span class="v">${escHtml(data.message)}</span>
+      <span class="k">Status</span>             <span class="v">${data.success ? '✅ Success' : '❌ Failed'}</span>
+      <span class="k">Target File</span>        <span class="v"><code>${escHtml(data.target_file)}</code></span>
+      <span class="k">Pages Scraped</span>      <span class="v"><strong>${data.pages_scraped}</strong></span>
+      <span class="k">Pages Left to Fetch</span> <span class="v"><strong>${pagesRemaining}</strong> (Total Discovered on Site: ${totalDiscovered})</span>
+      <span class="k">Pages Failed</span>       <span class="v">${data.pages_failed}</span>
+      <span class="k">Total Characters</span>   <span class="v">${fmtNum(data.total_characters)}</span>
+      <span class="k">Vector Ingested</span>    <span class="v">${data.ingested ? '✅ Yes' : '❌ No'}</span>
+      <span class="k">Chunks Stored</span>      <span class="v">${fmtNum(data.chunks_ingested)}</span>
+      <span class="k">Report Details</span>     <span class="v">${escHtml(data.message)}</span>
     </div>
   `;
 }

@@ -33,6 +33,8 @@ Endpoints:
 
 from __future__ import annotations
 
+import asyncio
+from datetime import datetime, timezone
 import io
 import os
 import re
@@ -122,7 +124,7 @@ from app.exclusion.service import (
     retire_exclusion,
     verify_and_update_is_excluded,
 )
-from app.db.session import get_db_session
+from app.db.session import AsyncSessionLocal, get_db_session
 from app.retrieval.embeddings import get_embedding_service
 
 
@@ -834,16 +836,23 @@ async def quick_correct_chunk(
 
 
 # ---------------------------------------------------------------------------
-# Crawl trigger (runs directly via WebCrawlerService)
+# Background Crawl Jobs Registry
+# ---------------------------------------------------------------------------
+_crawl_jobs: Dict[str, dict] = {}
+_latest_job_id: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
+# Crawl trigger (runs via WebCrawlerService with background progress tracking)
 # ---------------------------------------------------------------------------
 @router.post("/kb/crawl", status_code=status.HTTP_200_OK)
-
 async def admin_crawl(
     body: dict,
     user: AdminUserModel = Depends(_require_admin_role),
     db: AsyncSession = Depends(get_db_session),
 ) -> dict:
-    """Trigger a web crawl directly using WebCrawlerService."""
+    """Trigger a web crawl via WebCrawlerService in background or synchronously."""
+    global _latest_job_id
     from ingestion.crawler import CrawlConfig, WebCrawlerService, DEFAULT_SEED_URLS
 
     urls = body.get("urls")
@@ -859,35 +868,147 @@ async def admin_crawl(
         request_delay=float(body.get("request_delay", 0.3)),
     )
 
-    logger.info(f"Admin '{user.username}' initiated crawl: {len(seed_urls)} URLs, max_pages={config.max_pages}")
-    try:
-        report = await WebCrawlerService.run(config)
-        await _log_audit(
-            db,
-            user,
-            action="crawl.trigger",
-            target_type="crawl",
-            target_id=config.target_filename,
-            details={
-                "pages_scraped": report.pages_scraped,
-                "chunks_ingested": report.chunks_ingested,
-                "success": report.success,
-            },
-        )
+    # If a crawl job is currently actively running, return its info instead of overlapping
+    if _latest_job_id and _latest_job_id in _crawl_jobs:
+        existing = _crawl_jobs[_latest_job_id]
+        if existing.get("status") == "running":
+            return {
+                "success": True,
+                "job_id": _latest_job_id,
+                "status": "running",
+                "message": "A crawl job is already currently running.",
+                "target_filename": existing.get("target_filename"),
+                "max_pages": existing.get("max_pages"),
+                "pages_scraped": existing.get("pages_scraped", 0),
+                "pages_left_to_fetch": existing.get("pages_left_to_fetch", 0),
+                "total_discovered": existing.get("total_discovered", 0),
+            }
+
+    job_id = f"crawl_{uuid.uuid4().hex[:8]}"
+    _latest_job_id = job_id
+
+    _crawl_jobs[job_id] = {
+        "job_id": job_id,
+        "status": "running",
+        "started_at": datetime.now(timezone.utc).isoformat(),
+        "completed_at": None,
+        "user": user.username,
+        "target_filename": config.target_filename,
+        "max_pages": config.max_pages,
+        "pages_scraped": 0,
+        "pages_failed": 0,
+        "pages_left_to_fetch": config.max_pages,
+        "queue_remaining": len(seed_urls),
+        "total_discovered": len(seed_urls),
+        "current_url": seed_urls[0] if seed_urls else None,
+        "progress_pct": 0,
+        "result": None,
+        "error": None,
+    }
+
+    logger.info(f"Admin '{user.username}' initiated crawl job {job_id}: {len(seed_urls)} URLs, max_pages={config.max_pages}")
+
+    def on_progress(p: dict):
+        if job_id in _crawl_jobs:
+            job = _crawl_jobs[job_id]
+            job["pages_scraped"] = p.get("pages_scraped", 0)
+            job["pages_failed"] = p.get("pages_failed", 0)
+            job["pages_left_to_fetch"] = p.get("pages_left_to_fetch", 0)
+            job["queue_remaining"] = p.get("queue_remaining", 0)
+            job["total_discovered"] = p.get("total_discovered", 0)
+            job["current_url"] = p.get("current_url")
+            max_p = max(1, job["max_pages"])
+            job["progress_pct"] = min(99, int((job["pages_scraped"] / max_p) * 100))
+
+    async def _execute_crawl():
+        try:
+            report = await WebCrawlerService.run(config, progress_callback=on_progress)
+            if job_id in _crawl_jobs:
+                job = _crawl_jobs[job_id]
+                job["status"] = "completed"
+                job["completed_at"] = datetime.now(timezone.utc).isoformat()
+                job["progress_pct"] = 100
+                job["pages_scraped"] = report.pages_scraped
+                job["pages_failed"] = report.pages_failed
+                job["pages_left_to_fetch"] = max(0, report.max_pages - report.pages_scraped)
+                job["queue_remaining"] = 0
+                job["total_discovered"] = report.total_discovered
+                job["result"] = {
+                    "success": report.success,
+                    "target_file": report.target_file,
+                    "pages_scraped": report.pages_scraped,
+                    "pages_failed": report.pages_failed,
+                    "total_characters": report.total_characters,
+                    "scraped_urls": report.scraped_urls,
+                    "ingested": report.ingested,
+                    "chunks_ingested": report.chunks_ingested,
+                    "total_discovered": report.total_discovered,
+                    "pages_remaining": report.pages_remaining,
+                    "max_pages": report.max_pages,
+                    "message": report.message,
+                }
+            try:
+                async with AsyncSessionLocal() as audit_db:
+                    await _log_audit(
+                        audit_db,
+                        user,
+                        action="crawl.trigger",
+                        target_type="crawl",
+                        target_id=config.target_filename,
+                        details={
+                            "job_id": job_id,
+                            "pages_scraped": report.pages_scraped,
+                            "total_discovered": report.total_discovered,
+                            "pages_remaining": report.pages_remaining,
+                            "chunks_ingested": report.chunks_ingested,
+                            "success": report.success,
+                        },
+                    )
+            except Exception as audit_err:
+                logger.warning(f"Failed to record audit log for crawl job {job_id}: {audit_err}")
+        except Exception as exc:
+            logger.error(f"Admin crawl execution error for job {job_id}: {exc}", exc_info=True)
+            if job_id in _crawl_jobs:
+                job = _crawl_jobs[job_id]
+                job["status"] = "failed"
+                job["completed_at"] = datetime.now(timezone.utc).isoformat()
+                job["error"] = str(exc)
+
+    if body.get("sync", False):
+        await _execute_crawl()
+        job = _crawl_jobs[job_id]
+        if job["status"] == "failed":
+            raise HTTPException(status_code=500, detail=f"Crawl execution failed: {job.get('error')}")
+        return job["result"]
+
+    asyncio.create_task(_execute_crawl())
+
+    return {
+        "success": True,
+        "job_id": job_id,
+        "status": "running",
+        "message": f"Crawl job started for {len(seed_urls)} URLs (max {config.max_pages} pages).",
+        "target_filename": config.target_filename,
+        "max_pages": config.max_pages,
+        "pages_left_to_fetch": config.max_pages,
+        "total_discovered": len(seed_urls),
+    }
+
+
+@router.get("/kb/crawl/status")
+async def get_crawl_status(
+    job_id: Optional[str] = Query(default=None),
+    user: AdminUserModel = Depends(_require_admin_role),
+) -> dict:
+    """Retrieve the progress or final report of a crawl job."""
+    global _latest_job_id
+    target_id = job_id or _latest_job_id
+    if not target_id or target_id not in _crawl_jobs:
         return {
-            "success": report.success,
-            "target_file": report.target_file,
-            "pages_scraped": report.pages_scraped,
-            "pages_failed": report.pages_failed,
-            "total_characters": report.total_characters,
-            "scraped_urls": report.scraped_urls,
-            "ingested": report.ingested,
-            "chunks_ingested": report.chunks_ingested,
-            "message": report.message,
+            "status": "idle",
+            "message": "No active or recorded crawl job found.",
         }
-    except Exception as exc:
-        logger.error(f"Admin crawl execution error: {exc}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Crawl execution failed: {str(exc)}")
+    return _crawl_jobs[target_id]
 
 
 # ---------------------------------------------------------------------------
