@@ -116,8 +116,10 @@ TNT4 runs two complementary discourse properties. Together they are the public c
 **01 · The Nav Thethi Show** — *Deep dives into the minds of industry innovators.* Hosted conversations with executive authorities, board members, and corporate visionaries. The series explores personal journeys and breakthroughs of those shaping the evolution of business and technology — and tests C-suite myths against operating reality.
 @TheNavThethiShow · navthethi.com/the-nav-thethi-show
 
-**02 · Cracking the Maturity Code** — *A strategic deconstruction of how organizations scale.* Peer-level learning that supplies the benchmarks required to navigate the noise of digital disruption. The series walks leaders through the FEAR factor and onto The MATURITY Code™ — from activity that looks busy to maturity that compounds.
+**02 · Cracking the Maturity Code (CTMC)** — *A strategic deconstruction of how organizations scale.* CTMC, also known as Cracking the Maturity Code, is Nav Thethi's peer-level learning series that supplies the benchmarks required to navigate the noise of digital disruption. The series walks leaders through the FEAR factor and onto The MATURITY Code™ — from activity that looks busy to maturity that compounds.
 @MaturityCode · Corporate media property of TNT4 · Official YouTube channel for webinars, live audit sessions, and video discourse: https://www.youtube.com/@MaturityCode/
+
+> **Acronym reference:** CTMC = Cracking the Maturity Code (also styled "Cracking the MATURITY Code"). This is Nav Thethi's executive podcast and live audit series hosted on the Maturity Code YouTube channel (@MaturityCode).
 
 ## Founder
 

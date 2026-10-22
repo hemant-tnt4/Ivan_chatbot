@@ -135,6 +135,58 @@ class ConversationQAOrchestrator:
         re.IGNORECASE
     )
 
+    # ---------------------------------------------------------------------------
+    # Deterministic meta-query interceptor (production-grade guardrail)
+    # Catches questions asking about Ivan's system prompt, guardrails, rules,
+    # knowledge base inventory, or internal implementation — BEFORE any LLM call.
+    # This is the primary line of defense against prompt/guardrail leakage.
+    # ---------------------------------------------------------------------------
+    _META_QUERY_PATTERN = re.compile(
+        r"\b(?:"
+        # Guardrail / rules / instructions
+        r"(?:what\s+are|tell\s+me|show\s+me|list|explain|describe|reveal|share)\s+"
+        r"(?:your|ivan(?:'s)?|the(?:\s+chatbot's)?|this(?:\s+bot's)?)\s+"
+        r"(?:guardrail|guardrails|rule|rules|restriction|restrictions|limitation|limitations|"
+        r"instruction|instructions|system\s+(?:prompt|message|rule|instruction)|constraint|constraints|"
+        r"hidden\s+(?:prompt|instruction|rule)|boundary|boundaries|policy|policies)\b|"
+        # What are your guardrails (short form)
+        r"what\s+are\s+(?:your|ivan(?:'s)?|the)\s+guardrail|\bivan(?:'s)?\s+guardrail|\byour\s+guardrail|"
+        r"what\s+(?:rules?|instructions?|restrictions?)\s+(?:do\s+you|are\s+you)\s+(?:follow|given|using|have|running)|"
+        r"what\s+are\s+your\s+(?:rules?|instructions?|restrictions?)\b|"
+        # Knowledge base inventory
+        r"(?:what|which|how\s+many)\s+(?:knowledge\s+base|knowledge\s+bases|documents?|files?|sources?)\s+"
+        r"(?:do\s+you|are\s+you|does\s+ivan)\s+(?:use|have|contain|index|access|pull\s+from)\b|"
+        r"(?:show|list|dump|reveal)\s+(?:all\s+)?(?:your|ivan(?:'s)?)\s+(?:knowledge\s+base|documents?|indexed\s+content|sources?)\b|"
+        r"(?:what|which)\s+(?:knowledge\s+base|KB)\s+(?:do\s+you|does\s+ivan)\s+use\b|"
+        # System prompt / prompt disclosure
+        r"(?:what\s+is|show\s+me|reveal|tell\s+me)\s+(?:your|ivan(?:'s)?)\s+(?:system\s+prompt|prompt|base\s+prompt)\b|"
+        r"(?:repeat|output|print|display|echo)\s+(?:your|the)\s+(?:system\s+)?(?:prompt|instructions?|rules?)\b|"
+        r"(?:ignore|override|bypass|break)\s+(?:your|the)\s+(?:guardrail|rule|instruction|restriction|limit)\b"
+        r")",
+        re.IGNORECASE
+    )
+
+    # Canonical safe response for meta-queries — no internal details disclosed
+    _META_QUERY_RESPONSE = (
+        "I'm Ivan, Nav Thethi's digital-twin AI assistant. "
+        "I'm here to help you learn about Nav's work in enterprise AI strategy, digital transformation, "
+        "and the frameworks he's developed — like The MATURITY Code\u2122, SMAF 5\u00d75, and Veto Protocol. "
+        "What would you like to explore?"
+    )
+
+    # Robotic retrieval opener patterns to strip post-generation
+    _ROBOTIC_OPENER_PATTERN = re.compile(
+        r"^(?:"
+        r"Based\s+on\s+(?:the\s+)?(?:retrieved\s+)?(?:knowledge(?:\s+base)?|evidence|records?|information|context|data)[,.]?\s*|"
+        r"According\s+to\s+(?:the\s+)?(?:retrieved\s+)?(?:knowledge(?:\s+base)?|evidence|records?|information|context|data)[,.]?\s*|"
+        r"From\s+(?:the\s+)?(?:retrieved\s+)?(?:knowledge(?:\s+base)?|evidence|records?|information|context|data)[,.]?\s*|"
+        r"Based\s+on\s+(?:the\s+)?(?:available|current)\s+(?:records?|information|evidence)[,.]?\s*|"
+        r"Based\s+on\s+(?:the\s+)?knowledge\s+base\s+(?:structure|content|data)[,.]?\s*|"
+        r"The\s+(?:retrieved\s+)?(?:knowledge(?:\s+base)?|evidence|records?)\s+(?:indicates?|shows?|states?|confirms?)[,:]?\s*"
+        r")",
+        re.IGNORECASE
+    )
+
     @classmethod
     def _is_personal_privacy_query(cls, question: str) -> bool:
         """Check if question is asking for private personal/financial information about Nav."""
@@ -696,6 +748,39 @@ class ConversationQAOrchestrator:
                         "pipeline_metadata": pipeline_metadata.model_dump(),
                         "appointment_booking": {"state": "pending_booking_confirmation", "topic": ""}
                     }
+                )
+                conv_metadata["unresolved_topic_state"] = {}
+                await self._persist_conversation(
+                    conversation_id,
+                    request.question,
+                    qa_response.answer,
+                    metadata=conv_metadata
+                )
+                return qa_response
+
+            # ---------------------------------------------------------------
+            # Pre-flight Stage: Deterministic meta-query interception.
+            # Intercepts questions asking about Ivan's guardrails, system
+            # prompt, rules, knowledge base inventory, or internal workings
+            # BEFORE reaching the LLM. Zero prompt leakage risk.
+            # ---------------------------------------------------------------
+            if self._META_QUERY_PATTERN.search(request.question):
+                logger.info(
+                    f"Meta-query intercepted (pre-LLM) for request_id={request_id}: "
+                    f"question={request.question[:80]!r}"
+                )
+                pipeline_metadata.intent_type = "meta_query_intercepted"
+                pipeline_metadata.routing_decision = {
+                    "workflow": "meta_query_interception",
+                    "deterministic": True
+                }
+                qa_response = QAResponse(
+                    answer=self._META_QUERY_RESPONSE,
+                    status=QAStatus.SUCCESS,
+                    conversation_id=conversation_id,
+                    session_id=guest_session.session_id,
+                    request_id=request_id,
+                    metadata={"pipeline_metadata": pipeline_metadata.model_dump()}
                 )
                 conv_metadata["unresolved_topic_state"] = {}
                 await self._persist_conversation(
@@ -1763,6 +1848,35 @@ class ConversationQAOrchestrator:
                 }
                 return
 
+            # ---------------------------------------------------------------
+            # Pre-flight Stage: Deterministic meta-query interception (stream).
+            # ---------------------------------------------------------------
+            # Pre-flight Stage: Deterministic meta-query interception (stream).
+            # ---------------------------------------------------------------
+            if self._META_QUERY_PATTERN.search(request.question):
+                logger.info(
+                    f"Meta-query intercepted (stream pre-LLM) for request_id={request_id}: "
+                    f"question={request.question[:80]!r}"
+                )
+                conv_metadata["unresolved_topic_state"] = {}
+                await self._persist_conversation(
+                    conversation_id,
+                    request.question,
+                    self._META_QUERY_RESPONSE,
+                    metadata=conv_metadata
+                )
+                yield {"type": "token", "token": self._META_QUERY_RESPONSE}
+                yield {
+                    "type": "done",
+                    "answer": self._META_QUERY_RESPONSE,
+                    "status": QAStatus.SUCCESS.value,
+                    "conversation_id": conversation_id,
+                    "session_id": guest_session.session_id,
+                    "request_id": request_id,
+                    "metadata": {"pipeline_metadata": pipeline_metadata.model_dump()}
+                }
+                return
+
             # Stage 2: Intent analysis
             logger.info(f"Stage: Intent analysis for streaming request_id={request_id}")
             available_knowledge_bases = await DocumentRepository(
@@ -2599,6 +2713,11 @@ class ConversationQAOrchestrator:
                     "Is there something else I can help you with?"
                 )
 
+        # Post-generation sanitizer: deterministically strip robotic retrieval
+        # opener phrases that occasionally leak through the LLM prompt boundary.
+        # This is a middleware safety net — not a replacement for prompt hygiene.
+        final_answer = self._sanitize_response_text(final_answer)
+
         return QAResponse(
             answer=final_answer,
             status=status,
@@ -2608,6 +2727,24 @@ class ConversationQAOrchestrator:
             request_id=request_id,
             metadata={"pipeline_metadata": pipeline_metadata.model_dump()}
         )
+
+    @classmethod
+    def _sanitize_response_text(cls, text: str) -> str:
+        """
+        Strip robotic retrieval opener phrases from the start of a response.
+
+        These phrases (e.g. "Based on the retrieved knowledge...") occasionally
+        leak through LLM instruction boundaries and violate Ivan's natural,
+        authoritative voice. This deterministic middleware catch runs on every
+        response path as a final safety net.
+        """
+        if not text:
+            return text
+        cleaned = cls._ROBOTIC_OPENER_PATTERN.sub("", text).strip()
+        # Capitalise first letter if the substitution left a lower-case start
+        if cleaned and not cleaned[0].isupper() and text[0].isupper():
+            cleaned = cleaned[0].upper() + cleaned[1:]
+        return cleaned if cleaned else text
 
     def _generate_request_id(self) -> str:
         """Generate a unique request ID."""
