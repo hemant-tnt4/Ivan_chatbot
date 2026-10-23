@@ -12,7 +12,12 @@ from app.retrieval.schemas import (
     RetrievalResult,
     RetrievedEvidence,
 )
-from app.retrieval.youtube_service import YouTubeEpisode, YouTubePodcastService
+from app.retrieval.youtube_service import (
+    YouTubeEpisode,
+    YouTubePodcastService,
+    YouTubeService,
+    YouTubeVideoMetadata,
+)
 
 
 class Retriever:
@@ -87,6 +92,39 @@ class Retriever:
         latest_ep = await self._lookup_latest_episode(query.query_text)
         if latest_ep and not any(e.chunk_id == latest_ep.chunk_id for e in authoritative):
             authoritative.append(latest_ep)
+
+        # If the user queried an unverified channel (e.g. CTNC), return the notice immediately
+        # to prevent vector retrieval from injecting unrelated chunks from other channels
+        if latest_ep and latest_ep.metadata.get("unverified_channel"):
+            return [latest_ep]
+
+        # 2a. Latest channel uploads lookup (e.g. latest videos uploaded to our channel, newest uploads)
+        latest_uploads = await self._lookup_latest_uploads(query.query_text)
+        for upload_ev in latest_uploads:
+            if not any(e.chunk_id == upload_ev.chunk_id for e in authoritative):
+                authoritative.append(upload_ev)
+
+        # 2b. Video statistics lookup (e.g. how many views does video X have)
+        stats_ev = await self._lookup_video_stats(query.query_text)
+        if stats_ev and not any(e.chunk_id == stats_ev.chunk_id for e in authoritative):
+            authoritative.append(stats_ev)
+
+        # 2c. Topic-based video search (e.g. show me videos about strategic alignment)
+        topic_videos = await self._lookup_topic_videos(query.query_text)
+        for t_ev in topic_videos:
+            if not any(e.chunk_id == t_ev.chunk_id for e in authoritative):
+                authoritative.append(t_ev)
+
+        # 2d. Channels overview lookup (e.g. what are our YouTube channels, do we have two channels)
+        channels_overview = await self._lookup_channels_overview(query.query_text)
+        if channels_overview and not any(e.chunk_id == channels_overview.chunk_id for e in authoritative):
+            authoritative.append(channels_overview)
+
+        # 2e. Specific guest or person lookup (e.g. who is Olga, who is Olga V. Mack, check if she is on any episode)
+        guest_evidence = await self._lookup_guest_or_person(query.query_text)
+        for g_ev in guest_evidence:
+            if not any(e.chunk_id == g_ev.chunk_id for e in authoritative):
+                authoritative.append(g_ev)
 
         # 3. Latest column lookup (e.g. latest column, most recent column, link to latest column)
         latest_col = await self._lookup_latest_column(query.query_text)
@@ -248,26 +286,63 @@ class Retriever:
         return None
 
     async def _lookup_latest_episode(self, query_text: str) -> Optional[RetrievedEvidence]:
-        """Finds the authoritative latest published podcast episode using live YouTube discovery with DB fallback."""
+        """Finds the authoritative latest published podcast episode or CTMC webinar using live YouTube discovery with DB fallback."""
         import re
         is_latest_episode_query = bool(re.search(
-            r'\b(?:latest|most\s+recent|newest|recent|last)\b[^\.\?\!]*\b(?:episode|episodes|podcast|podcasts|show|interview)\b|\b(?:who\s+(?:is|was)\s+(?:the\s+)?(?:latest|last|most\s+recent|recent)\s+guest)\b|\b(?:last\s+guest|recent\s+guest)\b|\b(?:and\s+the\s+recent\s+one\??)\b|\b(?:give\s+me\s+the\s+(?:direct\s+)?link\s+to\s+the\s+latest\s+podcast)\b|\b(?:what\s+was\s+the\s+latest\s+episode\s+about)\b|\b(?:direct\s+link\s+to\s+the\s+latest\s+(?:episode|podcast))\b',
+            r'\b(?:latest|most\s+recent|newest|recent|last)\b[^\.\?\!]*\b(?:episode|episodes|podcast|podcasts|show|interview|webinar|session)\b|\b(?:who\s+(?:is|was)\s+(?:the\s+)?(?:latest|last|most\s+recent|recent)\s+guest)\b|\b(?:last\s+guest|recent\s+guest)\b|\b(?:and\s+the\s+recent\s+one\??)\b|\b(?:give\s+me\s+the\s+(?:direct\s+)?link\s+to\s+the\s+latest\s+(?:podcast|episode|webinar))\b|\b(?:what\s+was\s+the\s+latest\s+episode\s+about)\b|\b(?:direct\s+link\s+to\s+the\s+latest\s+(?:episode|podcast|webinar))\b|\b(?:latest\s+episode\s+in\s+(?:ctmc|ctnc|tnt))\b',
             query_text,
             re.IGNORECASE
         ))
         if not is_latest_episode_query:
             return None
 
-        # 1. Attempt live resolution from YouTube
+        # 1. Attempt live resolution from YouTube with channel target resolution
         live_ep: Optional[YouTubeEpisode] = None
+        target_cid = None
+        channel_name = "The Nav Thethi Show (TNT)"
+        is_unverified = False
+
         if self.youtube_service:
+            target_cid, channel_name, is_unverified = self.youtube_service.resolve_channel_target(query_text)
+            if is_unverified:
+                return RetrievedEvidence(
+                    chunk_id="unverified-channel-notice",
+                    document_id="unverified-channel-doc",
+                    document_name=f"Channel Inquiry: {channel_name}",
+                    content=(
+                        f"I don't have verified information regarding '{channel_name}'. "
+                        "Nav Thethi's official media channels are:\n"
+                        "- **The Nav Thethi Show (TNT)**: Nav's official podcast featuring executive interviews and go-to-market strategy.\n"
+                        "- **Cracking the Maturity Code (CTMC)**: Official YouTube channel hosting live webinars, strategic maturity audits, and C-suite panels.\n\n"
+                        f"There are no verified episodes or media records for '{channel_name}'."
+                    ),
+                    similarity_score=1.0,
+                    token_count=60,
+                    source_type="canonical_media",
+                    scope_type="company",
+                    section="Official Channels",
+                    heading_path="Media > Official Channels",
+                    metadata={
+                        "unverified_channel": True,
+                        "channel_queried": channel_name,
+                        "content_kind": "unverified_channel_notice",
+                        "live_verified": False
+                    }
+                )
             try:
-                live_ep = await self.youtube_service.get_latest_podcast_episode()
+                live_ep = await self.youtube_service.get_latest_podcast_episode(channel_id=target_cid)
             except Exception as e:
                 import logging
                 logging.getLogger(__name__).warning(f"Live YouTube podcast resolution failed: {e}")
 
         if live_ep:
+            # If target channel is CTMC, return verified live YouTube evidence directly (avoids stale historical DB chunks)
+            if self.youtube_service and target_cid == self.youtube_service.secondary_channel_id:
+                return self._youtube_episode_to_evidence(
+                    live_ep,
+                    channel_display_name=channel_name
+                )
+
             # Check if this live episode is already indexed in PostgreSQL
             conditions = []
             if live_ep.video_id:
@@ -315,12 +390,19 @@ class Retriever:
                     return evidence
 
             # Brand new episode on YouTube not yet indexed in database
-            return self._youtube_episode_to_evidence(live_ep)
+            return self._youtube_episode_to_evidence(
+                live_ep,
+                channel_display_name=channel_name
+            )
 
         # 2. Fallback to existing verified podcast archive in PostgreSQL
         return await self._lookup_latest_episode_from_db()
 
-    def _youtube_episode_to_evidence(self, live_ep: YouTubeEpisode) -> RetrievedEvidence:
+    def _youtube_episode_to_evidence(
+        self,
+        live_ep: YouTubeEpisode,
+        channel_display_name: Optional[str] = None
+    ) -> RetrievedEvidence:
         """Convert a live YouTube episode into a RetrievedEvidence object."""
         guest_display = live_ep.guest_name or "Special Guest"
         if live_ep.guest_role:
@@ -328,41 +410,346 @@ class Retriever:
 
         ep_num_str = str(live_ep.episode_number) if live_ep.episode_number is not None else "Latest"
 
+        channel_title = channel_display_name or live_ep.channel_title
+        if not channel_title:
+            if self.youtube_service and live_ep.channel_id == getattr(self.youtube_service, "secondary_channel_id", ""):
+                channel_title = "Cracking the Maturity Code (CTMC)"
+            else:
+                channel_title = "The Nav Thethi Show (TNT)"
+
+        is_webinar = bool(live_ep.is_webinar)
+        content_kind = "webinar" if is_webinar else "podcast_episode"
+
+        if is_webinar:
+            header_line = f"#### Webinar / Live Session: {live_ep.title}"
+            num_line = f"- **Webinar / Session Number:** {ep_num_str}\n"
+            url_line = f"- **Direct Watch URL / Webinar Recording:** [Watch on YouTube]({live_ep.canonical_url})\n\n"
+        else:
+            header_line = f"#### Episode {ep_num_str}: {live_ep.title}"
+            num_line = f"- **Episode Number:** {ep_num_str}\n"
+            url_line = f"- **Direct Watch URL:** [Watch on YouTube]({live_ep.canonical_url})\n\n"
+
         content_str = (
-            f"#### Episode {ep_num_str}: {live_ep.title}\n\n"
-            f"- **Show:** The Nav Thethi Show\n"
-            f"- **Episode Number:** {ep_num_str}\n"
+            f"{header_line}\n\n"
+            f"- **Show / Channel:** {channel_title}\n"
+            f"{num_line}"
             f"- **Publication Date:** {live_ep.published_date}\n"
-            f"- **Guest:** {guest_display}\n"
-            f"- **Direct Watch URL:** [Watch on YouTube]({live_ep.canonical_url})\n\n"
+            f"- **Event Status:** Past / Broadcasted (Recorded)\n"
+            + (f"- **Guest:** {guest_display}\n" if live_ep.guest_name else "") +
+            f"{url_line}"
             f"{live_ep.description}"
         )
 
         return RetrievedEvidence(
             chunk_id=f"youtube-live-{live_ep.video_id}",
             document_id=f"youtube-doc-{live_ep.video_id}",
-            document_name="The Nav Thethi Show (YouTube Live)",
+            document_name=f"{channel_title} {'Webinar' if is_webinar else 'Episode'} {ep_num_str}",
             content=content_str,
             similarity_score=1.0,
             token_count=len(content_str.split()),
             source_type="PUBLISHED_CONTENT",
             scope_type="shared",
-            section="The Nav Thethi Show",
-            heading_path=f"The Nav Thethi Show > Episode {ep_num_str}",
+            section=channel_title,
+            heading_path=f"{channel_title} > Episode {ep_num_str}",
             metadata={
-                "content_kind": "podcast_episode",
+                "content_kind": content_kind,
                 "title": live_ep.title,
                 "episode_number": live_ep.episode_number,
                 "guest_name": live_ep.guest_name,
                 "guest_role": live_ep.guest_role,
                 "publication_date": live_ep.published_date,
+                "event_date": live_ep.published_date,
+                "event_status": "past",
                 "canonical_url": live_ep.canonical_url,
                 "watch_url": live_ep.canonical_url,
+                "recording_url": live_ep.canonical_url,
                 "live_verified": True,
+                "recording_verified": True,
                 "live_source": live_ep.live_source,
-                "video_id": live_ep.video_id
+                "video_id": live_ep.video_id,
+                "channel_id": live_ep.channel_id,
+                "channel_title": channel_title
             }
         )
+
+    def _youtube_video_to_evidence(self, video: YouTubeVideoMetadata) -> RetrievedEvidence:
+        """Convert a YouTube video metadata object into a RetrievedEvidence object."""
+        stats_line = ""
+        if video.view_count is not None:
+            stats_line += f"- **Views:** {video.view_count:,}\n"
+        if video.like_count is not None:
+            stats_line += f"- **Likes:** {video.like_count:,}\n"
+
+        if video.is_short or (0 < video.duration_seconds <= 180):
+            format_line = f"- **Format:** YouTube Short / Clip (Duration: {video.duration_seconds}s)\n"
+        elif video.is_episode:
+            format_line = f"- **Format:** Full Podcast Episode (Duration: {video.duration_seconds // 60}m {video.duration_seconds % 60}s)\n"
+        elif video.is_webinar:
+            format_line = f"- **Format:** Full Webinar / Executive Audit\n"
+        else:
+            format_line = f"- **Format:** Full Video\n"
+
+        stale_note = f"- **Note:** Information retrieved from cache (as of {video.published_date})\n" if video.is_stale else ""
+        content_str = (
+            f"#### YouTube Video: {video.title}\n\n"
+            f"- **Channel:** {video.channel_title}\n"
+            f"- **Publication Date:** {video.published_date}\n"
+            f"- **Direct Watch URL:** [Watch on YouTube]({video.canonical_url})\n"
+            + format_line
+            + stats_line +
+            (f"- **Episode Number:** {video.episode_number}\n" if video.episode_number else "") +
+            (f"- **Guest:** {video.guest_name}\n" if video.guest_name else "") +
+            stale_note +
+            f"\n{video.description}"
+        )
+
+        return RetrievedEvidence(
+            chunk_id=f"youtube-video-{video.video_id}",
+            document_id=f"youtube-doc-{video.video_id}",
+            document_name=f"{video.channel_title} (YouTube Video)",
+            content=content_str,
+            similarity_score=1.0,
+            token_count=len(content_str.split()),
+            source_type="PUBLISHED_CONTENT",
+            scope_type="shared",
+            section="YouTube Media",
+            heading_path=f"YouTube > {video.channel_title} > {video.title}",
+            metadata={
+                "content_kind": "youtube_video",
+                "title": video.title,
+                "video_id": video.video_id,
+                "channel_id": video.channel_id,
+                "channel_title": video.channel_title,
+                "publication_date": video.published_date,
+                "canonical_url": video.canonical_url,
+                "watch_url": video.canonical_url,
+                "view_count": video.view_count,
+                "like_count": video.like_count,
+                "is_episode": video.is_episode,
+                "is_short": video.is_short,
+                "duration_seconds": video.duration_seconds,
+                "episode_number": video.episode_number,
+                "guest_name": video.guest_name,
+                "is_stale": video.is_stale,
+                "live_verified": True,
+                "live_source": video.live_source
+            }
+        )
+
+    async def _lookup_latest_uploads(self, query_text: str) -> List[RetrievedEvidence]:
+        """Looks up the most recent video uploads from the channel using live YouTube discovery."""
+        import re
+        is_uploads_query = bool(re.search(
+            r'\b(?:latest|newest|recent|most\s+recent)\s+(?:videos?|uploads?|clips?)\b|\b(?:videos?\s+uploaded\s+to\s+(?:our|the)\s+channel)\b|\b(?:latest\s+channel\s+uploads?)\b|\b(?:what\s+are\s+the\s+latest\s+videos)\b',
+            query_text,
+            re.IGNORECASE
+        )) and not bool(re.search(r'\b(?:latest\s+episode|latest\s+podcast)\b', query_text, re.IGNORECASE))
+        if not is_uploads_query or not self.youtube_service:
+            return []
+
+        try:
+            uploads = await self.youtube_service.get_latest_uploads(limit=3)
+            return [self._youtube_video_to_evidence(v) for v in uploads]
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning(f"Error fetching latest uploads from YouTube: {e}")
+            return []
+
+    async def _lookup_video_stats(self, query_text: str) -> Optional[RetrievedEvidence]:
+        """Looks up view count and statistics for a specific video."""
+        import re
+        is_stats_query = bool(re.search(
+            r'\b(?:how\s+many\s+views|view\s+count|number\s+of\s+views|views\s+does\s+.*have|video\s+stats|statistics\s+for)\b',
+            query_text,
+            re.IGNORECASE
+        ))
+        if not is_stats_query or not self.youtube_service:
+            return None
+
+        try:
+            stats = await self.youtube_service.get_video_statistics(query_text)
+            if not stats:
+                return None
+            views_str = f"{stats['view_count']:,}" if stats.get('view_count') is not None else "unavailable"
+            content_str = (
+                f"#### YouTube Video Statistics: {stats['title']}\n\n"
+                f"- **Video Title:** {stats['title']}\n"
+                f"- **Direct Watch URL:** [Watch on YouTube]({stats['canonical_url']})\n"
+                f"- **View Count:** {views_str} views\n"
+                f"- **Publication Date:** {stats.get('published_date', 'Unknown')}\n"
+            )
+            return RetrievedEvidence(
+                chunk_id=f"youtube-stats-{stats['video_id']}",
+                document_id=f"youtube-stats-doc-{stats['video_id']}",
+                document_name="YouTube Video Statistics",
+                content=content_str,
+                similarity_score=1.0,
+                token_count=len(content_str.split()),
+                source_type="PUBLISHED_CONTENT",
+                scope_type="shared",
+                section="YouTube Media",
+                heading_path=f"YouTube > Statistics > {stats['title']}",
+                metadata=stats
+            )
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning(f"Error looking up video statistics: {e}")
+            return None
+
+    async def _lookup_topic_videos(self, query_text: str) -> List[RetrievedEvidence]:
+        """Looks up videos on a specific topic or theme from YouTube channels."""
+        import re
+        m = re.search(
+            r'\b(?:show\s+me\s+(?:the\s+)?videos?\s+about|find\s+videos?\s+about|videos?\s+about|videos?\s+on\s+|newest\s+video\s+about|latest\s+video\s+about)\s+([^\.\?\!]+)',
+            query_text,
+            re.IGNORECASE
+        )
+        if not m or not self.youtube_service:
+            return []
+
+        topic = m.group(1).strip()
+        try:
+            matches = await self.youtube_service.search_videos(topic, limit=3)
+            return [self._youtube_video_to_evidence(v) for v in matches]
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning(f"Error searching videos by topic: {e}")
+            return []
+
+    async def _lookup_channels_overview(self, query_text: str) -> Optional[RetrievedEvidence]:
+        """Provides an authoritative breakdown of both official YouTube channels."""
+        import re
+        is_channels_query = bool(re.search(
+            r'\b(?:(?:two|both|all)\s+)?(?:youtube\s+channels?|channels?\s+on\s+youtube)\b|\b(?:what\s+are\s+(?:our|the|nav(?:s)?)\s+youtube\s+channels?)\b|\b(?:do\s+we\s+have\s+(?:two|2)\s+youtube\s+channels?)\b|\b(?:official\s+youtube\s+channels?)\b',
+            query_text,
+            re.IGNORECASE
+        ))
+        if not is_channels_query or not self.youtube_service:
+            return None
+
+        content_str = (
+            "#### Official YouTube Channels\n\n"
+            "Nav operates **two official YouTube channels**:\n\n"
+            "1. **[The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow)** (@TheNavThethiShow):\n"
+            "   - Dedicated to full podcast episodes, executive interviews, and guest discussions exploring C-suite realities and AI transformation.\n\n"
+            "2. **[Maturity Code on YouTube](https://www.youtube.com/@MaturityCode/)** (@MaturityCode):\n"
+            "   - Corporate media property of TNT4 dedicated to executive webinars, live audit sessions (*The State of Strategic Maturity*), and the *Cracking the Maturity Code* (CTMC) series.\n"
+        )
+
+        return RetrievedEvidence(
+            chunk_id="youtube-channels-overview",
+            document_id="youtube-channels-overview-doc",
+            document_name="Official YouTube Channels",
+            content=content_str,
+            similarity_score=1.0,
+            token_count=len(content_str.split()),
+            source_type="PUBLISHED_CONTENT",
+            scope_type="shared",
+            section="YouTube Media",
+            heading_path="YouTube > Channels Overview",
+            metadata={
+                "content_kind": "youtube_channels_overview",
+                "the_nav_thethi_show": "https://www.youtube.com/@TheNavThethiShow",
+                "maturity_code": "https://www.youtube.com/@MaturityCode/",
+                "canonical_url": "https://www.youtube.com/@TheNavThethiShow",
+                "watch_url": "https://www.youtube.com/@TheNavThethiShow"
+            }
+        )
+
+    async def _lookup_guest_or_person(self, query_text: str) -> List[RetrievedEvidence]:
+        """Looks up guests or featured executives mentioned in podcasts, webinars, or media."""
+        import re
+        q_lower = query_text.lower()
+
+        # Check for guest / person inquiries
+        is_guest_query = bool(re.search(
+            r'\b(?:who\s+(?:is|was)|tell\s+me\s+about|guest|guests|featured|speaker|speakers|appear|present|episode|episodes)\b',
+            q_lower
+        ))
+        if not is_guest_query:
+            return []
+
+        known_guests = [
+            "Olga V. Mack", "Olga Mack", "Olga",
+            "Gary Lyng", "Zack Hamilton", "Germain St-Denis",
+            "Greg Melia", "Rich Kozak", "Rhona Bradshaw",
+            "Scott Brinker", "Bill Schmarzo", "Antonio Nieto-Rodriguez",
+            "Justin Robbins", "Geoff Rego", "Russ Finney",
+            "Kailash Upadhay", "Thomas Fox", "Zachary Lynde",
+            "Jaslyin Qiyu", "Dr. Sal", "Hari Pudipeddi"
+        ]
+
+        target_name = None
+        for g in known_guests:
+            if re.search(rf'\b{re.escape(g.lower())}\b', q_lower):
+                target_name = g
+                break
+
+        if not target_name:
+            m_who = re.search(r'\bwho\s+(?:is|was)\s+([A-Za-z\.\s]{2,30})\??', query_text, re.IGNORECASE)
+            if m_who:
+                candidate = m_who.group(1).strip()
+                if candidate.lower() not in ("nav", "thethi", "nav thethi", "ivan", "you"):
+                    target_name = candidate
+
+        if not target_name:
+            return []
+
+        evidence_list = []
+        # 1. Search PostgreSQL for matching guest name in chunk metadata or episode content
+        try:
+            stmt = (
+                select(DocumentChunkModel)
+                .options(selectinload(DocumentChunkModel.document))
+                .where(
+                    or_(
+                        DocumentChunkModel.chunk_metadata["guest_name"].astext.ilike(f"%{target_name}%"),
+                        and_(
+                            DocumentChunkModel.chunk_metadata["content_kind"].astext == "podcast_episode",
+                            DocumentChunkModel.content.ilike(f"%{target_name}%")
+                        ),
+                        DocumentChunkModel.heading_path.ilike(f"%{target_name}%")
+                    )
+                )
+                .order_by(DocumentChunkModel.chunk_index.asc())
+                .limit(3)
+            )
+            res = await self.session.execute(stmt)
+            chunks = res.scalars().all()
+            for c in chunks:
+                ev = self._chunk_to_authoritative_evidence(c, score=1.0)
+                evidence_list.append(ev)
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning(f"Error querying guest from DB: {e}")
+
+        # 2. Search YouTube if live YouTube service is available
+        if self.youtube_service:
+            try:
+                yt_matches = await self.youtube_service.search_videos(target_name, limit=3, prefer_full_episodes=True)
+                for v in yt_matches:
+                    # Enrich direct watch URL if DB chunk had generic playlist url
+                    if v.canonical_url:
+                        for ev in evidence_list:
+                            if ev.metadata.get("episode_number") == v.episode_number:
+                                ev.metadata["canonical_url"] = v.canonical_url
+                                ev.metadata["watch_url"] = v.canonical_url
+                                ev.metadata["live_verified"] = True
+                    if not any(e.metadata.get("video_id") == v.video_id for e in evidence_list):
+                        evidence_list.append(self._youtube_video_to_evidence(v))
+            except Exception as e:
+                import logging
+                logging.getLogger(__name__).warning(f"Error searching guest on YouTube: {e}")
+
+        # Prioritize full podcast episodes with direct watch URLs at the very top of evidence
+        def _ev_priority(ev: RetrievedEvidence):
+            is_full_ep = 1 if (ev.metadata.get("is_episode") and not ev.metadata.get("is_short")) or ev.metadata.get("content_kind") == "podcast_episode" else 0
+            has_url = 1 if ev.metadata.get("canonical_url") or ev.metadata.get("watch_url") else 0
+            has_ep_num = 1 if ev.metadata.get("episode_number") else 0
+            return (is_full_ep, has_url, has_ep_num)
+
+        evidence_list.sort(key=_ev_priority, reverse=True)
+        return evidence_list
 
     async def _lookup_latest_episode_from_db(self) -> Optional[RetrievedEvidence]:
         """Fallback lookup for the latest podcast episode using PostgreSQL indexed records."""
@@ -504,6 +891,19 @@ class Retriever:
         ))
         if not is_webinar_query:
             return None
+
+        # Check live YouTube service for latest CTMC webinar/session if asked for latest webinar or link
+        if self.youtube_service and bool(re.search(r'\b(?:latest|recent|newest|link|watch|direct\s+link|url)\b', query_text, re.IGNORECASE)):
+            try:
+                live_webinar = await self.youtube_service.get_latest_webinar()
+                if live_webinar:
+                    return self._youtube_episode_to_evidence(
+                        live_webinar,
+                        channel_display_name="Cracking the Maturity Code (CTMC)"
+                    )
+            except Exception as e:
+                import logging
+                logging.getLogger(__name__).warning(f"Error resolving latest webinar from YouTube: {e}")
 
         stmt = (
             select(DocumentChunkModel)

@@ -261,7 +261,24 @@ class IntentAnalyzer:
         re.IGNORECASE
     )
     _PODCAST_QUERY_PATTERN = re.compile(
-        r"\b(?:latest\s+episode|latest\s+podcast|latest\s+guest|recent\s+guest|newest\s+episode|the\s+nav\s+thethi\s+show|episode\s+\d+|ep\s*\d+|e\d+)\b",
+        r"\b(?:"
+        r"latest\s+episode|latest\s+podcast|latest\s+guest|recent\s+guest|newest\s+episode|"
+        r"the\s+nav\s+thethi\s+show|episode\s+\d+|ep\s*\d+|e\d+|ctmc|ctnc|tnt|"
+        r"episodes?|podcasts?|"
+        r"(?:present|appear(?:ed)?|featured)\s+in\s+(?:any|the|an)\s+(?:episode|podcast)|"
+        r"(?:is\s+she|is\s+he|was\s+she|was\s+he|check\s+if)\s+.*(?:episode|podcast|show)"
+        r")\b",
+        re.IGNORECASE
+    )
+    _YOUTUBE_QUERY_PATTERN = re.compile(
+        r"\b(?:"
+        r"latest\s+(?:videos?|uploads?|clips?)|newest\s+(?:videos?|uploads?)|recent\s+(?:videos?|uploads?)|"
+        r"videos?\s+uploaded\s+to\s+(?:our|the)\s+channel|latest\s+channel\s+uploads?|"
+        r"how\s+many\s+views|view\s+count|number\s+of\s+views|views\s+does\s+.*have|video\s+stats|statistics\s+for|"
+        r"show\s+me\s+(?:the\s+)?videos?\s+about|find\s+videos?\s+about|videos?\s+about\s+|videos?\s+on\s+|newest\s+video\s+about|"
+        r"youtube\s+channel|what\s+is\s+the\s+link\s+to\s+(?:the\s+)?(?:video|episode)|"
+        r"youtube\s+(?:link|video|videos|uploads?)"
+        r")\b",
         re.IGNORECASE
     )
     _BLOG_COLUMN_PATTERN = re.compile(
@@ -652,9 +669,22 @@ class IntentAnalyzer:
                 topics=["podcasts"],
                 confidence=1.0,
                 requires_knowledge=True,
-                requires_conversation_context=False,
+                requires_conversation_context=bool(input_data.recent_context),
                 selected_knowledge_bases=matched_kbs or (["Podcasts"] if "Podcasts" in input_data.available_knowledge_bases else []),
                 metadata={"classification": "deterministic_podcast_lookup"}
+            )
+
+        if self._YOUTUBE_QUERY_PATTERN.search(input_data.current_message):
+            matched_kbs = [kb for kb in ["Podcasts", "Website Export", "Media"] if kb in input_data.available_knowledge_bases]
+            return IntentResult(
+                intent_type=IntentType.INFORMATIONAL,
+                query=input_data.current_message,
+                topics=["podcasts", "media_content"],
+                confidence=1.0,
+                requires_knowledge=True,
+                requires_conversation_context=False,
+                selected_knowledge_bases=matched_kbs or (["Podcasts"] if "Podcasts" in input_data.available_knowledge_bases else []),
+                metadata={"classification": "deterministic_youtube_lookup"}
             )
 
         if self._BLOG_COLUMN_PATTERN.search(input_data.current_message):
@@ -723,6 +753,20 @@ class IntentAnalyzer:
                         requires_conversation_context=True,
                         selected_knowledge_bases=matched_kbs or (["SMAF Framework"] if "SMAF Framework" in input_data.available_knowledge_bases else candidate_kbs[:1]),
                         metadata={"classification": "webinar_contextual_followup"}
+                    )
+
+            if any(kw in context_text for kw in ("episode", "podcast", "the nav thethi show", "cracking the maturity code", "olga", "gary lyng", "jaslyin")):
+                if re.search(r"\b(?:episode|episodes|podcast|podcasts|guest|appear|present\s+in|interview|show|watch|link)\b", input_data.current_message, re.IGNORECASE):
+                    matched_kbs = [kb for kb in ["Podcasts", "Website Export"] if kb in input_data.available_knowledge_bases]
+                    return IntentResult(
+                        intent_type=IntentType.INFORMATIONAL,
+                        query=input_data.current_message,
+                        topics=["podcasts", "episodes"],
+                        confidence=1.0,
+                        requires_knowledge=True,
+                        requires_conversation_context=True,
+                        selected_knowledge_bases=matched_kbs or ["Podcasts", "Website Export"],
+                        metadata={"classification": "deterministic_podcast_contextual_followup"}
                     )
 
         # Build context section for prompt

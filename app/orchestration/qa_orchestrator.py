@@ -2386,7 +2386,7 @@ class ConversationQAOrchestrator:
 
             # Guest coreference resolution
             guest_match = re.search(
-                r"\b(Rhona(?:\s+Bradshaw)?|Scott\s+Brinker|Bill\s+Schmarzo|Antonio\s+Nieto(?:-Rodriguez)?|Justin\s+Robbins|Geoff\s+Rego|Russ\s+Finney|Kailash\s+Upadhay|Gary\s+Lyng|Thomas\s+(?:Tom\s+)?Fox|Zachary\s+Lynde|Olga\s+(?:V\.\s+)?Mack)\b",
+                r"\b(Rhona(?:\s+Bradshaw)?|Scott\s+Brinker|Bill\s+Schmarzo|Antonio\s+Nieto(?:-Rodriguez)?|Justin\s+Robbins|Geoff\s+Rego|Russ\s+Finney|Kailash\s+Upadhay|Gary\s+Lyng|Thomas\s+(?:Tom\s+)?Fox|Zachary\s+Lynde|Zack\s+Hamilton|Germain\s+St-Denis|Greg\s+Melia|Rich\s+Kozak|Jaslyin(?:\s+Qiyu)?|Olga(?:\s+V\.?)?(?:\s+Mack)?)\b",
                 context_text,
                 re.IGNORECASE
             )
@@ -2397,6 +2397,11 @@ class ConversationQAOrchestrator:
                         effective_query = re.sub(r"\b(?:she|her|he|him|his)\b", guest_name, effective_query, flags=re.IGNORECASE)
                     else:
                         effective_query = f"{effective_query} {guest_name}"
+
+                if routing_decision and routing_decision.knowledge_base_filters is not None:
+                    for tkb in ["Podcasts", "Website Export"]:
+                        if tkb not in routing_decision.knowledge_base_filters:
+                            routing_decision.knowledge_base_filters.append(tkb)
 
             # Capability and consulting engagement multi-turn resolution
             is_capability_or_help_inquiry = bool(re.search(

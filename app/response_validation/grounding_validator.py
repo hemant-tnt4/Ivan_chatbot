@@ -955,20 +955,21 @@ class GroundingValidator(BaseValidator):
         )
         dates_found = date_pattern.findall(response)
 
-        # Check for upcoming indicators in response
+        # Check for upcoming indicators in response (excluding series titles like "Future of the C-Suite")
+        cleaned_resp = re.sub(r'\bfuture\s+of\s+the\s+c-?suite\b', '', response, flags=re.IGNORECASE)
         has_upcoming_framing = bool(re.search(
-            r'\b(?:upcoming|next|future|join\s+(?:our|the)\s+upcoming|upcoming\s+webinar|next\s+webinar|scheduled\s+(?:for|on))\b',
-            response,
+            r'\b(?:upcoming|next|join\s+(?:our|the)\s+upcoming|upcoming\s+webinar|next\s+webinar|scheduled\s+(?:for|on))\b',
+            cleaned_resp,
             re.IGNORECASE
-        ))
+        )) or bool(re.search(r'\bfuture\s+(?:webinar|event|session)\b', cleaned_resp, re.IGNORECASE))
 
         is_upcoming_query = False
         if request and request.current_user_message:
             is_upcoming_query = bool(re.search(
-                r'\b(?:upcoming|next|future|when\s+is\s+the\s+next|next\s+webinar|upcoming\s+webinar)\b',
+                r'\b(?:upcoming|next|when\s+is\s+the\s+next|next\s+webinar|upcoming\s+webinar)\b',
                 request.current_user_message,
                 re.IGNORECASE
-            ))
+            )) or bool(re.search(r'\bfuture\s+(?:webinar|event|session)\b', request.current_user_message, re.IGNORECASE))
 
         for d_str in dates_found:
             dt = self._parse_event_date(d_str)
@@ -978,10 +979,10 @@ class GroundingValidator(BaseValidator):
             # If date is in the past relative to current clock
             if dt.date() < current_dt.date():
                 past_qualified = bool(re.search(
-                    rf'(?:held\s+on|took\s+place\s+on|occurred\s+on|was\s+on|past\s+event|past\s+webinar|previous\s+event|previous\s+webinar|earlier\s+on|last\s+event\s+was\s+on)\s+[^\.\n]*?{re.escape(d_str)}',
+                    rf'(?:held\s+on|took\s+place\s+on|occurred\s+on|was\s+on|past\s+event|past\s+webinar|previous\s+event|previous\s+webinar|earlier\s+on|last\s+event\s+was\s+on|published\s+(?:on|in)?|streamed\s+on|recorded\s+on|broadcasted\s+on|released\s+on)\s+[^\.\n]*?{re.escape(d_str)}',
                     response,
                     re.IGNORECASE
-                )) or bool(re.search(r'\b(?:past\s+event|already\s+(?:occurred|took\s+place|happened)|in\s+the\s+past)\b', response, re.IGNORECASE))
+                )) or bool(re.search(r'\b(?:past\s+event|already\s+(?:occurred|took\s+place|happened|published|streamed)|in\s+the\s+past|recorded\s+session|published|streamed|recorded)\b', response, re.IGNORECASE))
 
                 if has_upcoming_framing and not past_qualified:
                     violations.append(self._add_violation(
@@ -1239,9 +1240,11 @@ class GroundingValidator(BaseValidator):
 
             if is_rec_context:
                 is_official_channel = url_clean in [u.rstrip("/") for u in self.OFFICIAL_WEBINAR_CHANNELS]
-                is_verified_rec = is_official_channel or any(
+                is_verified_rec = is_official_channel or (url_clean in verified_urls) or any(
                     (getattr(ev, "metadata", {}).get("recording_url") and getattr(ev, "metadata", {}).get("recording_url").lower().rstrip("/") == url_clean)
-                    or (url_clean in evidence_text and "webinar recording" in evidence_text)
+                    or (getattr(ev, "metadata", {}).get("watch_url") and getattr(ev, "metadata", {}).get("watch_url").lower().rstrip("/") == url_clean)
+                    or (getattr(ev, "metadata", {}).get("canonical_url") and getattr(ev, "metadata", {}).get("canonical_url").lower().rstrip("/") == url_clean)
+                    or (url_clean in evidence_text and any(kw in evidence_text.lower() for kw in ("webinar", "recording", "watch", "youtube", "podcast", "episode")))
                     for ev in evidence
                 )
                 if not is_verified_rec:

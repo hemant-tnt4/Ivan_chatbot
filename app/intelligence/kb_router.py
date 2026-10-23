@@ -134,7 +134,7 @@ class KBRouter:
                 topics.append(KnownTopic.NAV_PERSONA)
 
         # Recognize known published guests or authors across podcasts/media/website
-        if re.search(r"\b(?:rhona(?:\s+bradshaw)?|scott\s+brinker|bill\s+schmarzo|antonio\s+nieto|justin\s+robbins|geoff\s+rego|russ\s+finney|kailash\s+upadhay|gary\s+lyng|thomas\s+(?:tom\s+)?fox|zachary\s+lynde|olga\s+(?:v\.\s+)?mack)\b", q_lower):
+        if re.search(r"\b(?:rhona(?:\s+bradshaw)?|scott\s+brinker|bill\s+schmarzo|antonio\s+nieto|justin\s+robbins|geoff\s+rego|russ\s+finney|kailash\s+upadhay|gary\s+lyng|thomas\s+(?:tom\s+)?fox|zachary\s+lynde|zack\s+hamilton|germain\s+st-denis|greg\s+melia|rich\s+kozak|olga(?:\s+v\.?)?(?:\s+mack)?)\b", q_lower):
             if KnownTopic.PODCASTS not in topics:
                 topics.append(KnownTopic.PODCASTS)
             if KnownTopic.WEBSITE not in topics:
@@ -235,6 +235,12 @@ class KBRouter:
 
         # Preserve topic order while avoiding duplicate base filters.
         knowledge_base_filters = list(dict.fromkeys(knowledge_base_filters))
+
+        # If knowledge is required but no specific knowledge bases were filtered,
+        # fallback to core published and company bases rather than an empty filter list
+        if not knowledge_base_filters and intent.requires_knowledge:
+            default_kbs = [kb for kb in ["Podcasts", "Website Export", "Company"] if not available_bases or kb in available_bases]
+            knowledge_base_filters.extend(default_kbs)
 
         # If no source types identified, use intent-based fallback
         if not selected_bases and not source_types and intent.requires_knowledge:

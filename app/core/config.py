@@ -81,12 +81,18 @@ class Settings(BaseSettings):
         "https://www.youtube.com/@TheNavThethiShow"
     ]
 
-    # YouTube Podcast Integration
+    # YouTube Channel & Podcast Integration
     YOUTUBE_API_KEY: SecretStr = SecretStr("")
     YOUTUBE_CHANNEL_HANDLE: str = "@TheNavThethiShow"
     YOUTUBE_CHANNEL_ID: str = "UC096iJatjqhDG0JQrjtEK2Q"
-    YOUTUBE_CACHE_TTL_SECONDS: int = 900
-    YOUTUBE_TIMEOUT_SECONDS: float = 8.0
+    YOUTUBE_NAV_SHOW_CHANNEL_ID: str = ""
+    YOUTUBE_SECONDARY_CHANNEL_HANDLE: str = "@MaturityCode"
+    YOUTUBE_SECONDARY_CHANNEL_ID: str = ""
+    YOUTUBE_CTMC_CHANNEL_ID: str = ""
+    YOUTUBE_CACHE_TTL_SECONDS: int = Field(default=300, ge=10, le=86400)
+    YOUTUBE_MAX_VIDEOS: int = Field(default=128, ge=1, le=500)
+    YOUTUBE_TIMEOUT_SECONDS: float = Field(default=8.0, ge=1.0, le=60.0)
+    YOUTUBE_EPISODE_PLAYLIST_ID: Optional[str] = "PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG"
 
     # ------------------------------------------------------------------ #
     # Ivan API Key authentication                                          #
