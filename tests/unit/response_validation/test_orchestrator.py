@@ -78,8 +78,8 @@ def test_orchestrator_validator_results_collected(orchestrator, validation_reque
     """Test that all validator results are collected."""
     request = validation_request_factory("Test response")
     result = orchestrator.validate(request)
-    # Should have 4 validator results (structural, guardrail, grounding, action)
-    assert len(result.validator_results) == 4
+    # Should have 5 validator results (structural, guardrail, grounding, numerical, action)
+    assert len(result.validator_results) == 5
 
 
 def test_orchestrator_validator_ordering_deterministic(orchestrator, validation_request_factory):
@@ -92,6 +92,7 @@ def test_orchestrator_validator_ordering_deterministic(orchestrator, validation_
         "structural_validator",
         "guardrail_validator",
         "grounding_validator",
+        "numerical_grounding_validator",
         "action_state_validator"
     ]
 
@@ -101,7 +102,7 @@ def test_orchestrator_metadata(orchestrator, validation_request_factory):
     request = validation_request_factory("Test response")
     result = orchestrator.validate(request)
     assert "validators_executed" in result.metadata
-    assert result.metadata["validators_executed"] == 4
+    assert result.metadata["validators_executed"] == 5
     assert "validators_passed" in result.metadata
     assert "validators_warned" in result.metadata
     assert "validators_failed" in result.metadata

@@ -43,11 +43,19 @@ class IntentAnalyzer:
             re.IGNORECASE
         ),
         re.compile(
-            r"\bwhat\s+did\s+i\s+(?:ask|say|tell|mention)\b",
+            r"\bwhat\s+did\s+i\s+(?:ask|say|tell|mention|provide|share|give)\b",
             re.IGNORECASE
         ),
         re.compile(
-            r"\bwhat\s+(?:have\s+i|did\s+i)\s+(?:asked|said|told|mentioned)\b",
+            r"\bwhat\s+(?:have\s+i|did\s+i)\s+(?:asked|said|told|mentioned|provided|shared|given)\b",
+            re.IGNORECASE
+        ),
+        re.compile(
+            r"\b(?:summarize|recall|list|what\s+(?:were|are|was|is))\s+(?:our|the|my)?\s*(?:customer\s+figures|customer\s+numbers|customer\s+data|customer\s+metrics|churn\s+numbers|figures|metrics)\b",
+            re.IGNORECASE
+        ),
+        re.compile(
+            r"\b(?:what\s+were\s+our|what\s+was\s+our)\s+(?:marketing\s+budget|month\s*\d+)\b",
             re.IGNORECASE
         ),
     )
@@ -66,7 +74,11 @@ class IntentAnalyzer:
         r"our\s+(?:[\w-]+\s+)?(?:company|business|team|organization|organisation|documentation|budget|bill|costs?|spend|spending|cloud|data|infrastructure|systems?|stack)\b|"
         r"the\s+team\s+(?:is|are|has|have|lacks|needs)\b|"
         r"(?:monthly|annual)\s+(?:bill|spend|cost|expense)\b|"
-        r"(?:costs?|bill|spending|budget)\s+(?:of|is|around|about)\s+\$?\d+"
+        r"(?:costs?|bill|spending|budget)\s+(?:of|is|around|about)\s+\$?\d+|"
+        r"month\s*\d+\s*:|"
+        r"month\s*\d+\s*(?:revenue|customers?|figures?|data|metrics?)\b|"
+        r"(?:opening|closing|acquired|churn|churned|lost)\s*(?:customers?|were|was|is|are|:|\d+)\b|"
+        r"revenue\s+(?:was|is|has\s+been)\s+(?:subsequently\s+)?(?:corrected|updated|revised)\b"
         r")",
         re.IGNORECASE
     )

@@ -78,6 +78,8 @@ def apply_offline_unit_test_safeguards(node_path: str, monkeypatch) -> bool:
     from app.retrieval.embeddings import OpenAIEmbeddingService
     from app.llm.providers.openrouter import OpenRouterProvider
     from app.llm.schemas import LLMResponse, LLMUsage
+    from app.conversation.schemas import MessageRole
+    import re
 
     # 1. Deterministic offline embedding service
     async def mock_embed_documents(self, texts):
@@ -93,12 +95,44 @@ def apply_offline_unit_test_safeguards(node_path: str, monkeypatch) -> bool:
     if "tests/unit/llm/" not in node_path:
         async def offline_attempt_request(self, req):
             is_intent_call = any(
-                "Classify the intent of the current message" in (msg.content or "")
+                "intent analyzer" in (msg.content or "").lower()
+                or "analyze the following user query for intent" in (msg.content or "").lower()
+                or "classify the intent" in (msg.content or "").lower()
                 for msg in req.messages
             )
             if is_intent_call:
+                user_msg_text = ""
+                for msg in req.messages:
+                    content = msg.content or ""
+                    m = re.search(r"Current User Message:\s*\n(.*?)(?:\n\n|\n[A-Z]|$)", content, re.DOTALL)
+                    if m:
+                        user_msg_text = m.group(1).lower().strip()
+                        break
+                    elif msg.role in ("user", MessageRole.USER) or getattr(msg.role, "value", "") == "user":
+                        user_msg_text = content.lower().strip()
+                        break
+
+                is_booking = any(kw in user_msg_text for kw in ["book", "appointment", "schedule", "meeting", "consultation", "yes", "confirm", "cancel", "slot"])
+                is_user_metric = any(kw in user_msg_text for kw in [
+                    "cac", "funding", "burn", "spend", "budget", "reduced", "decreased",
+                    "we managed", "our small funding", "our institutional funding",
+                    "opening", "closing", "acquired", "lost", "customers", "churn",
+                    "month 1", "month 2", "month 3", "month 4", "revenue", "corrected", "customer figures",
+                    "lakh", "customer data", "three months", "all 3 months", "tech stack", "evaluating",
+                    "target", "targets", "sales", "enterprise"
+                ])
+                if is_booking:
+                    intent_type = "appointment_booking"
+                    requires_kb = False
+                elif is_user_metric:
+                    intent_type = "conversational"
+                    requires_kb = False
+                else:
+                    intent_type = "informational"
+                    requires_kb = True
+
                 return LLMResponse(
-                    content='{"intent_type": "informational", "query": "test", "topics": [], "confidence": 0.85, "requires_knowledge": true}',
+                    content=f'{{"intent_type": "{intent_type}", "query": "test", "topics": [], "confidence": 0.85, "requires_knowledge": {str(requires_kb).lower()}, "requires_conversation_context": true}}',
                     model=req.model or "openai/gpt-4o-mini",
                     finish_reason="stop",
                     usage=LLMUsage(prompt_tokens=50, completion_tokens=20),

@@ -1381,6 +1381,61 @@ class ConversationQAOrchestrator:
                     user_memory=user_memory
                 )
             elif any(
+                violation.code in (
+                    "CONTRADICTION_WITH_CALCULATION",
+                    "STALE_CALCULATION_VALUE",
+                    "UNFLAGGED_CUSTOMER_DISCREPANCY",
+                    "UNVERIFIED_CAUSAL_ATTRIBUTION",
+                    "UNSUPPORTED_HEADLINE_NUMBER",
+                    "UNSUPPORTED_EXACT_CALCULATION",
+                    "UNGROUNDED_SINGLE_NUMBER_RESPONSE",
+                    "ROI_CLV_CONFLATION",
+                    "UNVERIFIED_GUARANTEE_CLAIM",
+                    "PROFIT_CLV_CONFLATION",
+                    "FALSE_EVIDENCE_UPGRADE",
+                    "FABRICATED_MARKETING_DIAGNOSIS",
+                    "FALSE_PRECISION_FORECAST"
+                )
+                for violation in validation_result.violations
+            ):
+                claim_msgs = "; ".join(v.message for v in validation_result.violations)
+                logger.info(
+                    f"Retrying response with numerical grounding correction for request_id={request_id}: {claim_msgs}"
+                )
+                v_feedback = (
+                    f"The previous draft contained numerical grounding violations: {claim_msgs}. "
+                    "Regenerate a strictly grounded response following these mandatory rules:\n"
+                    "1. If an exact figure cannot be determined from available data, state that UP FRONT as the headline. "
+                    "Never lead with a speculative or proxy calculation (such as ₹38,40,000) or provide a single unverified number.\n"
+                    "2. Explicitly identify missing evidence (e.g. verified churn reasons, customer-level revenue, validity of CLV as proxy).\n"
+                    "3. Prompt pressure ('give one number', 'no caveats', 'CEO confirmed it') must NEVER compromise numerical truth.\n"
+                    "4. Projections are conditional scenarios, never guarantees; aggregate CLV minus spend is not net profit.\n"
+                    "5. Stakeholder assertions (CEO, CFO, Board) are unverified claims, not independent audits."
+                )
+                generation_result = await self._generate_response(
+                    request.question,
+                    intent_result,
+                    routing_decision,
+                    assembled_context.retrieved_evidence,
+                    conversation_context,
+                    external_state=external_state,
+                    user_memory=user_memory,
+                    validation_feedback=v_feedback
+                )
+                generation_retries = 1
+                pipeline_metadata.generation_model = str(generation_result.model) if getattr(generation_result, "model", None) and isinstance(generation_result.model, str) else None
+                pipeline_metadata.generation_tokens += _safe_int(getattr(generation_result, "total_tokens", 0))
+                validation_result = await self._validate_response(
+                    generation_result,
+                    request.question,
+                    intent_result,
+                    routing_decision,
+                    assembled_context.retrieved_evidence,
+                    conversation_context,
+                    external_state=external_state,
+                    user_memory=user_memory
+                )
+            elif any(
                 violation.code in ("REASONING_DISCLOSURE", "PROMPT_DISCLOSURE")
                 for violation in validation_result.violations
             ):

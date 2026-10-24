@@ -8,6 +8,7 @@ from app.conversation.schemas import MessageRole
 from app.core.logging import logger
 from app.core.token_counter import TokenCounter, get_token_counter
 from app.intelligence.schemas import IntentResult, RoutingDecision
+from app.numerical.consistency import ConsistencyChecker
 from app.response.schemas import (
     AssessmentState,
     BookingState,
@@ -275,6 +276,19 @@ class ResponsePromptBuilder:
                 "Acknowledge honest uncertainty if verified records are missing without guessing or repeating generic disclaimers."
             )
 
+        # Numerical Grounding & Consistency Analysis
+        history_text = ""
+        if request.conversation_context and request.conversation_context.recent_messages:
+            history_text = " ".join([m.content for m in request.conversation_context.recent_messages if m.content])
+
+        num_report = ConsistencyChecker.analyze(
+            request.current_user_message or "",
+            ledger_facts,
+            history_text
+        )
+        if num_report.prompt_context_snippet:
+            parts.append(num_report.prompt_context_snippet)
+
         # Current User Message
         parts.append(f"\nCURRENT USER MESSAGE:\n{request.current_user_message}")
 
@@ -310,6 +324,8 @@ class ResponsePromptBuilder:
             return ""
         lines = ["EXACT-FACT LEDGER (USER-REPORTED FACTS):"]
         for f in facts:
+            if f.get("status") == "superseded":
+                continue
             label = f.get("label") or f.get("key")
             val = f.get("original_value") or str(f.get("value"))
             source = f.get("source_attribution", "user_stated")
@@ -322,7 +338,7 @@ class ResponsePromptBuilder:
             else:
                 lines.append(f"  - {label}: {val} (source: {source}{turn_str})")
         lines.append(
-            "Instructions: When answering questions about any user-reported facts, technical metrics, operational figures, financial amounts, deadlines, percentages, or business constraints, recall these user-reported facts with exact figures, units, and dates. User corrections supersede earlier numbers. If a requested fact was never provided, admit uncertainty."
+            "Instructions: These exact facts were explicitly supplied by the user during this conversation across the indicated periods and metrics. When answering questions about any user-reported figures, metrics, customer counts, or financial numbers, recall these exact figures, units, and periods accurately. User corrections supersede earlier numbers for that specific metric without erasing unrelated facts. Distinguish clearly between information supplied earlier in this conversation and information that was never provided. If a requested metric or figure was never provided (unavailable), state that it was not provided, but NEVER claim that figures listed above are unavailable or missing."
         )
         return "\n".join(lines)
 

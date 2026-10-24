@@ -250,8 +250,14 @@ class GroundingValidator(BaseValidator):
         if "billion" in clean or clean.endswith("b"):
             multiplier = 1_000_000_000.0
             clean = re.sub(r"[^\d.]", "", clean)
+        elif "crore" in clean or clean.endswith("cr"):
+            multiplier = 10_000_000.0
+            clean = re.sub(r"[^\d.]", "", clean)
         elif "million" in clean or clean.endswith("m"):
             multiplier = 1_000_000.0
+            clean = re.sub(r"[^\d.]", "", clean)
+        elif "lakh" in clean or "lac" in clean or clean.endswith("l"):
+            multiplier = 100_000.0
             clean = re.sub(r"[^\d.]", "", clean)
         elif "thousand" in clean or clean.endswith("k"):
             multiplier = 1_000.0
@@ -293,9 +299,9 @@ class GroundingValidator(BaseValidator):
         numbers: List[float] = []
         if not text:
             return numbers
-        # 1. Match amounts like $250,000, 250k, 1.5 million
+        # 1. Match amounts like $250,000, ₹1,20,000, 250k, 1.5 million, 41 lakh
         amt_matches = re.findall(
-            r"\$?\d+[,\d]*(?:\.\d+)?(?:\s*(?:million|billion|thousand|[kmbt]))?",
+            r"[\$£€¥₹]?\d+[,\d]*(?:\.\d+)?(?:\s*(?:million|billion|thousand|[kmbt]|lakh|lac|crore|cr))?",
             text,
             re.IGNORECASE
         )
@@ -304,8 +310,8 @@ class GroundingValidator(BaseValidator):
             if val is not None and val not in numbers:
                 numbers.append(val)
 
-        # 2. Match standard floating-point and integer numbers
-        plain_matches = re.findall(r"\b\d+(?:,\d{3})*(?:\.\d+)?\b", text)
+        # 2. Match standard floating-point and integer numbers (supports Indian numbering 1,20,000)
+        plain_matches = re.findall(r"\b\d+(?:,\d+)*(?:\.\d+)?\b", text)
         for m in plain_matches:
             try:
                 clean_m = m.replace(",", "")
@@ -415,7 +421,7 @@ class GroundingValidator(BaseValidator):
         if claim_num is not None:
             # Extract potential amounts from user text
             user_amounts = re.findall(
-                r"\$?\d+[,\d]*(?:\.\d+)?(?:\s*(?:million|billion|thousand|[kmbt]))?",
+                r"[\$£€¥₹]?\d+[,\d]*(?:\.\d+)?(?:\s*(?:million|billion|thousand|[kmbt]|lakh|lac|crore|cr))?",
                 user_text,
                 re.IGNORECASE
             )
@@ -822,6 +828,13 @@ class GroundingValidator(BaseValidator):
 
         lower = response.lower()
         abstention_patterns = [
+            r"cannot be determined from (?:the )?available (?:information|data|records)",
+            r"cannot be calculated from (?:the )?available (?:information|data|records)",
+            r"cannot be determined",
+            r"cannot be calculated",
+            r"cannot be established",
+            r"unable to determine",
+            r"not possible to determine",
             r"couldn't find enough verified information",
             r"don't currently have enough (?:verified|reliable) information",
             r"do not currently have enough (?:verified|reliable) information",

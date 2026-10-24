@@ -71,7 +71,8 @@ KNOWN_UNITS = {
     "kb", "mb", "gb", "tb", "kwh", "mwh",
     "tps", "qps", "rps", "rpm", "fps",
     "store", "stores", "warehouse", "warehouses", "branch", "branches",
-    "region", "regions", "unit", "units", "item", "items"
+    "region", "regions", "unit", "units", "item", "items",
+    "lakh", "lakhs", "lac", "lacs", "crore", "crores", "cr"
 }
 
 SUBJECT_STOPWORDS = {
@@ -183,7 +184,9 @@ def _parse_val_details(val_text: str) -> Tuple[Optional[float], Optional[str], O
     except (ValueError, TypeError):
         num_val = None
 
-    if curr and num_val is not None:
+    if curr and unit and num_val is not None:
+        norm_val = f"{curr}{int(num_val):,} {unit}" if num_val.is_integer() else f"{curr}{num_val:,} {unit}"
+    elif curr and num_val is not None:
         norm_val = f"{curr}{int(num_val):,}" if num_val.is_integer() else f"{curr}{num_val:,}"
     elif unit and num_val is not None:
         if unit in ("%", "x"):
@@ -492,6 +495,207 @@ def extract_facts_from_message(
     clean_msg = message
     if re.match(r"^\s*(?:step\s*)?\d+[.):]\s*", clean_msg, re.IGNORECASE):
         clean_msg = re.sub(r"^\s*(?:step\s*)?\d+[.):]\s*", "", clean_msg, flags=re.IGNORECASE)
+
+    # 5b. Explicit Corrections & Numerical Updates
+    # e.g. "Month 3 revenue was subsequently corrected from ₹36 lakh to ₹41 lakh."
+    # e.g. "Month 3 revenue was subsequently corrected to ₹41 lakh."
+    # e.g. "Month 2 closing customers was corrected to 220."
+    corr_pattern1 = re.compile(
+        r"([A-Za-z0-9\s'-]{2,35}?)\s+(?:was|were|is|has\s+been)?\s*(?:subsequently|later)?\s*(?:corrected|updated|revised)\s+(?:from)\s+([$£€¥₹]?\s*[+-]?\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|b|million|billion|thousand|lakh|lacs?|crore|cr))?(?:\s*(?:%|x|×|[A-Za-z/]+))?)\s+(?:to)\s+([$£€¥₹]?\s*[+-]?\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|b|million|billion|thousand|lakh|lacs?|crore|cr))?(?:\s*(?:%|x|×|[A-Za-z/]+))?)",
+        re.IGNORECASE
+    )
+    for m in corr_pattern1.finditer(clean_msg):
+        if _is_overlapping(m.start(), m.end()):
+            continue
+        raw_subj = m.group(1).strip()
+        from_val = m.group(2).strip()
+        to_val = m.group(3).strip()
+        title, key, cat = _clean_subject_phrase(raw_subj)
+        if title and key and cat != "invalid" and key not in seen_keys:
+            num_val, unit, curr, norm_val = _parse_val_details(to_val)
+            seen_spans.append((m.start(), m.end()))
+            facts.append(ConversationFact(
+                conversation_id=conversation_id,
+                category=cat,
+                key=key,
+                label=title,
+                original_value=to_val,
+                normalized_value=norm_val,
+                numeric_value=num_val,
+                unit=unit,
+                currency=curr,
+                previous_value=from_val,
+                previous_formatted=from_val,
+                correction_status="corrected",
+                status="active",
+                source_message_id=message_id,
+                source_turn=turn,
+                source_excerpt=m.group(0).strip(),
+                source_attribution="user_stated"
+            ))
+            seen_keys.add(key)
+
+    corr_pattern2 = re.compile(
+        r"([A-Za-z0-9\s'-]{2,35}?)\s+(?:was|were|is|has\s+been)?\s*(?:subsequently|later)?\s*(?:corrected|updated|revised)\s+(?:to)\s+([$£€¥₹]?\s*[+-]?\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|b|million|billion|thousand|lakh|lacs?|crore|cr))?(?:\s*(?:%|x|×|[A-Za-z/]+))?)",
+        re.IGNORECASE
+    )
+    for m in corr_pattern2.finditer(clean_msg):
+        if _is_overlapping(m.start(), m.end()):
+            continue
+        raw_subj = m.group(1).strip()
+        to_val = m.group(2).strip()
+        title, key, cat = _clean_subject_phrase(raw_subj)
+        if title and key and cat != "invalid" and key not in seen_keys:
+            num_val, unit, curr, norm_val = _parse_val_details(to_val)
+            seen_spans.append((m.start(), m.end()))
+            facts.append(ConversationFact(
+                conversation_id=conversation_id,
+                category=cat,
+                key=key,
+                label=title,
+                original_value=to_val,
+                normalized_value=norm_val,
+                numeric_value=num_val,
+                unit=unit,
+                currency=curr,
+                correction_status="corrected",
+                status="active",
+                source_message_id=message_id,
+                source_turn=turn,
+                source_excerpt=m.group(0).strip(),
+                source_attribution="user_stated"
+            ))
+            seen_keys.add(key)
+
+    # 5c. Period-Scoped Multi-Metric Facts (e.g. "Month 1: opening 225, acquired 30, lost 15, reported closing 240")
+    period_pattern = re.compile(
+        r"(?<!\d\s)\b(?:(?:in|for|during)\s+)?(?:(month\s*\d+|m\d+|quarter\s*[1-4]|q[1-4]|year\s*\d{4}|h[1-2])\b(?:\s*[:,\-–—]|\s+(?:customer\s+data|customers?|metrics?|figures?|numbers?|data))?|(january|february|march|april|may|june|july|august|september|october|november|december)\b(?:\s*[:\-–—]|\s+(?:customer\s+data|customers?|metrics?|figures?|numbers?|data)))",
+        re.IGNORECASE
+    )
+    for p_match in period_pattern.finditer(clean_msg):
+        if _is_overlapping(p_match.start(), p_match.end()) or _is_hypothetical_or_conditional(clean_msg, p_match.start(), p_match.end()):
+            continue
+        raw_period = (p_match.group(1) or p_match.group(2)).strip()
+        period_title = " ".join(w.capitalize() if not w.isupper() else w for w in raw_period.split())
+        period_slug = re.sub(r"[^\w\s]", "", raw_period.lower())
+        period_slug = re.sub(r"\s+", "_", period_slug.strip())
+
+        rest_start = p_match.end()
+        # Find clause boundary (period, semicolon, newline, or next period header)
+        rest_end = len(clean_msg)
+        for d in (".", ";", "\n"):
+            pos = clean_msg.find(d, rest_start)
+            if pos != -1 and pos < rest_end:
+                rest_end = pos
+        next_p = period_pattern.search(clean_msg, rest_start)
+        if next_p and next_p.start() < rest_end:
+            rest_end = next_p.start()
+
+        clause = clean_msg[rest_start:rest_end].strip()
+        if not clause:
+            continue
+        # Skip if the clause is an explicit correction statement (handled by Section 5b)
+        if re.search(r"\b(?:corrected|updated|revised)\b", clause, re.IGNORECASE):
+            continue
+
+        items = re.split(r"[,;]|\band\b", clause)
+        period_matched_any = False
+        for item in items:
+            item = item.strip()
+            if not item:
+                continue
+            item_match = re.search(
+                r"([A-Za-z0-9\s'-]{2,30}?)\s*(?:is|was|were|are|of|to|=|:)?\s*([$£€¥₹]?\s*[+-]?\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|b|million|billion|thousand|lakh|lacs?|crore|cr))?(?:\s*(?:%|x|×|[A-Za-z/]+))?)",
+                item
+            )
+            if not item_match:
+                continue
+            raw_metric = item_match.group(1).strip()
+            val_str = item_match.group(2).strip()
+            num_val, unit, curr, norm_val = _parse_val_details(val_str)
+            if num_val is None and not val_str:
+                continue
+
+            words = raw_metric.split()
+            while words and words[0].lower() in SUBJECT_STOPWORDS:
+                words.pop(0)
+            cleaned_metric = " ".join(words).strip()
+            if not cleaned_metric or len(cleaned_metric) < 2:
+                continue
+            if any(w in cleaned_metric.lower() for w in ("step", "option", "question")):
+                continue
+
+            low_m = cleaned_metric.lower()
+            if "opening" in low_m:
+                metric_slug = "opening_customers" if (unit == "customers" or not unit or unit == "users") else "opening"
+                metric_title = "Opening Customers" if "customer" in metric_slug else "Opening"
+                cat = "operational"
+                if not unit and not curr:
+                    unit = "customers"
+            elif any(w in low_m for w in ("acquired", "acquisitions", "new", "added", "additions")):
+                metric_slug = "acquired_customers" if (unit == "customers" or not unit or unit == "users") else "acquired"
+                metric_title = "Acquired Customers" if "customer" in metric_slug else "Acquired"
+                cat = "operational"
+                if not unit and not curr:
+                    unit = "customers"
+            elif any(w in low_m for w in ("lost", "churn", "churned", "dropped")):
+                metric_slug = "lost_customers" if (unit == "customers" or not unit or unit == "users") else "lost"
+                metric_title = "Lost Customers" if "customer" in metric_slug else "Lost"
+                cat = "operational"
+                if not unit and not curr:
+                    unit = "customers"
+            elif "reported" in low_m and any(w in low_m for w in ("closing", "active", "end", "ending")):
+                metric_slug = "reported_closing_customers" if (unit == "customers" or not unit or unit == "users") else "reported_closing"
+                metric_title = "Reported Closing Customers" if "customer" in metric_slug else "Reported Closing"
+                cat = "operational"
+                if not unit and not curr:
+                    unit = "customers"
+            elif any(w in low_m for w in ("closing", "ending", "active", "final")):
+                metric_slug = "closing_customers" if (unit == "customers" or not unit or unit == "users") else "closing"
+                metric_title = "Closing Customers" if "customer" in metric_slug else "Closing"
+                cat = "operational"
+                if not unit and not curr:
+                    unit = "customers"
+            elif "revenue" in low_m:
+                metric_slug = "revenue"
+                metric_title = "Revenue"
+                cat = "financial"
+            else:
+                metric_title, metric_slug, cat = _clean_subject_phrase(cleaned_metric)
+
+            if unit and not curr and num_val is not None and not norm_val.endswith(unit):
+                norm_val = f"{int(num_val)} {unit}" if num_val.is_integer() else f"{num_val} {unit}"
+
+            full_key = f"{period_slug}_{metric_slug}"
+            full_title = f"{period_title} {metric_title}"
+
+            if full_key not in seen_keys:
+                facts.append(ConversationFact(
+                    conversation_id=conversation_id,
+                    category=cat,
+                    key=full_key,
+                    label=full_title,
+                    original_value=val_str,
+                    normalized_value=norm_val,
+                    numeric_value=num_val,
+                    unit=unit,
+                    currency=curr,
+                    source_message_id=message_id,
+                    source_turn=turn,
+                    source_excerpt=f"{raw_period}: {item}".strip(),
+                    source_attribution="user_stated",
+                    metadata={
+                        "period": period_title,
+                        "period_slug": period_slug,
+                        "metric_type": metric_slug
+                    }
+                ))
+                seen_keys.add(full_key)
+                period_matched_any = True
+
+        if period_matched_any:
+            seen_spans.append((p_match.start(), rest_end))
+
 
     # 6a. Historical, Founding, Event & Deadline Dates
     _DATE_VAL_REGEX = (
@@ -993,21 +1197,53 @@ class ConversationFactLedgerService:
             return await self.record_facts(conversation_id, facts)
         return []
 
-    async def recall_fact(
+    async def recall_facts(
         self,
         conversation_id: str,
         query: str
-    ) -> Optional[ConversationFact]:
+    ) -> List[ConversationFact]:
         """
-        Recall a relevant exact fact from the conversation ledger matching the user query.
+        Recall all relevant exact facts from the conversation ledger matching the user query.
+        Supports multi-metric and multi-period queries (e.g. customer figures across all months).
         """
         facts = await self.get_facts_for_conversation(conversation_id, active_only=True)
         if not facts:
-            return None
+            return []
 
         q = query.lower()
 
-        # Specific query matching
+        # 1. Multi-month or summary queries (e.g. "customer figures for all 3 months", "all metrics", "summary")
+        if re.search(r"\b(?:all|every|each|across|summarize|summary|breakdown|history|trend|three|3)\b", q) and re.search(r"\b(?:months?|figures?|numbers?|data|metrics?|customers?|churn)\b", q):
+            if re.search(r"\b(?:customers?|churn|opening|closing|acquired|lost)\b", q):
+                cust_facts = [f for f in facts if "customer" in f.key or f.category == "operational" or f.unit == "customers"]
+                if cust_facts:
+                    return cust_facts
+            if re.search(r"\b(?:revenue|opex|expense|expenses|profit|burn|funding)\b", q):
+                fin_facts = [f for f in facts if f.category in ("financial", "revenue_target") or f.currency is not None]
+                if fin_facts:
+                    return fin_facts
+            return facts
+
+        # 2. Check for specific periods mentioned in query (e.g. Month 1, Month 2, Month 3)
+        periods_found = set(re.findall(r"\b(?:month\s*\d+|m\d+|quarter\s*[1-4]|q[1-4]|year\s*\d{4})\b", q))
+        if periods_found:
+            normalized_periods = [re.sub(r"[^\w\s]", "", p.replace(" ", "_")) for p in periods_found]
+            matching = [
+                f for f in facts
+                if any(p in f.key.lower() for p in normalized_periods)
+            ]
+            if matching:
+                if re.search(r"\brevenue\b", q):
+                    rev_matching = [f for f in matching if "revenue" in f.key]
+                    if rev_matching:
+                        return rev_matching
+                elif re.search(r"\b(?:customers?|churn|opening|closing|lost|acquired)\b", q):
+                    c_matching = [f for f in matching if "customer" in f.key or f.category == "operational" or f.unit == "customers"]
+                    if c_matching:
+                        return c_matching
+                return matching
+
+        # 3. Check for specific business metric topics
         query_mappings = [
             (r"\bcac(?:\s+reduction)?\b", "cac_reduction"),
             (r"\bsmall\s+funding\b", "small_funding"),
@@ -1020,37 +1256,40 @@ class ConversationFactLedgerService:
             (r"\b(?:my\s+name|who\s+am\s+i|call\s+me)\b", "name"),
             (r"\b(?:my\s+company|where\s+do\s+i\s+work|who\s+do\s+i\s+work\s+for)\b", "company"),
         ]
-
+        matched_specific = []
         for pattern, key in query_mappings:
             if re.search(pattern, q):
-                match = next((f for f in facts if f.key == key), None)
-                if match:
-                    return match
+                for f in facts:
+                    if f.key == key:
+                        matched_specific.append(f)
+        if matched_specific:
+            return matched_specific
 
-        # Generalized match across arbitrary domains:
-        # 1. Exact key match with underscores replaced
-        for f in facts:
-            if f.key.replace("_", " ") in q or f.key in q:
-                return f
-
-        # 2. Exact label match
-        for f in facts:
-            if f.label.lower() in q:
-                return f
-
-        # 3. Token overlap match (best scoring fact with significant word overlap)
-        best_match = None
-        best_score = 0
-        stop_words = {"what", "is", "was", "our", "the", "how", "much", "many", "tell", "me", "about", "did", "we", "my"}
+        # 4. Token overlap scoring: return top scoring facts with significant overlap
+        scored_facts = []
+        stop_words = {"what", "is", "was", "our", "the", "how", "much", "many", "tell", "me", "about", "did", "we", "my", "were", "and", "in", "for"}
         q_words = set(re.findall(r"\b\w+\b", q)) - stop_words
         for f in facts:
-            label_words = set(re.findall(r"\b\w+\b", f.label.lower()))
+            label_words = set(re.findall(r"\b\w+\b", f.label.lower())) | set(re.findall(r"\b\w+\b", f.key.lower()))
             overlap = len(label_words & q_words)
-            if overlap > best_score:
-                best_score = overlap
-                best_match = f
+            if overlap > 0:
+                scored_facts.append((overlap, f))
 
-        if best_match and best_score >= 1:
-            return best_match
+        scored_facts.sort(key=lambda x: x[0], reverse=True)
+        if scored_facts:
+            max_score = scored_facts[0][0]
+            threshold = max(1, max_score - 1)
+            return [f for score, f in scored_facts if score >= threshold]
 
-        return None
+        return []
+
+    async def recall_fact(
+        self,
+        conversation_id: str,
+        query: str
+    ) -> Optional[ConversationFact]:
+        """
+        Recall a relevant exact fact from the conversation ledger matching the user query.
+        """
+        facts = await self.recall_facts(conversation_id, query)
+        return facts[0] if facts else None

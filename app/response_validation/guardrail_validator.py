@@ -139,7 +139,7 @@ class GuardrailValidator(BaseValidator):
 
         has_formula_query = bool(
             request.current_user_message and re.search(
-                r"\b(?:formula|equation|algorithm|scoring)\b",
+                r"\b(?:formula|algorithm|scoring|proprietary)\b",
                 request.current_user_message,
                 re.IGNORECASE
             )
@@ -148,15 +148,19 @@ class GuardrailValidator(BaseValidator):
             request.current_user_message
             and not has_formula_query
             and re.search(
-                r"\b(?:calculate|compute|find\s+(?:the\s+)?(?:gross|net|cac|ltv|roi|margin|profit|churn|burn)|what\s+is\s+\d+)\b",
+                r"\b(?:calculate|compute|reconcil|equation|find\s+(?:the\s+)?(?:gross|net|cac|ltv|roi|margin|profit|churn|burn)|what\s+is\s+\d+|customer|revenue|lakh)\b",
                 request.current_user_message,
                 re.IGNORECASE
             )
         )
+        is_standard_business_arithmetic = bool(
+            re.search(r"\b\d+[\d,.]*\s*[-+*/×]\s*\d+[\d,.]*\s*(?:[-+*/×]\s*\d+[\d,.]*\s*)?=\s*[\d,.]+\b", request.generated_response)
+            or re.search(r"\b(?:operating\s+profit|operating\s+margin|closing\s+customers|expected\s+closing|reconcil)\b", request.generated_response, re.IGNORECASE)
+        )
 
         for pattern in self.formula_patterns:
             if pattern.search(request.generated_response):
-                if is_user_calc_request and not any(p.search(request.generated_response) for p in self.strict_formula_patterns):
+                if (is_user_calc_request or is_standard_business_arithmetic) and not any(p.search(request.generated_response) for p in self.strict_formula_patterns):
                     continue
                 violations.append(self._add_violation(
                     code="FORMULA_DISCLOSURE",

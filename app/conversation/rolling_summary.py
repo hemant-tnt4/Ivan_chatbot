@@ -82,7 +82,7 @@ class RollingSummaryService:
                             objectives.append(clean_obj)
 
                     # Corrections
-                    if any(kw in lower for kw in ["actually", "correction", "instead of", "not that amount"]):
+                    if any(kw in lower for kw in ["actually", "correction", "corrected", "instead of", "not that amount", "updated", "revised"]):
                         if content not in corrections:
                             corrections.append(content)
 
@@ -92,8 +92,8 @@ class RollingSummaryService:
                     elif any(kw in lower for kw in ["book", "appointment", "schedule", "meet with nav"]):
                         decisions.append("User initiated appointment scheduling.")
 
-                    # Disclosed context
-                    if any(symbol in content for symbol in ["$", "%", "burn", "funding", "cac", "expenditure", "revenue target"]):
+                    # Disclosed context (metrics, period data, financials, customer figures)
+                    if any(symbol in lower for symbol in ["$", "₹", "£", "€", "%", "burn", "funding", "cac", "clv", "expenditure", "revenue", "customers", "opening", "closing", "churn", "acquired", "lakh", "crore", "month 1", "month 2", "month 3"]):
                         if content not in constraints:
                             constraints.append(content)
 

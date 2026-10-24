@@ -47,15 +47,15 @@ class ConversationContextService:
 
         return ConversationContext(
             conversation_id=str(conv.id),
-            session_id=conv.session_id,
-            user_id=conv.user_id,
-            contact_id=conv.contact_id,
-            owner_session_hash=conv.owner_session_hash,
+            session_id=str(conv.session_id) if conv.session_id and isinstance(conv.session_id, str) else session_id,
+            user_id=str(conv.user_id) if conv.user_id and isinstance(conv.user_id, (str, uuid.UUID)) else None,
+            contact_id=str(conv.contact_id) if conv.contact_id and isinstance(conv.contact_id, (str, uuid.UUID)) else None,
+            owner_session_hash=str(conv.owner_session_hash) if conv.owner_session_hash and isinstance(conv.owner_session_hash, str) else None,
             recent_messages=[],
             summary=None,
             token_count=0,
             available_budget=self.context_budget.get_available_for_conversation(),
-            metadata=conv.conv_metadata
+            metadata=conv.conv_metadata if isinstance(getattr(conv, 'conv_metadata', None), dict) else (metadata or {})
         )
 
     async def get_conversation_context(
@@ -78,7 +78,7 @@ class ConversationContextService:
                 conversation_id=str(msg.conversation_id),
                 role=MessageRole(msg.role),
                 content=msg.content,
-                metadata=msg.msg_metadata,
+                metadata=msg.msg_metadata if isinstance(getattr(msg, "msg_metadata", None), dict) else {},
                 created_at=msg.created_at
             )
             for msg in reversed(recent_msgs)
@@ -89,7 +89,7 @@ class ConversationContextService:
 
         # Build summary if exists
         summary = None
-        if conv.summary:
+        if conv.summary and isinstance(conv.summary, str):
             summary = ConversationSummary(
                 summary_text=conv.summary,
                 token_count=self.token_counter.count_tokens(conv.summary),
@@ -99,15 +99,15 @@ class ConversationContextService:
 
         return ConversationContext(
             conversation_id=str(conv.id),
-            session_id=conv.session_id,
-            user_id=conv.user_id,
-            contact_id=conv.contact_id,
-            owner_session_hash=conv.owner_session_hash,
+            session_id=str(conv.session_id) if conv.session_id and isinstance(conv.session_id, str) else str(uuid.uuid4()),
+            user_id=str(conv.user_id) if conv.user_id and isinstance(conv.user_id, (str, uuid.UUID)) else None,
+            contact_id=str(conv.contact_id) if conv.contact_id and isinstance(conv.contact_id, (str, uuid.UUID)) else None,
+            owner_session_hash=str(conv.owner_session_hash) if conv.owner_session_hash and isinstance(conv.owner_session_hash, str) else None,
             recent_messages=messages,
             summary=summary,
             token_count=token_count,
             available_budget=self.context_budget.get_available_for_conversation() - token_count,
-            metadata=conv.conv_metadata
+            metadata=conv.conv_metadata if isinstance(getattr(conv, 'conv_metadata', None), dict) else {}
         )
 
     async def get_or_create_conversation_context(
