@@ -289,7 +289,12 @@ class Retriever:
         """Finds the authoritative latest published podcast episode or CTMC webinar using live YouTube discovery with DB fallback."""
         import re
         is_latest_episode_query = bool(re.search(
-            r'\b(?:latest|most\s+recent|newest|recent|last)\b[^\.\?\!]*\b(?:episode|episodes|podcast|podcasts|show|interview|webinar|session)\b|\b(?:who\s+(?:is|was)\s+(?:the\s+)?(?:latest|last|most\s+recent|recent)\s+guest)\b|\b(?:last\s+guest|recent\s+guest)\b|\b(?:and\s+the\s+recent\s+one\??)\b|\b(?:give\s+me\s+the\s+(?:direct\s+)?link\s+to\s+the\s+latest\s+(?:podcast|episode|webinar))\b|\b(?:what\s+was\s+the\s+latest\s+episode\s+about)\b|\b(?:direct\s+link\s+to\s+the\s+latest\s+(?:episode|podcast|webinar))\b|\b(?:latest\s+episode\s+in\s+(?:ctmc|ctnc|tnt))\b',
+            r'\b(?:latest|lastest|most\s+recent|newest|recent|last)\b[^\.\?\!]*\b(?:episode|episodes|podcast|podcasts|show|interview|webinar|session)\b|'
+            r'\b(?:who\s+(?:is|was)\s+(?:the\s+)?(?:latest|lastest|last|most\s+recent|recent)\s+guest)\b|'
+            r'\b(?:last\s+guest|recent\s+guest)\b|\b(?:and\s+the\s+recent\s+one\??)\b|'
+            r'\b(?:give\s+me\s+the\s+(?:direct\s+)?link\s+to\s+the\s+latest\s+(?:podcast|episode|webinar))\b|'
+            r'\b(?:what\s+was\s+the\s+latest\s+episode\s+about)\b|\b(?:direct\s+link\s+to\s+the\s+latest\s+(?:episode|podcast|webinar))\b|'
+            r'\b(?:latest|lastest|last|newest)\s+episode\s+(?:in|of|on)\s+(?:ctmc|cmtc|ctnc|tnt|tnts|the\s+nav\s+thethi\s+show|cracking\s+the\s+maturity\s+code)\b',
             query_text,
             re.IGNORECASE
         ))
@@ -396,7 +401,7 @@ class Retriever:
             )
 
         # 2. Fallback to existing verified podcast archive in PostgreSQL
-        return await self._lookup_latest_episode_from_db()
+        return await self._lookup_latest_episode_from_db(channel_id=target_cid, channel_name=channel_name)
 
     def _youtube_episode_to_evidence(
         self,
@@ -661,36 +666,101 @@ class Retriever:
         import re
         q_lower = query_text.lower()
 
-        # Check for guest / person inquiries
-        is_guest_query = bool(re.search(
-            r'\b(?:who\s+(?:is|was)|tell\s+me\s+about|guest|guests|featured|speaker|speakers|appear|present|episode|episodes)\b',
-            q_lower
-        ))
-        if not is_guest_query:
-            return []
-
         known_guests = [
-            "Olga V. Mack", "Olga Mack", "Olga",
-            "Gary Lyng", "Zack Hamilton", "Germain St-Denis",
-            "Greg Melia", "Rich Kozak", "Rhona Bradshaw",
-            "Scott Brinker", "Bill Schmarzo", "Antonio Nieto-Rodriguez",
-            "Justin Robbins", "Geoff Rego", "Russ Finney",
-            "Kailash Upadhay", "Thomas Fox", "Zachary Lynde",
-            "Jaslyin Qiyu", "Dr. Sal", "Hari Pudipeddi"
+            # The Nav Thethi Show
+            "Zachary Lynde", "Gary Lyng", "Antonio Nieto-Rodriguez",
+            "Olga V. Mack", "Olga Mack", "Justin Robbins", "Tom Kaneshige",
+            "Geoff Rego", "Thomas Fox", "Tom Fox", "Kailash Upadhay",
+            "Russ Finney", "Christine Heckart", "Dr. Dennis Cummins", "Dennis Cummins",
+            "Elizabeth Maxson", "Samta Bansal", "Michael Baum", "Nate Brown",
+            "Jim Britt", "Scott Berg", "Jeffrey Hayzlett", "Justin Bean",
+            "Jarryd McDonald", "Sharif Silmi", "Rich Kozak", "Dr. David Gruder", "David Gruder",
+            # Cracking the Maturity Code (CTMC)
+            "Zack Hamilton", "Tabitha Dunn", "Bill Schmarzo", "Hong Yi Lim",
+            "Germain St-Denis", "Greg Melia", "Rhona Bradshaw", "Scott Brinker",
+            "Jaslyin Qiyu", "Dr. Jaslyin Qiyu", "Dr. Sal", "Hari Pudipeddi",
+            "Corinna Zennig", "Kerry Chrapliwy", "Mike Foley", "Christelle El Metni",
+            "Ralph Vasami"
         ]
 
+        guest_aliases = {
+            "hang yi lim": "Hong Yi Lim",
+            "hang yi": "Hong Yi Lim",
+            "hong yi lim": "Hong Yi Lim",
+            "hong yi": "Hong Yi Lim",
+            "zack lynde": "Zachary Lynde",
+            "zach lynde": "Zachary Lynde",
+            "zachary lynde": "Zachary Lynde",
+            "lynde": "Zachary Lynde",
+            "tom fox": "Thomas Fox",
+            "thomas fox": "Thomas Fox",
+            "olga mack": "Olga V. Mack",
+            "olga v mack": "Olga V. Mack",
+            "antonio nieto": "Antonio Nieto-Rodriguez",
+            "nieto-rodriguez": "Antonio Nieto-Rodriguez",
+            "schmarzo": "Bill Schmarzo",
+            "bill schmarzo": "Bill Schmarzo",
+            "heckart": "Christine Heckart",
+            "christine heckart": "Christine Heckart",
+            "gruder": "Dr. David Gruder",
+            "david gruder": "Dr. David Gruder",
+            "cummins": "Dr. Dennis Cummins",
+            "dennis cummins": "Dr. Dennis Cummins",
+            "maxson": "Elizabeth Maxson",
+            "elizabeth maxson": "Elizabeth Maxson",
+            "samta bansal": "Samta Bansal",
+            "bansal": "Samta Bansal",
+            "michael baum": "Michael Baum",
+            "baum": "Michael Baum",
+            "nate brown": "Nate Brown",
+            "kaneshige": "Tom Kaneshige",
+            "tom kaneshige": "Tom Kaneshige",
+            "kailash upadhay": "Kailash Upadhay",
+            "upadhay": "Kailash Upadhay",
+            "russ finney": "Russ Finney",
+            "finney": "Russ Finney",
+            "geoff rego": "Geoff Rego",
+            "rego": "Geoff Rego",
+            "justin robbins": "Justin Robbins",
+            "robbins": "Justin Robbins",
+            "tabitha dunn": "Tabitha Dunn",
+            "dunn": "Tabitha Dunn",
+            "zack hamilton": "Zack Hamilton",
+            "gary lyng": "Gary Lyng",
+            "lyng": "Gary Lyng",
+            "vasami": "Ralph Vasami",
+            "ralph vasami": "Ralph Vasami",
+            "chrapliwy": "Kerry Chrapliwy",
+            "zennig": "Corinna Zennig",
+            "corinna zennig": "Corinna Zennig",
+            "el metni": "Christelle El Metni",
+            "christelle el metni": "Christelle El Metni"
+        }
+
         target_name = None
-        for g in known_guests:
-            if re.search(rf'\b{re.escape(g.lower())}\b', q_lower):
-                target_name = g
+        for alias, canonical in guest_aliases.items():
+            if re.search(rf'\b{re.escape(alias)}\b', q_lower):
+                target_name = canonical
                 break
 
         if not target_name:
-            m_who = re.search(r'\bwho\s+(?:is|was)\s+([A-Za-z\.\s]{2,30})\??', query_text, re.IGNORECASE)
+            for g in known_guests:
+                if re.search(rf'\b{re.escape(g.lower())}\b', q_lower):
+                    target_name = g
+                    break
+
+        if not target_name:
+            # Check for candidate names following question verbs
+            m_who = re.search(
+                r'\b(?:who\s+(?:is|was)|tell\s+me\s+about|guest|guests|speaker|speakers|appear|present|episode\s+with|podcast\s+with|interview\s+with)\s+([A-Za-z\.\s]{2,35})\??',
+                query_text,
+                re.IGNORECASE
+            )
             if m_who:
                 candidate = m_who.group(1).strip()
-                if candidate.lower() not in ("nav", "thethi", "nav thethi", "ivan", "you"):
-                    target_name = candidate
+                candidate = re.sub(r'\s+(?:on|in|with|from|does|did|has)\b.*$', '', candidate, flags=re.IGNORECASE).strip()
+                if candidate.lower() not in ("nav", "thethi", "nav thethi", "ivan", "you", "the show", "the podcast"):
+                    target_name = guest_aliases.get(candidate.lower(), candidate)
 
         if not target_name:
             return []
@@ -698,26 +768,40 @@ class Retriever:
         evidence_list = []
         # 1. Search PostgreSQL for matching guest name in chunk metadata or episode content
         try:
+            search_terms = {target_name}
+            for k, v in guest_aliases.items():
+                if v.lower() == target_name.lower():
+                    search_terms.add(k)
+                    search_terms.add(v)
+
+            db_conditions = []
+            for term in search_terms:
+                db_conditions.append(DocumentChunkModel.chunk_metadata["guest_name"].astext.ilike(f"%{term}%"))
+                db_conditions.append(
+                    and_(
+                        DocumentChunkModel.chunk_metadata["content_kind"].astext == "podcast_episode",
+                        DocumentChunkModel.content.ilike(f"%{term}%")
+                    )
+                )
+                db_conditions.append(DocumentChunkModel.heading_path.ilike(f"%{term}%"))
+
             stmt = (
                 select(DocumentChunkModel)
                 .options(selectinload(DocumentChunkModel.document))
-                .where(
-                    or_(
-                        DocumentChunkModel.chunk_metadata["guest_name"].astext.ilike(f"%{target_name}%"),
-                        and_(
-                            DocumentChunkModel.chunk_metadata["content_kind"].astext == "podcast_episode",
-                            DocumentChunkModel.content.ilike(f"%{target_name}%")
-                        ),
-                        DocumentChunkModel.heading_path.ilike(f"%{target_name}%")
-                    )
-                )
+                .where(or_(*db_conditions))
                 .order_by(DocumentChunkModel.chunk_index.asc())
-                .limit(3)
+                .limit(4)
             )
             res = await self.session.execute(stmt)
             chunks = res.scalars().all()
             for c in chunks:
                 ev = self._chunk_to_authoritative_evidence(c, score=1.0)
+                if c.chunk_metadata and c.chunk_metadata.get("direct_watch_url"):
+                    dw_url = c.chunk_metadata["direct_watch_url"]
+                    if "youtube.com" in dw_url or "youtu.be" in dw_url:
+                        ev.metadata["canonical_url"] = dw_url
+                        ev.metadata["watch_url"] = dw_url
+                        ev.metadata["live_verified"] = True
                 evidence_list.append(ev)
         except Exception as e:
             import logging
@@ -728,15 +812,23 @@ class Retriever:
             try:
                 yt_matches = await self.youtube_service.search_videos(target_name, limit=3, prefer_full_episodes=True)
                 for v in yt_matches:
-                    # Enrich direct watch URL if DB chunk had generic playlist url
+                    # Enrich direct watch URL if DB chunk matches guest or channel+episode
                     if v.canonical_url:
                         for ev in evidence_list:
-                            if ev.metadata.get("episode_number") == v.episode_number:
+                            ev_guest = (ev.metadata.get("guest_name") or "").lower()
+                            v_guest = (v.guest_name or "").lower()
+                            guest_match = bool(v_guest and (v_guest in ev.content.lower() or v_guest in ev_guest))
+                            ep_match = (ev.metadata.get("episode_number") == v.episode_number and ev.metadata.get("channel_id") == v.channel_id)
+                            if guest_match or ep_match:
                                 ev.metadata["canonical_url"] = v.canonical_url
                                 ev.metadata["watch_url"] = v.canonical_url
                                 ev.metadata["live_verified"] = True
                     if not any(e.metadata.get("video_id") == v.video_id for e in evidence_list):
-                        evidence_list.append(self._youtube_video_to_evidence(v))
+                        # Strict check: ensure YouTube video actually pertains to the target guest tokens
+                        target_tokens = [t.lower() for t in target_name.split() if len(t) > 2]
+                        v_haystack = f"{v.title} {v.description} {v.guest_name or ''}".lower()
+                        if any(re.search(rf'\b{re.escape(tok)}\b', v_haystack) for tok in target_tokens):
+                            evidence_list.append(self._youtube_video_to_evidence(v))
             except Exception as e:
                 import logging
                 logging.getLogger(__name__).warning(f"Error searching guest on YouTube: {e}")
@@ -751,18 +843,46 @@ class Retriever:
         evidence_list.sort(key=_ev_priority, reverse=True)
         return evidence_list
 
-    async def _lookup_latest_episode_from_db(self) -> Optional[RetrievedEvidence]:
+    async def _lookup_latest_episode_from_db(
+        self,
+        channel_id: Optional[str] = None,
+        channel_name: Optional[str] = None
+    ) -> Optional[RetrievedEvidence]:
         """Fallback lookup for the latest podcast episode using PostgreSQL indexed records."""
+        conditions = [
+            DocumentChunkModel.chunk_metadata["content_kind"].astext == "podcast_episode",
+            DocumentChunkModel.chunk_metadata["publication_date"].astext.isnot(None),
+            DocumentChunkModel.chunk_metadata["publication_date"].astext != ""
+        ]
+        if channel_id and self.youtube_service and channel_id == getattr(self.youtube_service, "secondary_channel_id", ""):
+            conditions.append(
+                or_(
+                    DocumentChunkModel.chunk_metadata["show_name"].astext.ilike("%cracking the maturity code%"),
+                    DocumentChunkModel.chunk_metadata["canonical_url"].astext.ilike("%@MaturityCode%"),
+                    DocumentChunkModel.content.ilike("%cracking the maturity code%")
+                )
+            )
+        elif channel_name and "cracking" in channel_name.lower():
+            conditions.append(
+                or_(
+                    DocumentChunkModel.chunk_metadata["show_name"].astext.ilike("%cracking the maturity code%"),
+                    DocumentChunkModel.chunk_metadata["canonical_url"].astext.ilike("%@MaturityCode%"),
+                    DocumentChunkModel.content.ilike("%cracking the maturity code%")
+                )
+            )
+        elif channel_name and "nav thethi show" in channel_name.lower():
+            conditions.append(
+                or_(
+                    DocumentChunkModel.chunk_metadata["show_name"].astext.ilike("%the nav thethi show%"),
+                    DocumentChunkModel.chunk_metadata["canonical_url"].astext.ilike("%the-nav-thethi-show%"),
+                    DocumentChunkModel.content.ilike("%the nav thethi show%")
+                )
+            )
+
         stmt = (
             select(DocumentChunkModel)
             .options(selectinload(DocumentChunkModel.document))
-            .where(
-                DocumentChunkModel.chunk_metadata["content_kind"].astext == "podcast_episode"
-            )
-            .where(
-                DocumentChunkModel.chunk_metadata["publication_date"].astext.isnot(None),
-                DocumentChunkModel.chunk_metadata["publication_date"].astext != ""
-            )
+            .where(and_(*conditions))
             .order_by(
                 DocumentChunkModel.chunk_metadata["publication_date"].astext.desc(),
                 DocumentChunkModel.chunk_metadata["episode_number"].astext.desc().nullslast(),

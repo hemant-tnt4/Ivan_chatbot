@@ -30,8 +30,15 @@ class StructureAwareChunker:
         current_node_group: List[ParsedNode] = []
         current_token_count = 0
         chunk_idx = 0
+        current_show = "The Nav Thethi Show"
 
         for node in nodes:
+            content_lower = node.content.lower()
+            if "cracking the maturity code" in content_lower or any("cracking the maturity code" in h.lower() for h in node.heading_hierarchy):
+                current_show = "Cracking the Maturity Code with Nav Thethi"
+            elif "the nav thethi show" in content_lower or any("the nav thethi show" in h.lower() for h in node.heading_hierarchy):
+                current_show = "The Nav Thethi Show"
+
             # Skip standalone top-level heading nodes from being standalone chunks
             if node.node_type == "heading" and node.level in (1, 2):
                 continue
@@ -41,13 +48,13 @@ class StructureAwareChunker:
             # Atomic blocks: Code blocks and Tables <= 600 tokens are kept unbroken
             if node.node_type in ("table", "code_block") and node_tokens <= self.max_tokens:
                 if current_node_group:
-                    c = self._build_chunk(file_spec, current_node_group, chunk_idx)
+                    c = self._build_chunk(file_spec, current_node_group, chunk_idx, default_show=current_show)
                     chunks.append(c)
                     chunk_idx += 1
                     current_node_group = []
                     current_token_count = 0
 
-                c = self._build_chunk(file_spec, [node], chunk_idx, content_type=node.node_type)
+                c = self._build_chunk(file_spec, [node], chunk_idx, content_type=node.node_type, default_show=current_show)
                 chunks.append(c)
                 chunk_idx += 1
                 continue
@@ -68,7 +75,7 @@ class StructureAwareChunker:
                     section_changed = True
 
             if section_changed:
-                c = self._build_chunk(file_spec, current_node_group, chunk_idx)
+                c = self._build_chunk(file_spec, current_node_group, chunk_idx, default_show=current_show)
                 chunks.append(c)
                 chunk_idx += 1
                 current_node_group = [node]
@@ -77,7 +84,7 @@ class StructureAwareChunker:
 
             # Check token budget threshold
             if current_token_count + node_tokens > self.target_tokens and current_token_count >= self.min_tokens:
-                c = self._build_chunk(file_spec, current_node_group, chunk_idx)
+                c = self._build_chunk(file_spec, current_node_group, chunk_idx, default_show=current_show)
                 chunks.append(c)
                 chunk_idx += 1
 
@@ -102,7 +109,7 @@ class StructureAwareChunker:
 
         # Flush remaining nodes
         if current_node_group:
-            c = self._build_chunk(file_spec, current_node_group, chunk_idx)
+            c = self._build_chunk(file_spec, current_node_group, chunk_idx, default_show=current_show)
             chunks.append(c)
 
         return chunks
@@ -138,7 +145,8 @@ class StructureAwareChunker:
         nodes: List[ParsedNode],
         raw_content: str,
         hierarchy: List[str],
-        file_spec: IngestionFileSpec
+        file_spec: IngestionFileSpec,
+        default_show: str = "The Nav Thethi Show"
     ) -> Dict[str, Any]:
         """Extracts structured metadata for podcast episodes and blog posts."""
         meta: Dict[str, Any] = {
@@ -160,33 +168,69 @@ class StructureAwareChunker:
         
         if is_podcasts_file:
             ep_match = re.search(r'(?:####\s*)?Episode\s+(\d+)[:\s–—\-]+([^\n]+)', raw_content, re.IGNORECASE)
+            if not ep_match:
+                ep_match = re.search(r'\|\s*E(\d+)\b|\b(?:E|Ep|Episode)\s*(\d+)\b', raw_content, re.IGNORECASE)
             if not ep_match and hierarchy:
                 for h in reversed(hierarchy):
-                    m = re.search(r'Episode\s+(\d+)[:\s–—\-]+(.*)', h, re.IGNORECASE)
+                    m = re.search(r'(?:Episode|E|Ep)\s*(\d+)[:\s–—\-]+(.*)', h, re.IGNORECASE)
+                    if not m:
+                        m = re.search(r'\|\s*E(\d+)\b|\b(?:E|Ep|Episode)\s*(\d+)\b', h, re.IGNORECASE)
                     if m:
                         ep_match = m
                         break
 
-        if (ep_match or ep_num_field) and is_podcasts_file:
-            ep_num = int(ep_num_field.group(1)) if ep_num_field else int(ep_match.group(1))
-            if ep_num >= 1:
-                meta["content_kind"] = "podcast_episode"
+        is_podcast_episode = is_podcasts_file and (
+            bool(ep_match) or bool(ep_num_field) or
+            bool(re.search(r'Podcast Episode Report|Cracking the Maturity Code', raw_content, re.IGNORECASE)) or
+            any("Cracking the Maturity Code" in h for h in (hierarchy or []))
+        )
+
+        if is_podcast_episode:
+            ep_num = None
+            if ep_num_field:
+                ep_num = int(ep_num_field.group(1))
+            elif ep_match:
+                for g in ep_match.groups():
+                    if g and g.isdigit():
+                        ep_num = int(g)
+                        break
+
+            meta["content_kind"] = "podcast_episode"
+            if ep_num and ep_num >= 1:
                 meta["episode_number"] = ep_num
                 meta["episode_number_normalized"] = str(ep_num)
             
             # Show Name
-            show_match = re.search(r'(?:-\s*\*\*Show:\*\*|Show:)\s*([^\n]+)', raw_content, re.IGNORECASE)
-            meta["show_name"] = show_match.group(1).strip() if show_match else "The Nav Thethi Show"
+            show_match = re.search(r'(?:-\s*\*\*(?:Show|Channel):\*\*|(?:Show|Channel):)\s*([^\n]+)', raw_content, re.IGNORECASE)
+            if not show_match and hierarchy:
+                for h in reversed(hierarchy):
+                    m = re.search(r'(?:-\s*\*\*(?:Show|Channel):\*\*|(?:Show|Channel):)\s*([^\n]+)', h, re.IGNORECASE)
+                    if m:
+                        show_match = m
+                        break
+
+            if show_match:
+                s_name = show_match.group(1).strip().strip('*').strip()
+                if "cracking the maturity code" in s_name.lower():
+                    meta["show_name"] = "Cracking the Maturity Code with Nav Thethi"
+                else:
+                    meta["show_name"] = s_name
+            elif "cracking the maturity code" in raw_content.lower() or any("cracking the maturity code" in h.lower() for h in (hierarchy or [])):
+                meta["show_name"] = "Cracking the Maturity Code with Nav Thethi"
+            else:
+                meta["show_name"] = default_show
 
             # Episode Title
-            if ep_match and ep_match.group(2).strip():
+            if ep_match and len(ep_match.groups()) > 1 and ep_match.group(2) and ep_match.group(2).strip():
                 clean_title = ep_match.group(2).strip().strip('*').strip()
                 meta["episode_title"] = clean_title
             else:
-                meta["episode_title"] = f"Episode {ep_num}"
+                meta["episode_title"] = f"Episode {ep_num}" if ep_num else "Podcast Episode"
 
             # Guest Name & Role
             guest_match = re.search(r'(?:-\s*\*\*Guest:\*\*|Guest:)\s*([^\n]+)', raw_content, re.IGNORECASE)
+            if not guest_match:
+                guest_match = re.search(r'###\s*Guest\s*\n+\*{0,2}([^\n\*]+)\*{0,2}', raw_content, re.IGNORECASE)
             if guest_match:
                 guest_raw = guest_match.group(1).strip().strip('*').strip()
                 if "," in guest_raw:
@@ -197,11 +241,18 @@ class StructureAwareChunker:
                     meta["guest_name"] = guest_raw
                     meta["guest_role"] = ""
             else:
-                meta["guest_name"] = ""
-                meta["guest_role"] = ""
+                # Fallback check for known guests
+                for kg in ["Hong Yi Lim", "Bill Schmarzo", "Zack Hamilton", "Germain St-Denis", "Tabitha Dunn", "Corinna Zennig", "Gary Lyng", "Olga V. Mack"]:
+                    if re.search(rf'\b{re.escape(kg)}\b', raw_content, re.IGNORECASE) or any(kg.lower() in h.lower() for h in (hierarchy or [])):
+                        meta["guest_name"] = kg
+                        meta["guest_role"] = ""
+                        break
+                else:
+                    meta["guest_name"] = ""
+                    meta["guest_role"] = ""
 
             # Publication Date
-            date_match = re.search(r'(?:-\s*\*\*Publication Date:\*\*|Published:\s*|Date:\s*)([^\n]+)', raw_content, re.IGNORECASE)
+            date_match = re.search(r'(?:-\s*\*\*Publication Date:\*\*|Published:\s*|Date:\s*|Upload date:\s*)([^\n]+)', raw_content, re.IGNORECASE)
             if date_match:
                 raw_d = date_match.group(1).strip()
                 meta["raw_publication_date"] = raw_d
@@ -212,18 +263,20 @@ class StructureAwareChunker:
                     meta["publication_date"] = raw_d
 
             # Watch URL (YouTube or Direct Link)
-            watch_match = re.search(r'(?:-\s*\*\*Direct Watch URL:\*\*|WATCH ON YOUTUBE NOW|Watch on YouTube)[^\n]*?(https?://(?:www\.)?youtube\.com/watch\?v=[^\s\)\"\'>]+|https?://nav\.ac/[^\s\)\"\'>]+)', raw_content, re.IGNORECASE)
+            watch_match = re.search(r'(?:-\s*\*\*Direct Watch URL:\*\*|Episode Link:\s*|WATCH ON YOUTUBE NOW|Watch on YouTube)[^\n]*?(https?://(?:www\.)?youtube\.com/watch\?v=[^\s\)\"\'>]+|https?://nav\.ac/[^\s\)\"\'>]+)', raw_content, re.IGNORECASE)
             if not watch_match:
-                watch_match = re.search(r'https?://(?:www\.)?youtube\.com/watch\?v=[^\s\)\"\'>]+|https?://nav\.ac/[^\s\)\"\'>]+', raw_content)
+                watch_match = re.search(r'https?://(?:www\.)?youtube\.com/watch\?v=[a-zA-Z0-9_\-]+|https?://nav\.ac/[^\s\)\"\'>]+', raw_content)
             
             if watch_match:
-                meta["watch_url"] = watch_match.group(1) if watch_match.groups() else watch_match.group(0)
+                meta["watch_url"] = watch_match.group(1) if watch_match.groups() and watch_match.group(1) else watch_match.group(0)
                 meta["direct_watch_url"] = meta["watch_url"]
 
             # Canonical URL
             canon_match = re.search(r'(?:-\s*\*\*Canonical Show Page:\*\*|Canonical URL:\s*|Source URL:\s*)[^\n]*?(https?://[^\s\)\"\'>]+)', raw_content, re.IGNORECASE)
             if canon_match:
                 meta["canonical_url"] = canon_match.group(1)
+            elif "cracking the maturity code" in meta["show_name"].lower():
+                meta["canonical_url"] = "https://www.youtube.com/@MaturityCode/"
             else:
                 meta["canonical_url"] = "https://www.navthethi.com/the-nav-thethi-show"
             
@@ -237,6 +290,7 @@ class StructureAwareChunker:
                     desc_lines.append(line_str)
             meta["summary"] = " ".join(desc_lines).strip()
             return meta
+
 
         # -------------------------------------------------------------
         # 2. Check for Blog Post / Column / Press Release / Website Entry
@@ -302,7 +356,8 @@ class StructureAwareChunker:
         file_spec: IngestionFileSpec,
         nodes: List[ParsedNode],
         chunk_idx: int,
-        content_type: str = "text"
+        content_type: str = "text",
+        default_show: str = "The Nav Thethi Show"
     ) -> ChunkSpec:
         """Constructs ChunkSpec, extracts rich metadata, and prepends Heading Lineage Header to embedded_text."""
         raw_content = "\n\n".join(n.content for n in nodes).strip()
@@ -320,7 +375,7 @@ class StructureAwareChunker:
 
         token_count = self.token_counter.count_tokens(embedded_text)
 
-        metadata = self._extract_structured_metadata(nodes, raw_content, hierarchy, file_spec)
+        metadata = self._extract_structured_metadata(nodes, raw_content, hierarchy, file_spec, default_show=default_show)
 
         return ChunkSpec(
             chunk_index=chunk_idx,

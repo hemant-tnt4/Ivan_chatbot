@@ -177,11 +177,20 @@ async def main():
         action="store_true",
         help="Re-parse and replace chunks even when source checksums are unchanged."
     )
+    argument_parser.add_argument(
+        "--file",
+        type=str,
+        default=None,
+        help="Ingest a specific file by name (e.g. Podcasts.md)"
+    )
     args = argument_parser.parse_args()
 
     setup_logging()
     pipeline = IngestionPipeline()
-    await pipeline.run(force_reprocess=args.force_reprocess)
+    if args.file:
+        await pipeline.ingest_file(args.file, force_reprocess=args.force_reprocess)
+    else:
+        await pipeline.run(force_reprocess=args.force_reprocess)
 
 
 if __name__ == "__main__":

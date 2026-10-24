@@ -202,6 +202,10 @@ class YouTubeService:
             "rYvHRqjMr-k": {"episode_number": 17, "guest_name": "Christine Heckart", "guest_role": "CEO"},
             "bB7FG8POxJQ": {"episode_number": 16, "guest_name": "Kailash Upadhay", "guest_role": "PMI Trainer"},
             "oxcKCAV6N6I": {"episode_number": 19, "guest_name": "Bill Schmarzo", "guest_role": "AI & Big Data Strategist", "show_name": "Cracking the Maturity Code"},
+            "z55zAiQcdWc": {"episode_number": 18, "guest_name": "Hong Yi Lim", "guest_role": "CEO & Digital Transformation Leader", "show_name": "Cracking the Maturity Code"},
+            "m2rEnj4Rf6g": {"episode_number": 20, "guest_name": "Tabitha Dunn", "guest_role": "Global Executive CX Leader", "show_name": "Cracking the Maturity Code"},
+            "zBmRK5epd2k": {"episode_number": 29, "guest_name": "Zack Hamilton", "guest_role": "Creator, Experience Performance System", "show_name": "Cracking the Maturity Code"},
+            "oTXYsN1w9Oc": {"episode_number": 31, "guest_name": "Zack Hamilton", "guest_role": "Creator, Experience Performance System", "show_name": "Cracking the Maturity Code"},
             "FQkyREY7z5E": {"episode_number": 1, "guest_name": "Olga V. Mack", "guest_role": "CEO, TermScout", "show_name": "The Nav Thethi Show"}
         }
 
@@ -557,18 +561,35 @@ class YouTubeService:
             info["is_webinar"] = True
             info["is_podcast_episode"] = False
 
-        # 4. Extract Guest and Role from segmented title: "Title | Guest Name | Role | E##"
+        # 4. Extract Guest and Role from segmented title: "Title | Guest Name | Role | E##" or "Title | Role | Guest Name | E##"
         parts = [p.strip() for p in t_clean.split("|") if p.strip()]
+        role_pattern = re.compile(
+            r'^(?:CEO|CTO|CFO|CMO|COO|CCO|CIO|Founder(?:\s*&.*)?|Co-Founder(?:\s*&.*)?|'
+            r'Director(?:\s*of.*)?|Executive(?:\s*.*)?|Leader(?:\s*.*)?|President|VP|Vice President|'
+            r'Data Scientist|Data Analyst|Consultant|Author|Speaker|Attorney|Counsel|CMO\s*&\s*CX\s*Head)$',
+            re.IGNORECASE
+        )
         if len(parts) >= 3:
             if re.match(r'^(?:E|Episode|EP|W|Webinar)\s*[:#]?\s*\d+$', parts[-1], re.IGNORECASE):
                 if len(parts) >= 4:
+                    if role_pattern.match(parts[1]) and not role_pattern.match(parts[2]):
+                        info["guest_name"] = parts[2]
+                        info["guest_role"] = parts[1]
+                    else:
+                        info["guest_name"] = parts[1]
+                        info["guest_role"] = parts[2]
+                elif len(parts) == 3:
+                    if role_pattern.match(parts[1]):
+                        info["guest_role"] = parts[1]
+                    else:
+                        info["guest_name"] = parts[1]
+            else:
+                if role_pattern.match(parts[1]) and not role_pattern.match(parts[2]):
+                    info["guest_name"] = parts[2]
+                    info["guest_role"] = parts[1]
+                else:
                     info["guest_name"] = parts[1]
                     info["guest_role"] = parts[2]
-                elif len(parts) == 3:
-                    info["guest_name"] = parts[1]
-            else:
-                info["guest_name"] = parts[1]
-                info["guest_role"] = parts[2]
         elif len(parts) == 2:
             if not re.match(r'^(?:E|Episode|EP|W|Webinar)\s*[:#]?\s*\d+$', parts[1], re.IGNORECASE):
                 info["guest_name"] = parts[1]
@@ -854,12 +875,12 @@ class YouTubeService:
             return (None, "CTNC", True)
             
         # Check for CTMC / Maturity Code (explicit channel names or acronyms)
-        is_ctmc = bool(re.search(r'\b(?:ctmc|ctm|maturity\s*code|cracking\s+the\s+maturity\s+code)\b', q_lower))
+        is_ctmc = bool(re.search(r'\b(?:ctmc|cmtc|ctm|maturity\s*code|cracking\s+the\s+maturity\s+code)\b', q_lower))
         if is_ctmc:
             cid = self.secondary_channel_id or getattr(settings, "YOUTUBE_CTMC_CHANNEL_ID", "UCAXegx7fGly_3S-urgpg3vQ")
             return (cid, "Cracking the Maturity Code (CTMC)", False)
             
-        # Default to Channel A (The Nav Thethi Show / TNT)
+        # Default to Channel A (The Nav Thethi Show / TNT / TNTS)
         cid = self.primary_channel_id or getattr(settings, "YOUTUBE_NAV_SHOW_CHANNEL_ID", "UC096iJatjqhDG0JQrjtEK2Q")
         return (cid, "The Nav Thethi Show (TNT)", False)
 
@@ -926,9 +947,9 @@ class YouTubeService:
             for v in videos:
                 if v.video_id in seen_ids:
                     continue
-                text_to_search = f"{v.title} {v.description}".lower()
-                # Score match
-                match_count = sum(1 for token in q_tokens if token in text_to_search)
+                text_to_search = f"{v.title} {v.description} {v.guest_name or ''} {v.guest_role or ''}".lower()
+                # Score match using word boundaries to prevent substring collisions (e.g. 'lim' matching 'eliminate')
+                match_count = sum(1 for token in q_tokens if re.search(rf'\b{re.escape(token)}\b', text_to_search))
                 if match_count > 0:
                     seen_ids.add(v.video_id)
                     all_matches.append(v)
@@ -946,10 +967,12 @@ class YouTubeService:
                 else:
                     format_score = 0
 
-            text = f"{vid.title} {vid.description}".lower()
-            token_score = sum(1 for token in q_tokens if token in text)
+            text = f"{vid.title} {vid.description} {vid.guest_name or ''} {vid.guest_role or ''}".lower()
+            token_score = sum(1 for token in q_tokens if re.search(rf'\b{re.escape(token)}\b', text))
+            if vid.guest_name and any(re.search(rf'\b{re.escape(token)}\b', vid.guest_name.lower()) for token in q_tokens):
+                token_score += 5
             pub = vid.published_at or vid.published_date or ""
-            return (format_score, token_score, pub)
+            return (token_score, format_score, pub)
 
         all_matches.sort(key=_ranking_key, reverse=True)
 

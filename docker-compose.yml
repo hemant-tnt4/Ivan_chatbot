@@ -15,7 +15,7 @@ services:
       - pgdata:/var/lib/postgresql/data
       - ./docker/init-pgvector.sql:/docker-entrypoint-initdb.d/01-init-pgvector.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d ai_engine_db"]
+      test: [ "CMD-SHELL", "pg_isready -U postgres -d ai_engine_db" ]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -62,6 +62,9 @@ services:
       YOUTUBE_CACHE_TTL_SECONDS: ${YOUTUBE_CACHE_TTL_SECONDS:-300}
       YOUTUBE_MAX_VIDEOS: ${YOUTUBE_MAX_VIDEOS:-128}
     volumes:
+      - ./app:/app/app
+      - ./ingestion:/app/ingestion
+      - ./knowledge_base:/app/knowledge_base
       - ./prompt:/app/prompt:ro
       - ./frontend:/app/frontend:ro
       - ./admin_panel:/app/admin_panel:ro

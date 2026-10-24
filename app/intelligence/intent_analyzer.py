@@ -262,8 +262,8 @@ class IntentAnalyzer:
     )
     _PODCAST_QUERY_PATTERN = re.compile(
         r"\b(?:"
-        r"latest\s+episode|latest\s+podcast|latest\s+guest|recent\s+guest|newest\s+episode|"
-        r"the\s+nav\s+thethi\s+show|episode\s+\d+|ep\s*\d+|e\d+|ctmc|ctnc|tnt|"
+        r"latest\s+episode|lastest\s+episode|latest\s+podcast|lastest\s+podcast|latest\s+guest|recent\s+guest|newest\s+episode|"
+        r"the\s+nav\s+thethi\s+show|episode\s+\d+|ep\s*\d+|e\d+|ctmc|cmtc|ctnc|tnt|tnts|cracking\s+the\s+maturity\s+code|"
         r"episodes?|podcasts?|"
         r"(?:present|appear(?:ed)?|featured)\s+in\s+(?:any|the|an)\s+(?:episode|podcast)|"
         r"(?:is\s+she|is\s+he|was\s+she|was\s+he|check\s+if)\s+.*(?:episode|podcast|show)"

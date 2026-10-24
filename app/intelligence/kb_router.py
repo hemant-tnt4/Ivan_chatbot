@@ -116,9 +116,9 @@ class KBRouter:
             topics.append(KnownTopic.AI_GOVERNANCE)
         if re.search(r"\b(?:digital transformation)\b", q_lower):
             topics.append(KnownTopic.DIGITAL_TRANSFORMATION)
-        if re.search(r"\b(?:podcast|podcasts|episode|episodes|interview|interviews|guest|guests|show|shows)\b", q_lower):
+        if re.search(r"\b(?:podcast|podcasts|episode|episodes|interview|interviews|guest|guests|show|shows|ctmc|cmtc|tnt|tnts)\b", q_lower):
             topics.append(KnownTopic.PODCASTS)
-        if re.search(r"\b(?:media|articles|youtube|watch|video|videos)\b", q_lower):
+        if re.search(r"\b(?:media|articles|youtube|watch|video|videos|channel|channels)\b", q_lower):
             topics.append(KnownTopic.MEDIA_CONTENT)
         if re.search(r"\b(?:website|site|blog|blogs|post|posts|article|articles|column|columns)\b", q_lower):
             topics.append(KnownTopic.WEBSITE)
@@ -134,7 +134,7 @@ class KBRouter:
                 topics.append(KnownTopic.NAV_PERSONA)
 
         # Recognize known published guests or authors across podcasts/media/website
-        if re.search(r"\b(?:rhona(?:\s+bradshaw)?|scott\s+brinker|bill\s+schmarzo|antonio\s+nieto|justin\s+robbins|geoff\s+rego|russ\s+finney|kailash\s+upadhay|gary\s+lyng|thomas\s+(?:tom\s+)?fox|zachary\s+lynde|zack\s+hamilton|germain\s+st-denis|greg\s+melia|rich\s+kozak|olga(?:\s+v\.?)?(?:\s+mack)?)\b", q_lower):
+        if re.search(r"\b(?:rhona(?:\s+bradshaw)?|scott\s+brinker|bill\s+schmarzo|schmarzo|antonio\s+nieto|justin\s+robbins|geoff\s+rego|rego|russ\s+finney|finney|kailash\s+upadhay|upadhay|gary\s+lyng|lyng|thomas\s+(?:tom\s+)?fox|zachary\s+lynde|zach\s+lynde|lynde|zack\s+hamilton|germain\s+st-denis|greg\s+melia|rich\s+kozak|olga(?:\s+v\.?)?(?:\s+mack)?|hong\s+yi(?:\s+lim)?|hang\s+yi(?:\s+lim)?|corinna\s+zennig|kerry\s+chrapliwy|mike\s+foley|tabitha\s+dunn|christelle\s+el\s+metni|ralph\s+vasami|vasami|christine\s+heckart|heckart|elizabeth\s+maxson|maxson|samta\s+bansal|bansal|michael\s+baum|baum|nate\s+brown|tom\s+kaneshige|kaneshige|david\s+gruder|gruder|dennis\s+cummins|cummins|jim\s+britt|scott\s+berg|jeffrey\s+hayzlett|justin\s+bean|jarryd\s+mcdonald|sharif\s+silmi)\b", q_lower):
             if KnownTopic.PODCASTS not in topics:
                 topics.append(KnownTopic.PODCASTS)
             if KnownTopic.WEBSITE not in topics:

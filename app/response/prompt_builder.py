@@ -507,6 +507,10 @@ class ResponsePromptBuilder:
                     parts.append(f"Guest: {ev.metadata.get('guest_name')}")
                 if ev.metadata.get("episode_number"):
                     parts.append(f"Episode Number: {ev.metadata.get('episode_number')}")
+                if ev.metadata.get("show_name"):
+                    parts.append(f"Show / Channel: {ev.metadata.get('show_name')}")
+                elif ev.metadata.get("channel_title"):
+                    parts.append(f"Show / Channel: {ev.metadata.get('channel_title')}")
             
             parts.append(f"Content: {ev.content}")
             parts.append("")
