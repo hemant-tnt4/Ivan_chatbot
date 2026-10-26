@@ -523,3 +523,57 @@ async def test_user_personal_details_recalled_after_booking(db_session):
         assert "sarah@cyberdyne.com" in resp3.answer.lower()
 
 
+@pytest.mark.asyncio
+async def test_booking_intake_privacy_refusal_cancels_and_provides_direct_email(db_session):
+    """User starts booking flow and refuses personal details -> cancelled gracefully with direct email."""
+    orchestrator = ConversationQAOrchestrator(db_session)
+
+    # Turn 1: User wants to connect with nav (new conversation)
+    resp1 = await orchestrator.answer(QARequest(
+        question="I want to connect with nav"
+    ))
+    assert resp1.status == QAStatus.SUCCESS
+    assert "book an appointment" in resp1.answer.lower()
+    conv_id = resp1.conversation_id
+    sess_id = resp1.session_id
+
+    # Turn 2: User says yes
+    resp2 = await orchestrator.answer(QARequest(
+        conversation_id=conv_id,
+        session_id=sess_id,
+        question="yes"
+    ))
+    assert resp2.status == QAStatus.SUCCESS
+    assert "full name" in resp2.answer.lower()
+
+    # Turn 3: User provides name
+    resp3 = await orchestrator.answer(QARequest(
+        conversation_id=conv_id,
+        session_id=sess_id,
+        question="Hemant Kumar Sah"
+    ))
+    assert resp3.status == QAStatus.SUCCESS
+    assert ("discuss with nav" in resp3.answer.lower() or "email address" in resp3.answer.lower())
+
+    # Turn 4: User refuses personal details
+    resp4 = await orchestrator.answer(QARequest(
+        conversation_id=conv_id,
+        session_id=sess_id,
+        question="I don't want to provide a personal details"
+    ))
+    assert resp4.status == QAStatus.SUCCESS
+    assert "not comfortable providing your email or phone number" in resp4.answer
+    assert AppointmentBookingService.NAV_DIRECT_EMAIL in resp4.answer
+    assert "closed the appointment booking request" in resp4.answer
+    assert resp4.metadata["appointment_booking"]["state"] == "cancelled_privacy_refusal"
+
+    # Turn 5: Verify booking is cancelled in DB
+    result = await db_session.execute(
+        select(AppointmentModel).where(AppointmentModel.conversation_id == uuid.UUID(conv_id))
+    )
+    booking = result.scalars().first()
+    assert booking is not None
+    assert booking.status == BookingStatus.CANCELLED.value
+
+
+

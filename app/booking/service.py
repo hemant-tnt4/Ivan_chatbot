@@ -113,14 +113,24 @@ class AppointmentBookingService:
     )
     PRIVACY_REFUSAL_PATTERN = re.compile(
         r"\b(?:"
-        r"(?:not|un)\s*comfortable\s+(?:providing|sharing|giving|with\s+giving|with\s+sharing)|"
-        r"(?:don't|do\s+not|won't|will\s+not|refuse\s+to|cannot|can't|prefer\s+not\s+to|rather\s+not)\s+(?:give|share|provide|drop)\s+(?:my|our|any)?\s*(?:email|mail|phone|number|mobile|contact|info|information|details)|"
-        r"no\s+(?:phone|number|email|mail|contact\s+info)|"
-        r"(?:not\s+giving|not\s+sharing|not\s+providing)\s+(?:my|our)?\s*(?:email|mail|phone|number|details|info)|"
-        r"(?:can\s+i|can\s+we|may\s+i)\s+(?:just\s+)?(?:email|mail|contact)\s+(?:him|nav)\s*(?:directly)?|"
-        r"(?:what\s+is|give\s+me|share)\s+(?:his|nav's|the)\s+(?:email|mail|contact)|"
-        r"email\s+(?:him|nav)\s+directly"
-        r")\b",
+        r"(?:not|un)\s*comfortable\s+(?:providing|sharing|giving|with\s+(?:giving|sharing|providing))"
+        r"(?:\s+(?:my|our|any|a|the|these|this)?\s*(?:personal|private|confidential|sensitive|contact)?\s*(?:name|email|mail|e-mail|phone|number|mobile|contact|info|information|inforamtion|details|dteails|detials|anything|data))?|"
+        r"(?:don'?t|do\s+not|won'?t|will\s+not|refuse\s*(?:to)?|cannot|can'?t|prefer\s+not\s+to|rather\s+not|not\s+(?:willing|ready|going)\s+to|unwilling\s+to)"
+        r"\s+(?:(?:want|wish|like|plan|intend|going|feel\s+like)\s+(?:to\s+)?)?"
+        r"(?:give|giving|share|sharing|provide|providing|drop|disclose|reveal|enter|send|tell)"
+        r"(?:\s+(?:my|our|any|a|the|these|such|this|that|me|you))*"
+        r"(?:\s+(?:personal|private|confidential|sensitive|contact|contacting))?"
+        r"\s*(?:name|email|mail|e-mail|phone|number|mobile|contact|info|information|inforamtion|details|dteails|detials|data|anything)\b|"
+        r"no\s+(?:personal|private|contact)?\s*(?:name|phone|number|mobile|email|mail|contact\s+info|details|dteails|detials|info|information)|"
+        r"(?:not\s+(?:giving|sharing|providing|disclosing))"
+        r"(?:\s+(?:my|our|any|a|the|these|this))*"
+        r"(?:\s+(?:personal|private|contact))?"
+        r"\s*(?:name|email|mail|e-mail|phone|number|mobile|details|dteails|detials|info|information|anything)\b|"
+        r"(?:keep\s+(?:my|our|it)?\s*(?:details|info|information|data)?\s*private|for\s+privacy\s+reasons|due\s+to\s+privacy|prefer\s+privacy|privacy\s+reasons)\b|"
+        r"(?:can\s+i|can\s+we|may\s+i)\s+(?:just\s+)?(?:email|mail|contact)\s+(?:him|nav)\s*(?:directly)?\b|"
+        r"(?:what\s+is|give\s+me|share)\s+(?:his|nav's|the)\s+(?:email|mail|contact)\b|"
+        r"email\s+(?:him|nav)\s+directly\b"
+        r")",
         re.IGNORECASE
     )
     OBJECTION_PATTERN = re.compile(
@@ -508,8 +518,8 @@ class AppointmentBookingService:
             current_issue = self._extract_issue_from_user_message(user_message)
             if current_issue:
                 combined_details["issue"] = current_issue
-            elif conversation and getattr(conversation, "current_topic", None):
-                combined_details["issue"] = conversation.current_topic
+            elif conversation and isinstance(getattr(conversation, "current_topic", None), str) and conversation.current_topic.strip():
+                combined_details["issue"] = conversation.current_topic.strip()
             else:
                 prior_issue = await self._get_prior_issue_from_conversation(conversation_id)
                 if prior_issue:
@@ -1482,10 +1492,18 @@ class AppointmentBookingService:
         # Skip messages that are booking intents, cancellations, refusals, or contact info
         if (
             AppointmentBookingService.BOOKING_INTENT_PATTERN.search(msg_clean)
+            or AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(msg_clean)
             or AppointmentBookingService.CANCEL_PATTERN.search(msg_clean)
             or AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(msg_clean)
             or AppointmentBookingService.EMAIL_PATTERN.search(msg_clean)
             or (AppointmentBookingService.PHONE_PATTERN.search(msg_clean) and len(AppointmentBookingService.PHONE_PATTERN.search(msg_clean).group(0)) >= 7)
+            or re.search(r"\b(?:connect|talk|speak|meet|chat)\s+(?:with|to)\s+(?:nav|him)\b", msg_clean, re.IGNORECASE)
+            or AppointmentBookingService.NAME_PATTERN.search(msg_clean)
+            or (
+                len(msg_clean.split()) in (2, 3)
+                and bool(re.fullmatch(r"[A-Za-z'’-]+(?:\s+[A-Za-z'’-]+){1,2}", msg_clean))
+                and not re.search(r"\b(?:ai|data|cloud|strategy|transformation|issue|problem|help|question|discuss|meeting|appointment|roadmap)\b", msg_clean, re.IGNORECASE)
+            )
         ):
             return None
 

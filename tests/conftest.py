@@ -174,7 +174,17 @@ def apply_offline_unit_test_safeguards(node_path: str, monkeypatch) -> bool:
     def _is_loopback(address):
         host = address[0] if isinstance(address, tuple) and len(address) > 0 else str(address)
         host_str = str(host).lower().strip()
-        return host_str in ("127.0.0.1", "localhost", "::1") or host_str.startswith("127.")
+        return (
+            host_str in ("127.0.0.1", "localhost", "::1", "postgres")
+            or host_str.startswith("127.")
+            or host_str.startswith("172.16.")
+            or host_str.startswith("172.17.")
+            or host_str.startswith("172.18.")
+            or host_str.startswith("172.19.")
+            or host_str.startswith("172.20.")
+            or host_str.startswith("172.21.")
+            or host_str.startswith("172.22.")
+        )
 
     def _guarded_socket_connect(self, address):
         if _is_loopback(address):

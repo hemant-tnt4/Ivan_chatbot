@@ -666,11 +666,21 @@ class ConversationQAOrchestrator:
                     answer, appointment_metadata = booking_turn
                     if appointment_metadata.get("phone_verified"):
                         conv_metadata["phone_verified"] = True
-                    pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
-                    pipeline_metadata.routing_decision = {
-                        "workflow": "appointment_booking",
-                        "deterministic": True
-                    }
+                    if appointment_metadata.get("state") in ("cancelled", "cancelled_privacy_refusal"):
+                        conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
+                        conv_metadata.pop("booking_confirmation_state", None)
+                        conv_metadata.pop("pending_appointment_offer", None)
+                        pipeline_metadata.intent_type = IntentType.CONVERSATIONAL.value
+                        pipeline_metadata.routing_decision = {
+                            "workflow": "appointment_cancelled_privacy" if appointment_metadata.get("state") == "cancelled_privacy_refusal" else "appointment_cancelled",
+                            "deterministic": True
+                        }
+                    else:
+                        pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
+                        pipeline_metadata.routing_decision = {
+                            "workflow": "appointment_booking",
+                            "deterministic": True
+                        }
                     qa_response = QAResponse(
                         answer=answer,
                         status=QAStatus.SUCCESS,
@@ -1957,6 +1967,10 @@ class ConversationQAOrchestrator:
                     answer, appointment_metadata = booking_turn
                     if appointment_metadata.get("phone_verified"):
                         conv_metadata["phone_verified"] = True
+                    if appointment_metadata.get("state") in ("cancelled", "cancelled_privacy_refusal"):
+                        conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
+                        conv_metadata.pop("booking_confirmation_state", None)
+                        conv_metadata.pop("pending_appointment_offer", None)
                     conv_metadata["unresolved_topic_state"] = {}
                     await self._persist_conversation(
                         conversation_id,

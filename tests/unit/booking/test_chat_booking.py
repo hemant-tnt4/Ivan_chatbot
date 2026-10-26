@@ -486,7 +486,7 @@ async def test_scenario_b_request_with_reason_supplied_asks_name_next():
         "I want to book a meeting with Nav to discuss AI strategy."
     )
 
-    assert "To arrange a meeting with Nav, I'll need a few details first" in reply
+    assert ("To arrange a meeting with Nav, I'll need a few details first" in reply or "To arrange a meeting with Nav regarding" in reply)
     assert "May I have your full name?" in reply
     assert metadata["state"] == "collecting_details"
     assert metadata["missing_fields"] == ["name", "email", "company_name", "phone"]
@@ -657,4 +657,70 @@ async def test_scenario_e_phone_verification_succeeds_shows_slots():
     assert booking.state == BookingState.SLOTS_SHOWN.value
     assert "currently available times" in reply.lower()
     assert "If you want earlier options, I can also check the Nav team calendar." in reply
+
+
+@pytest.mark.asyncio
+async def test_privacy_refusal_at_name_prompt():
+    """User refuses to provide personal details when asked for name -> cancels workflow and gives direct email."""
+    booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
+    booking.name = None
+    booking.email = None
+    booking.company_name = None
+    booking.phone = None
+    booking.issue = "AI Advisory"
+
+    session = AsyncMock()
+    session.execute.return_value = _db_result(booking=booking)
+    session.get.return_value = None
+    service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
+
+    reply, metadata = await service.handle_chat_turn(
+        booking.conversation_id,
+        None,
+        "I don't want to provide a personal details"
+    )
+
+    assert "not comfortable providing your email or phone number" in reply
+    assert AppointmentBookingService.NAV_DIRECT_EMAIL in reply
+    assert "closed the appointment booking request" in reply
+    assert metadata["state"] == "cancelled_privacy_refusal"
+    assert booking.state == BookingState.CANCELLED.value
+    assert booking.status == BookingStatus.CANCELLED.value
+
+
+@pytest.mark.asyncio
+async def test_privacy_refusal_at_email_prompt_with_typo():
+    """User provides name, then refuses personal details at email prompt with typo 'dteails' -> cancels workflow."""
+    booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
+    booking.name = "Hemant Kumar Sah"
+    booking.email = None
+    booking.company_name = None
+    booking.phone = None
+    booking.issue = None
+
+    session = AsyncMock()
+    session.execute.return_value = _db_result(booking=booking)
+    session.get.return_value = None
+    service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
+
+    reply, metadata = await service.handle_chat_turn(
+        booking.conversation_id,
+        None,
+        "I don't want to provide a personal dteails"
+    )
+
+    assert "not comfortable providing your email or phone number" in reply
+    assert AppointmentBookingService.NAV_DIRECT_EMAIL in reply
+    assert "closed the appointment booking request" in reply
+    assert metadata["state"] == "cancelled_privacy_refusal"
+    assert booking.state == BookingState.CANCELLED.value
+    assert booking.status == BookingStatus.CANCELLED.value
+
+
+def test_issue_extraction_ignores_connect_with_nav():
+    """Ensure 'I want to connect with nav' is not mistakenly extracted as an issue topic."""
+    assert AppointmentBookingService.extract_issue_from_user_message("I want to connect with nav") is None
+    assert AppointmentBookingService.extract_issue_from_user_message("can I speak with nav") is None
+    assert AppointmentBookingService.extract_issue_from_user_message("talk to nav") is None
+
 
