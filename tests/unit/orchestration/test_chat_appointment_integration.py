@@ -415,20 +415,14 @@ async def test_booking_detail_collection_does_not_skip_company_name_and_maps_iss
     assert resp4.status == QAStatus.SUCCESS
     assert "phone" in resp4.answer.lower()
 
-    # Turn 5: Provide Phone -> Awaiting phone verification
-    req5 = QARequest(conversation_id=conv_id, session_id=sess_id, question="+12025550199")
-    resp5 = await orchestrator.answer(req5)
-    assert resp5.status == QAStatus.SUCCESS
-    assert "verify your mobile number" in resp5.answer.lower()
-    assert resp5.metadata["appointment_booking"]["state"] == "awaiting_phone_verification"
-
-    # Turn 6: Provide Verification Code -> Slots shown
+    # Turn 5: Provide Phone -> All details collected -> Availability fetched directly without OTP gate
     with patch("app.booking.service.GoogleCalendarProvider.get_timezone", return_value="UTC"), \
          patch("app.booking.service.GoogleCalendarProvider.get_busy_periods", return_value=[]):
-        req6 = QARequest(conversation_id=conv_id, session_id=sess_id, question="123456")
-        resp6 = await orchestrator.answer(req6)
-        assert resp6.status == QAStatus.SUCCESS
-        assert resp6.metadata["appointment_booking"]["state"] == "slots_shown"
+        req5 = QARequest(conversation_id=conv_id, session_id=sess_id, question="+12025550199")
+        resp5 = await orchestrator.answer(req5)
+        assert resp5.status == QAStatus.SUCCESS
+        assert resp5.metadata["appointment_booking"]["state"] == "slots_shown"
+
 
     # Verify final booking state in database
     await db_session.refresh(booking)
@@ -576,4 +570,202 @@ async def test_booking_intake_privacy_refusal_cancels_and_provides_direct_email(
     assert booking.status == BookingStatus.CANCELLED.value
 
 
+@pytest.mark.asyncio
+async def test_call_nav_collects_context_before_personal_details(db_session):
+    """When a user asks to call nav with no prior context, the bot confirms booking,
 
+    then collects the context/reason ('What would you like to discuss with Nav?') first
+    instead of treating 'I want to call nav' as the topic.
+    """
+    orchestrator = ConversationQAOrchestrator(db_session)
+    session_res = await orchestrator.guest_session_service.resolve(None)
+    sess_id = session_res.session_id
+
+    # Turn 1: User asks to call Nav without context
+    resp1 = await orchestrator.answer(QARequest(
+        session_id=sess_id,
+        question="I want to call nav"
+    ))
+    assert ("Would you like to book an appointment with Nav?" in resp1.answer or "Would you like me to help you book an appointment with Nav" in resp1.answer)
+    assert "regarding I want to call nav" not in resp1.answer
+    conv_id = resp1.conversation_id
+
+
+    # Turn 2: User says yes -> Bot asks for context/reason for meeting first
+    resp2 = await orchestrator.answer(QARequest(
+        conversation_id=conv_id,
+        session_id=sess_id,
+        question="yes"
+    ))
+    assert resp2.status == QAStatus.SUCCESS
+    assert "regarding I want to call nav" not in resp2.answer
+    assert "What would you like to discuss with Nav?" in resp2.answer
+    assert "the reason for your meeting" in resp2.answer
+
+    # Turn 3: User provides the context/topic
+    resp3 = await orchestrator.answer(QARequest(
+        conversation_id=conv_id,
+        session_id=sess_id,
+        question="Enterprise AI architecture and cloud migration"
+    ))
+    assert resp3.status == QAStatus.SUCCESS
+    assert "May I have your full name?" in resp3.answer
+
+    # Turn 4: User provides name
+    resp4 = await orchestrator.answer(QARequest(
+        conversation_id=conv_id,
+        session_id=sess_id,
+        question="Hemant Kumar Sah"
+    ))
+    assert resp4.status == QAStatus.SUCCESS
+    assert "What email address should I use for the calendar invitation?" in resp4.answer
+
+    # Turn 5: User provides email
+    resp5 = await orchestrator.answer(QARequest(
+        conversation_id=conv_id,
+        session_id=sess_id,
+        question="hsah5116@gmail.com"
+    ))
+    assert resp5.status == QAStatus.SUCCESS
+    assert "What is your company or organization called?" in resp5.answer
+
+    # Turn 6: User provides company
+    resp6 = await orchestrator.answer(QARequest(
+        conversation_id=conv_id,
+        session_id=sess_id,
+        question="XYZ pvt ltd"
+    ))
+    assert resp6.status == QAStatus.SUCCESS
+    assert "What phone number can Nav use to reach you?" in resp6.answer
+
+    # Turn 7: User provides phone -> OTP is removed! Slots directly shown
+    with patch("app.booking.service.GoogleCalendarProvider.get_timezone", return_value="UTC"), \
+         patch("app.booking.service.GoogleCalendarProvider.get_busy_periods", return_value=[]):
+        resp7 = await orchestrator.answer(QARequest(
+            conversation_id=conv_id,
+            session_id=sess_id,
+            question="+916294031626"
+        ))
+        assert resp7.status == QAStatus.SUCCESS
+        assert resp7.metadata["appointment_booking"]["state"] == "slots_shown"
+        assert "verify your mobile number" not in resp7.answer.lower()
+        assert "currently available times" in resp7.answer.lower()
+
+
+@pytest.mark.asyncio
+async def test_natural_contact_phrasings_and_answer_retention(db_session):
+    """Test natural language contact requests (call the nav, speak to him, get on a call),
+
+    capturing the user's answer across turns as the meeting topic, and advancing without repeating questions.
+    """
+    orchestrator = ConversationQAOrchestrator(db_session)
+    session_res = await orchestrator.guest_session_service.resolve(None)
+    sess_id = session_res.session_id
+
+    # 1. "I want to call the Nav" triggers appointment offer
+    resp1 = await orchestrator.answer(QARequest(
+        session_id=sess_id,
+        question="I want to call the Nav"
+    ))
+    assert resp1.status == QAStatus.SUCCESS
+    assert ("Would you like me to help you book an appointment with Nav" in resp1.answer
+            or "Would you like to book an appointment with Nav" in resp1.answer)
+    conv_id = resp1.conversation_id
+
+    # 2. User answers with their topic: "I want to integrate AI in business"
+    # Ivan must capture this as the reason and immediately advance to asking for Name (NO repetition!)
+    resp2 = await orchestrator.answer(QARequest(
+        conversation_id=conv_id,
+        session_id=sess_id,
+        question="I want to integrate AI in business"
+    ))
+    assert resp2.status == QAStatus.SUCCESS
+    assert "May I have your full name?" in resp2.answer
+    assert "What would you like to discuss" not in resp2.answer
+    assert resp2.metadata["appointment_booking"]["state"] == "collecting_details"
+    assert resp2.metadata["appointment_booking"]["missing_fields"] == ["name", "email", "company_name", "phone"]
+
+    # 3. User provides Name -> advances to Email
+    resp3 = await orchestrator.answer(QARequest(
+        conversation_id=conv_id,
+        session_id=sess_id,
+        question="Vijay Sharma"
+    ))
+    assert resp3.status == QAStatus.SUCCESS
+    assert "What email address should I use for the calendar invitation?" in resp3.answer
+
+    # 4. User provides Email -> advances to Company
+    resp4 = await orchestrator.answer(QARequest(
+        conversation_id=conv_id,
+        session_id=sess_id,
+        question="vijay@example.com"
+    ))
+    assert resp4.status == QAStatus.SUCCESS
+    assert "What is your company or organization called?" in resp4.answer
+
+    # 5. User provides Company -> advances to Phone
+    resp5 = await orchestrator.answer(QARequest(
+        conversation_id=conv_id,
+        session_id=sess_id,
+        question="TechCorp Ltd"
+    ))
+    assert resp5.status == QAStatus.SUCCESS
+    assert "What phone number can Nav use to reach you?" in resp5.answer
+
+    # 6. User provides Phone -> directly fetches slots without OTP!
+    with patch("app.booking.service.GoogleCalendarProvider.get_timezone", return_value="UTC"), \
+         patch("app.booking.service.GoogleCalendarProvider.get_busy_periods", return_value=[]):
+        resp6 = await orchestrator.answer(QARequest(
+            conversation_id=conv_id,
+            session_id=sess_id,
+            question="+14155552671"
+        ))
+        assert resp6.status == QAStatus.SUCCESS
+        assert resp6.metadata["appointment_booking"]["state"] == "slots_shown"
+        assert "currently available times" in resp6.answer.lower()
+        assert "verify your mobile number" not in resp6.answer.lower()
+
+
+@pytest.mark.asyncio
+async def test_natural_contact_variations_recognition(db_session):
+    """Verify variations like 'Can I get on a call with Nav?' and 'I need to speak to him'
+
+    trigger appointment confirmation, while general questions do not.
+    """
+    orchestrator = ConversationQAOrchestrator(db_session)
+    session_res = await orchestrator.guest_session_service.resolve(None)
+    sess_id = session_res.session_id
+
+    # "Can I get on a call with Nav?"
+    r1 = await orchestrator.answer(QARequest(
+        session_id=sess_id,
+        question="Can I get on a call with Nav?"
+    ))
+    assert ("Would you like me to help you book an appointment with Nav" in r1.answer
+            or "Would you like to book an appointment with Nav" in r1.answer)
+
+    # "I need to speak to him."
+    r2 = await orchestrator.answer(QARequest(
+        session_id=sess_id,
+        question="I need to speak to him."
+    ))
+    assert ("Would you like me to help you book an appointment with Nav" in r2.answer
+            or "Would you like to book an appointment with Nav" in r2.answer)
+
+    # General question about Nav does NOT trigger appointment booking
+    with patch.object(orchestrator, "_retrieve") as mock_ret, \
+         patch.object(orchestrator, "_generate_response") as mock_gen, \
+         patch.object(orchestrator, "_validate_response") as mock_val:
+        from app.retrieval.schemas import RetrievalResult
+        from app.response.schemas import ResponseGenerationResult
+        from app.response_validation.schemas import ValidationResult, ValidationStatus
+        mock_ret.return_value = RetrievalResult(query="Nav background", evidence=[], total_found=0)
+        mock_gen.return_value = ResponseGenerationResult(response="Nav is an enterprise AI strategist.", model="gpt-4o-mini", finish_reason="stop")
+        mock_val.return_value = ValidationResult(status=ValidationStatus.PASS)
+
+        r3 = await orchestrator.answer(QARequest(
+            session_id=sess_id,
+            question="What is Nav's background?"
+        ))
+        assert "Would you like to book an appointment" not in r3.answer
+        assert "Would you like me to help you book" not in r3.answer

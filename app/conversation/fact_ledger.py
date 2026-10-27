@@ -437,8 +437,18 @@ def extract_facts_from_message(
     name_m = re.search(r"\b(?:my name is|call me|i am|i'm)\s+([A-Z][A-Za-z'’-]*(?:\s+[A-Z][A-Za-z'’-]*){0,2})", message, re.IGNORECASE)
     if name_m and "name" not in seen_keys:
         cand = name_m.group(1).strip()
-        first_w = cand.lower().split()[0] if cand.split() else ""
-        if first_w not in ("not", "no", "never", "just", "so", "very", "really", "also", "none") and not _is_hypothetical_or_conditional(message, name_m.start(), name_m.end()):
+        words = cand.lower().split()
+        first_w = words[0] if words else ""
+        from app.conversation.user_memory import _INVALID_NAME_WORDS
+        if (
+            first_w not in ("not", "no", "never", "just", "so", "very", "really", "also", "none")
+            and not _INVALID_NAME_WORDS.search(cand)
+            and not any(w.endswith("ing") for w in words)
+            and not any(w in ("a", "an", "the", "in", "on", "at", "for", "to", "of", "with", "so", "you", "me") for w in words)
+            and len(words) >= 1
+            and len(cand) >= 2
+            and not _is_hypothetical_or_conditional(message, name_m.start(), name_m.end())
+        ):
             seen_spans.append((name_m.start(), name_m.end()))
             facts.append(ConversationFact(
                 conversation_id=conversation_id,

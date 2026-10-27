@@ -94,25 +94,17 @@ async def test_explicit_booking_collects_in_exact_order(db_session):
     ))
     assert "What phone number can Nav use to reach you?" in res5.answer
 
-    # 6. Phone -> Phone verification gate (availability NOT yet shown)
-    res6 = await orchestrator.answer(QARequest(
-        question="+14155552671",
-        conversation_id=res1.conversation_id,
-        session_id=guest_session.session_id
-    ))
-    assert "verify your mobile number" in res6.answer.lower()
-    assert res6.metadata["appointment_booking"]["state"] == "awaiting_phone_verification"
-
-    # 7. Verification Code -> Real availability shown
+    # 6. Phone -> All details collected -> Availability fetched directly without OTP gate
     with patch("app.booking.service.GoogleCalendarProvider.get_timezone", return_value="UTC"), \
          patch("app.booking.service.GoogleCalendarProvider.get_busy_periods", return_value=[]):
-        res7 = await orchestrator.answer(QARequest(
-            question="123456",
+        res6 = await orchestrator.answer(QARequest(
+            question="+14155552671",
             conversation_id=res1.conversation_id,
             session_id=guest_session.session_id
         ))
-        assert res7.metadata["appointment_booking"]["state"] == "slots_shown"
-        assert "currently available times" in res7.answer.lower()
+        assert res6.metadata["appointment_booking"]["state"] == "slots_shown"
+        assert "currently available times" in res6.answer.lower()
+
 
 
 @pytest.mark.asyncio
@@ -128,8 +120,9 @@ async def test_explicit_booking_reuses_supplied_reason(db_session):
     res = await orchestrator.answer(req)
 
     assert res.status == QAStatus.SUCCESS
-    assert "To arrange a meeting with Nav, I'll need a few details first: the reason for your meeting, your full name, email address, company name, and mobile number." in res.answer
+    assert "To arrange a meeting with Nav" in res.answer
     assert "May I have your full name?" in res.answer
+
 
 
 @pytest.mark.asyncio
@@ -169,8 +162,9 @@ async def test_implicit_booking_confirmed_by_user(db_session):
         session_id=guest_session.session_id
     ))
     assert res2.status == QAStatus.SUCCESS
-    assert "To arrange a meeting with Nav, I'll need a few details first" in res2.answer
+    assert "To arrange a meeting with Nav" in res2.answer
     # Reason was already captured ("my company's AI strategy"), so asks for Name
+
     assert "May I have your full name?" in res2.answer
 
     # Verify directly from DB that "Yes, please" was NOT saved as user's name

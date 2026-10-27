@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from app.booking.calendar import CalendarError
 from app.booking.schemas import (
     AppointmentAvailability,
     AppointmentSlot,
@@ -580,7 +581,7 @@ async def test_scenario_d_off_topic_message_during_booking_preserves_workflow():
 
 @pytest.mark.asyncio
 async def test_scenario_e_phone_verification_gate_blocks_availability():
-    """Scenario E: Availability is NOT shown when all 5 details are provided but phone is not verified."""
+    """Scenario E: Availability is directly shown when all 5 details are provided without OTP verification gate."""
     booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
     booking.name = "Diana Prince"
     booking.email = "diana@themyscira.org"
@@ -590,28 +591,40 @@ async def test_scenario_e_phone_verification_gate_blocks_availability():
 
     session = AsyncMock()
     session.execute.return_value = _db_result(booking=booking)
-    session.get.return_value = None
+    session.get.side_effect = lambda model, _key: (
+        SimpleNamespace(
+            id=booking.conversation_id,
+            session_id="test-session",
+            owner_session_hash=hash_session_token("test-session"),
+            conv_metadata={}
+        )
+        if model is ConversationModel
+        else SimpleNamespace(
+            token_hash=hash_session_token("test-session"),
+            expires_at=datetime.now(timezone.utc) + timedelta(days=1)
+        )
+    )
     calendar = FakeCalendar()
     service = AppointmentBookingService(session, calendar_provider=calendar)
 
-    # Provide phone number
+
+    # Provide phone number -> All details collected -> Shows slots directly without OTP gate
     reply, metadata = await service.handle_chat_turn(
         booking.conversation_id,
         None,
         "+14155552671"
     )
 
-    assert "verify your mobile number" in reply.lower()
-    assert metadata["state"] == "awaiting_phone_verification"
-    assert metadata.get("phone_verified") is False
-    assert booking.state == BookingState.READY_FOR_AVAILABILITY.value
-    # No calendar events or availability exposed
-    assert "currently available times" not in reply.lower()
+    assert metadata["state"] == "slots_shown"
+    assert metadata.get("phone_verified") is not True
+    assert booking.state == BookingState.SLOTS_SHOWN.value
+    assert "currently available times" in reply.lower()
+
 
 
 @pytest.mark.asyncio
-async def test_scenario_e_phone_verification_succeeds_shows_slots():
-    """Scenario E: After phone verification succeeds, real availability is fetched and slots shown."""
+async def test_scenario_e_ready_for_availability_fetches_and_shows_slots_without_otp():
+    """Scenario E: When booking is ready for availability, real availability is fetched and slots shown without OTP gate."""
     booking = _booking(state=BookingState.READY_FOR_AVAILABILITY.value)
     booking.name = "Diana Prince"
     booking.email = "diana@themyscira.org"
@@ -633,7 +646,7 @@ async def test_scenario_e_phone_verification_succeeds_shows_slots():
             id=booking.conversation_id,
             session_id="test-session",
             owner_session_hash=hash_session_token("test-session"),
-            conv_metadata={}
+            conv_metadata={"phone_verified": False}
         )
         if model is ConversationModel
         else SimpleNamespace(
@@ -645,18 +658,64 @@ async def test_scenario_e_phone_verification_succeeds_shows_slots():
     calendar = FakeCalendar()
     service = AppointmentBookingService(session, calendar_provider=calendar)
 
-    # User enters verification code
+    # Any ordinary user message triggers availability lookup; phone_verified=False does not block it
     reply, metadata = await service.handle_chat_turn(
         booking.conversation_id,
         None,
-        "123456"
+        "show me available times"
     )
 
     assert metadata["state"] == "slots_shown"
-    assert metadata["phone_verified"] is True
+    assert metadata.get("phone_verified") is not True
     assert booking.state == BookingState.SLOTS_SHOWN.value
     assert "currently available times" in reply.lower()
     assert "If you want earlier options, I can also check the Nav team calendar." in reply
+
+
+@pytest.mark.asyncio
+async def test_calendar_error_handled_without_misreporting_as_otp():
+    """CalendarError produces safe fallback and is not misclassified as OTP failure."""
+    booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
+    booking.name = "Diana Prince"
+    booking.email = "diana@themyscira.org"
+    booking.company_name = "Themyscira Embassy"
+    booking.phone = None
+    booking.issue = "Global AI ethics"
+
+    session = AsyncMock()
+    session.execute.return_value = _db_result(booking=booking)
+    session.get.side_effect = lambda model, _key: (
+        SimpleNamespace(
+            id=booking.conversation_id,
+            session_id="test-session",
+            owner_session_hash=hash_session_token("test-session"),
+            conv_metadata={}
+        )
+        if model is ConversationModel
+        else SimpleNamespace(
+            token_hash=hash_session_token("test-session"),
+            expires_at=datetime.now(timezone.utc) + timedelta(days=1)
+        )
+    )
+
+    class FailingCalendar:
+        def get_timezone(self):
+            raise CalendarError("Calendar service down")
+        def get_busy_periods(self, start, end):
+            raise CalendarError("Calendar service down")
+
+    service = AppointmentBookingService(session, calendar_provider=FailingCalendar())
+
+    reply, metadata = await service.handle_chat_turn(
+        booking.conversation_id,
+        None,
+        "+14155552671"
+    )
+
+    assert metadata["state"] == "calendar_unavailable"
+    assert "couldn’t check the live calendar" in reply
+    assert "verification" not in reply.lower()
+    assert "otp" not in reply.lower()
 
 
 @pytest.mark.asyncio
@@ -718,9 +777,21 @@ async def test_privacy_refusal_at_email_prompt_with_typo():
 
 
 def test_issue_extraction_ignores_connect_with_nav():
-    """Ensure 'I want to connect with nav' is not mistakenly extracted as an issue topic."""
+    """Ensure 'I want to connect with nav' and 'I want to call nav' are not mistakenly extracted as an issue topic."""
     assert AppointmentBookingService.extract_issue_from_user_message("I want to connect with nav") is None
+    assert AppointmentBookingService.extract_issue_from_user_message("I want to call nav") is None
+    assert AppointmentBookingService.extract_issue_from_user_message("call nav") is None
     assert AppointmentBookingService.extract_issue_from_user_message("can I speak with nav") is None
     assert AppointmentBookingService.extract_issue_from_user_message("talk to nav") is None
+    assert AppointmentBookingService.extract_issue_from_user_message("reach out to nav") is None
+
+    assert AppointmentBookingService.is_pure_contact_request("I want to call nav") is True
+    assert AppointmentBookingService.is_pure_contact_request("I want to connect with nav") is True
+    assert AppointmentBookingService.is_pure_contact_request("call nav") is True
+    assert AppointmentBookingService.is_pure_contact_request("Would you like to book an appointment with Nav?") is True
+    # Substantive business topics should NOT be pure contact requests
+    assert AppointmentBookingService.is_pure_contact_request("I want to discuss AI strategy with Nav") is False
+    assert AppointmentBookingService.is_pure_contact_request("We need help with cloud migration") is False
+
 
 

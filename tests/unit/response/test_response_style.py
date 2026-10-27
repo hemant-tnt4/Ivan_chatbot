@@ -115,9 +115,9 @@ def test_scenario_6_knowledge_base_grounding_preserves_qualifications(canonical_
 
 
 def test_scenario_7_booking_and_verification_rules_remain_intact(canonical_prompt):
-    """Scenario 7: Mandatory appointment booking and OTP verification rules remain strictly intact."""
-    assert "Do NOT check, retrieve, calculate, preview, or expose ANY availability, or call Appointment Booking, until required information AND phone verification are complete" in canonical_prompt
-    assert "enter BOOKING STATE only after Problem/Reason → Name → Email → Company → Phone → Verification are ALL complete" in canonical_prompt
+    """Scenario 7: Mandatory appointment booking and detail collection rules remain strictly intact."""
+    assert "Do NOT check, retrieve, calculate, preview, or expose ANY availability, or call Appointment Booking, until required information is complete" in canonical_prompt
+    assert "enter BOOKING STATE only after Problem/Reason → Name → Email → Company → Phone are ALL complete" in canonical_prompt
     assert "If you want earlier options, I can also check the Nav team calendar." in canonical_prompt
 
 

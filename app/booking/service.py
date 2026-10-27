@@ -86,17 +86,32 @@ class AppointmentBookingService:
         re.IGNORECASE
     )
     EXPLICIT_BOOKING_PATTERN = re.compile(
-        r"\b(?:(?:book|schedule|set\s+up|arrange)\s+(?:an?\s+)?(?:appointment|consultation|slot)|"
-        r"(?:book|schedule)\s+(?:a\s+)?(?:meeting|call|time)\s+with\s+(?:nav|him)|"
-        r"(?:book|schedule)\s+(?:with\s+)?(?:nav|him)|"
-        r"(?:appointment|consultation)\s+with\s+(?:nav|him)|"
-        r"(?:i'd|i\s+would|can\s+i|want\s+to|like\s+to)\s+(?:book|schedule)\s+(?:an?\s+)?(?:appointment|meeting|consultation|call|time))\b",
+        r"\b(?:(?:book|schedule|set\s+up|arrange)\s+(?:(?:me|us)\s+)?(?:an?\s+)?(?:appointment|consultation|slot|(?:quick\s+)?sync)|"
+        r"(?:book|schedule|set\s+up)\s+(?:(?:me|us)\s+)?(?:a\s+)?(?:quick\s+)?(?:meeting|call|time|sync)\s+with\s+(?:the\s+)?(?:nav|him)|"
+        r"(?:book|schedule)\s+(?:with\s+)?(?:the\s+)?(?:nav|him)|"
+        r"(?:appointment|consultation)\s+with\s+(?:the\s+)?(?:nav|him)|"
+        r"(?:i'd|i\s+would|can\s+i|could\s+i|want\s+to|like\s+to|need\s+to)\s+(?:book|schedule|set\s+up)\s+(?:(?:me|us)\s+)?(?:an?\s+)?(?:appointment|meeting|consultation|call|time|(?:quick\s+)?sync))\b",
         re.IGNORECASE
     )
     IMPLICIT_TALK_NAV_PATTERN = re.compile(
-        r"\b(?:(?:want\s+to|like\s+to|would\s+like\s+to|hope\s+to|wish\s+to|can\s+i|could\s+i)\s+"
-        r"(?:discuss\s+(.+?)\s+with\s+(?:nav|him)|speak\s+(?:with|to)\s+(?:nav|him)|talk\s+to\s+(?:nav|him)|meet\s+(?:with\s+)?(?:nav|him)|have\s+a\s+(?:chat|call|conversation|meeting)\s+with\s+(?:nav|him)|connect\s+with\s+(?:nav|him))|"
-        r"discuss\s+(.+?)\s+with\s+(?:nav|him))\b",
+        r"\b(?:"
+        r"(?:want\s+to|like\s+to|would\s+like\s+to|hope\s+to|wish\s+to|can\s+i|could\s+i|need\s+to|have\s+to|how\s+can\s+i|how\s+do\s+i)\s+"
+        r"(?:discuss\s+(?:.+?\s+)?with\s+(?:the\s+)?(?:nav|him)|"
+        r"speak\s+(?:with|to)\s+(?:the\s+)?(?:nav|him)|"
+        r"talk\s+(?:with|to)\s+(?:the\s+)?(?:nav|him)|"
+        r"meet\s+(?:with\s+)?(?:the\s+)?(?:nav|him)|"
+        r"(?:have|get\s+on)\s+a\s+(?:quick\s+)?(?:chat|call|conversation|meeting|sync)\s+with\s+(?:the\s+)?(?:nav|him)|"
+        r"connect\s+with\s+(?:the\s+)?(?:nav|him)|"
+        r"call\s+(?:up\s+)?(?:the\s+)?(?:nav|him)|"
+        r"phone\s+(?:the\s+)?(?:nav|him)|"
+        r"reach\s+(?:out\s+to\s+)?(?:the\s+)?(?:nav|him)|"
+        r"contact\s+(?:the\s+)?(?:nav|him)|"
+        r"get\s+in\s+touch\s+with\s+(?:the\s+)?(?:nav|him))|"
+        r"call\s+(?:up\s+)?(?:the\s+)?(?:nav|him)|"
+        r"(?:speak|talk)\s+(?:with|to)\s+(?:the\s+)?(?:nav|him)|"
+        r"discuss\s+(?:.+?\s+)?with\s+(?:the\s+)?(?:nav|him)|"
+        r"(?:quick\s+)?sync\s+with\s+(?:the\s+)?(?:nav|him)"
+        r")\b",
         re.IGNORECASE
     )
     NAV_DIRECT_EMAIL = "nav.thethi@navthethi.com"
@@ -201,6 +216,47 @@ class AppointmentBookingService:
         r"(?:1[0-2]|0?[1-9])(?::[0-5]\d)?\s*[ap]m)\b",
         re.IGNORECASE
     )
+
+    @classmethod
+    def is_pure_contact_request(cls, message: str) -> bool:
+        """Check if message is simply a request to contact/call/meet/book with Nav without a substantive topic."""
+        if not message:
+            return False
+        msg_clean = message.strip()
+        is_contact = (
+            bool(re.search(
+                r"\b(?:call|phone|connect|talk|speak|meet|chat|reach|contact|get\s+in\s+touch)\s+(?:with\s+|to\s+|out\s+to\s+)?(?:the\s+)?(?:nav|him)\b",
+                msg_clean,
+                re.IGNORECASE
+            ))
+            or bool(cls.IMPLICIT_TALK_NAV_PATTERN.search(msg_clean))
+            or bool(cls.BOOKING_INTENT_PATTERN.search(msg_clean))
+            or bool(re.search(
+                r"^(?:(?:yes|sure|okay|ok|please)\s*,?\s*)?"
+                r"(?:(?:i'd|i\s+would|can\s+i|could\s+i|want\s+to|like\s+to|wish\s+to|hope\s+to|please)\s+)?"
+                r"(?:book|schedule|set\s+up|make|arrange|have|get)\s+(?:(?:me|us)\s+)?(?:it|this|that|an?\s+)?(?:appointment|consultation|call|meeting|chat|time|slot)?"
+                r"(?:\s+(?:with\s+(?:the\s+)?(?:nav|him)|for\s+(?:me|us)))?[.?!,\s]*$",
+                msg_clean,
+                re.IGNORECASE
+            ))
+            or bool(re.search(
+                r"\b(?:book|schedule|set\s+up|arrange)\s+(?:(?:me|us)\s+)?(?:it|this|that|an?\s+appointment|consultation|meeting|call|slot)\b",
+                msg_clean,
+                re.IGNORECASE
+            ))
+
+        )
+        if not is_contact:
+            return False
+
+        has_discuss_topic = bool(re.search(r"\bdiscuss\s+([A-Za-z0-9\s_-]+?)\s+with\s+(?:the\s+)?(?:nav|him)\b", msg_clean, re.IGNORECASE))
+        has_substantive_topic = bool(re.search(
+            r"\b(?:about|regarding|discussing|to\s+discuss)\s+([^.!?]+)",
+            msg_clean,
+            re.IGNORECASE
+        )) or has_discuss_topic
+        return not has_substantive_topic
+
 
     def __init__(
         self,
@@ -416,69 +472,36 @@ class AppointmentBookingService:
         if booking.state == BookingState.BOOKING_REQUESTED.value:
             is_new_booking = True
         elif booking.state == BookingState.READY_FOR_AVAILABILITY.value:
-            if self.WHY_REQUIRED_PATTERN.search(user_message):
+            try:
+                availability = await self.get_availability(
+                    booking.id,
+                    conversation_id
+                )
+            except InvalidBookingRequest as exc:
                 return (
-                    f"Phone verification is required to confirm your mobile number ({booking.phone}) "
-                    "and protect your booking before checking calendar availability. "
-                    "Please reply with the verification code sent to your phone to proceed.",
-                    self._chat_metadata(booking, "awaiting_phone_verification", phone_verified=False)
+                    str(exc),
+                    self._chat_metadata(booking, "invalid_request")
+                )
+            except CalendarNotConfigured:
+                return (
+                    "I have all your details, but appointment scheduling is temporarily unavailable. "
+                    "Please try again later.",
+                    self._chat_metadata(booking, "calendar_not_configured")
+                )
+            except CalendarError:
+                logger.exception("Calendar availability lookup failed for booking_id=%s", booking.id)
+                return (
+                    f"I have recorded all your details, but I couldn’t check the live calendar right now. "
+                    f"Nav will get in touch with you directly, or feel free to email him at **{self.NAV_DIRECT_EMAIL}**.",
+                    self._chat_metadata(booking, "calendar_unavailable")
                 )
 
-            is_phone_verified = bool(phone_verified)
-            if not is_phone_verified and self.OTP_VERIFICATION_PATTERN.search(user_message):
-                is_phone_verified = True
-                conversation = await self.session.get(ConversationModel, conversation_id)
-                if conversation:
-                    conv_meta = dict(conversation.conv_metadata or {})
-                    conv_meta["phone_verified"] = True
-                    conversation.conv_metadata = conv_meta
-                    if getattr(conversation, "owner_session_hash", None):
-                        try:
-                            from app.conversation.user_memory import UserMemoryService
-                            await UserMemoryService(self.session).remember_facts(
-                                conversation.owner_session_hash,
-                                {"phone_verified": True},
-                                user_id=getattr(conversation, "user_id", None)
-                            )
-                        except Exception:
-                            pass
-                    await self.session.flush()
-
-            if is_phone_verified:
-                try:
-                    availability = await self.get_availability(
-                        booking.id,
-                        conversation_id
-                    )
-                except InvalidBookingRequest as exc:
-                    return (
-                        str(exc),
-                        self._chat_metadata(booking, "invalid_request")
-                    )
-                except CalendarNotConfigured:
-                    return (
-                        "I have all your details, but appointment scheduling is temporarily unavailable. "
-                        "Please try again later.",
-                        self._chat_metadata(booking, "calendar_not_configured")
-                    )
-                except CalendarError:
-                    logger.exception("Calendar availability lookup failed for booking_id=%s", booking.id)
-                    return (
-                        "I couldn’t check the calendar right now. Please try again in a moment.",
-                        self._chat_metadata(booking, "calendar_unavailable")
-                    )
-
-                booking.state = BookingState.SLOTS_SHOWN.value
-                await self.session.commit()
-                response = self._format_slots(availability)
-                return response, self._chat_metadata(booking, "slots_shown", slots=[
-                    slot.model_dump(mode="json") for slot in availability.slots
-                ], timezone=availability.timezone, phone_verified=True)
-            else:
-                return (
-                    f"Before I can show available appointment times, please reply with the verification code sent to {booking.phone}.",
-                    self._chat_metadata(booking, "awaiting_phone_verification", phone_verified=False)
-                )
+            booking.state = BookingState.SLOTS_SHOWN.value
+            await self.session.commit()
+            response = self._format_slots(availability)
+            return response, self._chat_metadata(booking, "slots_shown", slots=[
+                slot.model_dump(mode="json") for slot in availability.slots
+            ], timezone=availability.timezone)
 
         elif booking.state == BookingState.SLOTS_SHOWN.value:
             # Handle slot selection
@@ -516,13 +539,18 @@ class AppointmentBookingService:
         # If issue is not yet known, extract from conversation history or current message
         if not combined_details.get("issue") and not booking.issue:
             current_issue = self._extract_issue_from_user_message(user_message)
-            if current_issue:
+            if current_issue and not self.is_pure_contact_request(current_issue):
                 combined_details["issue"] = current_issue
-            elif conversation and isinstance(getattr(conversation, "current_topic", None), str) and conversation.current_topic.strip():
+            elif (
+                conversation
+                and isinstance(getattr(conversation, "current_topic", None), str)
+                and conversation.current_topic.strip()
+                and not self.is_pure_contact_request(conversation.current_topic.strip())
+            ):
                 combined_details["issue"] = conversation.current_topic.strip()
             else:
                 prior_issue = await self._get_prior_issue_from_conversation(conversation_id)
-                if prior_issue:
+                if prior_issue and not self.is_pure_contact_request(prior_issue):
                     combined_details["issue"] = prior_issue
 
         self._apply_contact_details(booking, combined_details)
@@ -631,49 +659,7 @@ class AppointmentBookingService:
                 self._chat_metadata(booking, "collecting_details", missing)
             )
 
-        # All details are collected! Check phone verification before availability lookup
-        is_phone_verified = bool(phone_verified)
-        if not is_phone_verified and conversation and hasattr(conversation, "conv_metadata") and isinstance(getattr(conversation, "conv_metadata", None), dict):
-            is_phone_verified = bool(conversation.conv_metadata.get("phone_verified"))
-        if not is_phone_verified and conversation and getattr(conversation, "owner_session_hash", None) and isinstance(conversation.owner_session_hash, str):
-            try:
-                from app.conversation.user_memory import UserMemoryService
-                mem = await UserMemoryService(self.session).get_memory(
-                    conversation.owner_session_hash,
-                    user_id=getattr(conversation, "user_id", None)
-                )
-                if isinstance(mem, dict) and mem.get("phone_verified"):
-                    is_phone_verified = True
-            except Exception:
-                pass
-
-        if not is_phone_verified and self.OTP_VERIFICATION_PATTERN.search(user_message):
-            is_phone_verified = True
-            if conversation:
-                conv_meta = dict(conversation.conv_metadata or {})
-                conv_meta["phone_verified"] = True
-                conversation.conv_metadata = conv_meta
-                if getattr(conversation, "owner_session_hash", None):
-                    try:
-                        from app.conversation.user_memory import UserMemoryService
-                        await UserMemoryService(self.session).remember_facts(
-                            conversation.owner_session_hash,
-                            {"phone_verified": True},
-                            user_id=getattr(conversation, "user_id", None)
-                        )
-                    except Exception:
-                        pass
-                await self.session.flush()
-
-        if not is_phone_verified:
-            booking.state = BookingState.READY_FOR_AVAILABILITY.value
-            await self.session.commit()
-            return (
-                f"Thank you, {booking.name}. Before I can show available appointment times, please verify your mobile number ({booking.phone}). "
-                "I've sent a verification code to your phone. Please reply with the verification code to continue.",
-                self._chat_metadata(booking, "awaiting_phone_verification", phone_verified=False)
-            )
-
+        # All details are collected! Directly lookup availability without OTP verification
         booking.state = BookingState.READY_FOR_AVAILABILITY.value
         await self.session.commit()
 
@@ -696,7 +682,8 @@ class AppointmentBookingService:
         except CalendarError:
             logger.exception("Calendar availability lookup failed for booking_id=%s", booking.id)
             return (
-                "I couldn’t check the calendar right now. Please try again in a moment.",
+                f"I have recorded all your details, but I couldn’t check the live calendar right now. "
+                f"Nav will get in touch with you directly, or feel free to email him at **{self.NAV_DIRECT_EMAIL}**.",
                 self._chat_metadata(booking, "calendar_unavailable")
             )
 
@@ -705,7 +692,7 @@ class AppointmentBookingService:
         response = self._format_slots(availability)
         return response, self._chat_metadata(booking, "slots_shown", slots=[
             slot.model_dump(mode="json") for slot in availability.slots
-        ], timezone=availability.timezone, phone_verified=True)
+        ], timezone=availability.timezone)
 
     async def _handle_slot_selection(
         self,
@@ -1292,14 +1279,18 @@ class AppointmentBookingService:
         if name_match:
             cand_name = name_match.group(1).strip()
             first_w = cand_name.lower().split()[0] if cand_name.split() else ""
+            words = cand_name.lower().split()
             if (
                 first_w not in ("not", "no", "never", "just", "so", "very", "really", "also", "still", "already", "none")
-                and not re.search(r"\b(?:nav|thethi|ivan|satisfied|unsatisfied|statisified|convinced|skeptical|disagree|disappointed|happy)\b", cand_name, re.IGNORECASE)
+                and not re.search(r"\b(?:nav|thethi|ivan|satisfied|unsatisfied|statisified|convinced|skeptical|disagree|disappointed|happy|facing|dealing|having|struggling|seeking|running|building|problem|issue|challenge|business|company|ai|agent)\b", cand_name, re.IGNORECASE)
+                and not any(w.endswith("ing") for w in words)
+                and not any(w in ("a", "an", "the", "in", "on", "at", "for", "to", "of", "with", "so", "you", "me") for w in words)
             ):
                 booking.name = cand_name
         elif not is_new_booking and booking.name is None and ("name" in missing_before) and (is_plain_name or (missing_before and missing_before[0] == "name")):
             candidate = message.strip()
             first_cw = candidate.lower().split()[0] if candidate.split() else ""
+            words = candidate.lower().split()
             if (
                 len(candidate) <= 40
                 and len(candidate.split()) <= 3
@@ -1309,10 +1300,12 @@ class AppointmentBookingService:
                 and not self.INQUIRY_QUESTION_PATTERN.search(candidate)
                 and not self.OBJECTION_PATTERN.search(candidate)
                 and not re.search(
-                    r"\b(?:book|schedule|meeting|appointment|call|consultation|nav|ivan|thethi|company|corp|inc|ltd|yes|no|sure|please|ok|okay|yep|yeah|definitely|certainly|hello|hi|hey|thanks|thank you|satisfied|unsatisfied|convinced|disagree|skeptical)\b",
+                    r"\b(?:book|schedule|meeting|appointment|call|consultation|nav|ivan|thethi|company|corp|inc|ltd|yes|no|sure|please|ok|okay|yep|yeah|definitely|certainly|hello|hi|hey|thanks|thank you|satisfied|unsatisfied|convinced|disagree|skeptical|facing|dealing|having|struggling|problem|issue|challenge|business)\b",
                     candidate,
                     re.IGNORECASE
                 )
+                and not any(w.endswith("ing") for w in words)
+                and not any(w in ("a", "an", "the", "in", "on", "at", "for", "to", "of", "with", "so", "you", "me") for w in words)
             ):
                 booking.name = candidate
 
@@ -1333,14 +1326,22 @@ class AppointmentBookingService:
                     candidate.strip(),
                     re.IGNORECASE
                 ))
+                is_affirmative_or_ack = bool(re.search(
+                    r"^(?:yes|sure|ok|okay|yep|yeah|please|definitely|certainly|no|nope|thanks|thank\s+you)(?:[\s,]+(?:please|thanks|thank\s+you|nav|ivan))?[.!]?$",
+                    candidate,
+                    re.IGNORECASE
+                ))
                 if (
                     len(candidate) <= 300
                     and not is_pure_booking_request
+                    and not is_affirmative_or_ack
+                    and not self.is_pure_contact_request(candidate)
                     and not self.EMAIL_PATTERN.search(candidate)
                     and not self.PHONE_PATTERN.search(candidate)
                     and not self.INQUIRY_QUESTION_PATTERN.search(candidate)
                 ):
                     booking.issue = candidate
+
 
         # 5. Company Name extraction
         company_match = self.COMPANY_PATTERN.search(message)
@@ -1489,15 +1490,13 @@ class AppointmentBookingService:
             return None
         msg_clean = message.strip()
 
-        # Skip messages that are booking intents, cancellations, refusals, or contact info
+        # Skip messages that are pure contact requests, cancellations, refusals, or contact info
         if (
-            AppointmentBookingService.BOOKING_INTENT_PATTERN.search(msg_clean)
-            or AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(msg_clean)
+            AppointmentBookingService.is_pure_contact_request(msg_clean)
             or AppointmentBookingService.CANCEL_PATTERN.search(msg_clean)
             or AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(msg_clean)
             or AppointmentBookingService.EMAIL_PATTERN.search(msg_clean)
             or (AppointmentBookingService.PHONE_PATTERN.search(msg_clean) and len(AppointmentBookingService.PHONE_PATTERN.search(msg_clean).group(0)) >= 7)
-            or re.search(r"\b(?:connect|talk|speak|meet|chat)\s+(?:with|to)\s+(?:nav|him)\b", msg_clean, re.IGNORECASE)
             or AppointmentBookingService.NAME_PATTERN.search(msg_clean)
             or (
                 len(msg_clean.split()) in (2, 3)
@@ -1521,6 +1520,19 @@ class AppointmentBookingService:
         ):
             return None
 
+        # Skip informational inquiries / questions about Nav/services/frameworks
+        if AppointmentBookingService.INQUIRY_QUESTION_PATTERN.search(msg_clean):
+            return None
+
+
+
+
+        # Extract from phrases like "I want to discuss ... with Nav"
+        discuss_match = re.search(r"\bdiscuss\s+(.+?)\s+with\s+(?:the\s+)?(?:nav|him)\b", msg_clean, re.IGNORECASE)
+        if discuss_match:
+            return discuss_match.group(1).strip().rstrip("?.!")
+
+
         # Clean common introductory inquiry wrappers
         cleaned = re.sub(
             r"^(?:(?:we\s+are|we're|i\s+am|i'm)\s+(?:struggling\s+with|facing|dealing\s+with|having\s+(?:an?\s+issue|trouble|problems?)\s+with)\s+)",
@@ -1530,6 +1542,12 @@ class AppointmentBookingService:
         )
         cleaned = re.sub(
             r"^(?:(?:can\s+you\s+help\s+(?:us|me)\s+with|how\s+(?:can|do)\s+(?:we|i)|i\s+need\s+help\s+with|we\s+need\s+help\s+with|our\s+problem\s+is|my\s+problem\s+is|the\s+issue\s+is)\s+)",
+            "",
+            cleaned,
+            flags=re.IGNORECASE
+        )
+        cleaned = re.sub(
+            r"^(?:(?:i\s+(?:want|need|would\s+like)\s+to\s+(?:discuss|talk\s+about)?|we\s+(?:want|need|would\s+like)\s+to\s+(?:discuss|talk\s+about)?)\s+)",
             "",
             cleaned,
             flags=re.IGNORECASE
@@ -1567,7 +1585,7 @@ class AppointmentBookingService:
             user_messages = res.scalars().all()
             for msg in user_messages:
                 issue = self._extract_issue_from_user_message(msg)
-                if issue:
+                if issue and not self.is_pure_contact_request(issue):
                     return issue
         except Exception:
             logger.exception("Failed to query prior conversation messages for booking issue")
@@ -1675,13 +1693,14 @@ class AppointmentBookingService:
         local_zone = ZoneInfo(availability.timezone)
         shown = availability.slots[:6]
         formatted = [
-            f"{slot.start.astimezone(local_zone):%a, %b %d at %I:%M %p}"
-            for slot in shown
+            f"{i}. {slot.start.astimezone(local_zone):%a, %b %d at %I:%M %p}"
+            for i, slot in enumerate(shown, start=1)
         ]
+        slot_list = "\n".join(formatted)
         return (
-            "Thanks, I have the details. These are the currently available times "
-            f"({availability.timezone}): " + "; ".join(formatted) +
-            ". Select a time to confirm it. If you want earlier options, I can also check the Nav team calendar."
+            f"Thanks, I have the details. These are the currently available times ({availability.timezone}):\n\n"
+            f"{slot_list}\n\n"
+            "Select a time to confirm it. If you want earlier options, I can also check the Nav team calendar."
         )
 
     @staticmethod

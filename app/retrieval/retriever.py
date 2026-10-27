@@ -680,10 +680,14 @@ class Retriever:
             "Germain St-Denis", "Greg Melia", "Rhona Bradshaw", "Scott Brinker",
             "Jaslyin Qiyu", "Dr. Jaslyin Qiyu", "Dr. Sal", "Hari Pudipeddi",
             "Corinna Zennig", "Kerry Chrapliwy", "Mike Foley", "Christelle El Metni",
-            "Ralph Vasami"
+            "Ralph Vasami", "Jason LeGunn", "Jason Lewood", "Jason Lagon"
         ]
 
         guest_aliases = {
+            "jason legunn": "Jason LeGunn",
+            "jason lewood": "Jason LeGunn",
+            "jason lagon": "Jason LeGunn",
+            "legunn": "Jason LeGunn",
             "hang yi lim": "Hong Yi Lim",
             "hang yi": "Hong Yi Lim",
             "hong yi lim": "Hong Yi Lim",

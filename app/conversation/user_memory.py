@@ -36,10 +36,15 @@ _PREFERENCE_PATTERN = re.compile(
 _INVALID_NAME_WORDS = re.compile(
     r"\b(?:"
     r"not|no|never|just|so|very|really|also|still|already|none|"
+    r"a|an|the|this|that|these|those|in|on|at|for|to|of|with|from|and|or|as|is|are|was|were|"
+    r"facing|dealing|having|struggling|seeking|running|building|leading|managing|"
+    r"experiencing|integrating|exploring|planning|spending|investing|solving|"
     r"satisfied|unsatisfied|statisified|convinced|unconvinced|skeptical|disagree|agree|"
     r"disappointed|happy|unhappy|sure|clear|confused|asking|wondering|trying|looking|"
     r"ready|interested|ivan|here|writing|reaching|schedule|booking|"
-    r"good|bad|fine|okay|ok|help|helping|working|talking|saying|thinking"
+    r"good|bad|fine|okay|ok|help|helping|working|talking|saying|thinking|"
+    r"problem|issue|challenge|business|company|ai|agent|operational|technology|system|process|"
+    r"curious|interested|wondering|nav|thethi"
     r")\b",
     re.IGNORECASE
 )
@@ -52,10 +57,15 @@ def extract_stable_user_facts(message: str) -> Dict[str, Any]:
     name = _NAME_PATTERN.search(message)
     if name:
         cand = name.group(1).strip()
-        first_word = cand.lower().split()[0] if cand.split() else ""
+        words = cand.lower().split()
+        first_word = words[0] if words else ""
         if (
             first_word not in ("not", "no", "never", "just", "so", "very", "really", "also", "still", "already", "none")
             and not _INVALID_NAME_WORDS.search(cand)
+            and not any(w.endswith("ing") for w in words)
+            and not any(w in ("a", "an", "the", "in", "on", "at", "for", "to", "of", "with", "so", "you", "me") for w in words)
+            and len(words) >= 1
+            and len(cand) >= 2
         ):
             facts["name"] = cand
 
