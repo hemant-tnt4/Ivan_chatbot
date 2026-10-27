@@ -146,5 +146,12 @@ assert(!out17.includes('<img'), "img tag must be escaped");
 assert(out17.includes('&lt;img src=x onerror=alert(&#039;xss&#039;)&gt;'), "img tag must be HTML-escaped");
 assert(out17.includes('<strong>safe bold</strong>'), "Safe bold should still render");
 
+// Test 18: Raw URL as anchor text is enhanced to descriptive text
+const input18 = "Yes — the link I provided ([https://www.youtube.com/watch?v=6R_FW2mAfW4](https://www.youtube.com/watch?v=6R_FW2mAfW4)) is a video episode.";
+const out18 = formatMessage(input18);
+console.log("Test 18 output:", out18);
+assert(out18.includes('<a href="https://www.youtube.com/watch?v=6R_FW2mAfW4" target="_blank" rel="noopener noreferrer">Watch on YouTube</a>'),
+    "Expected raw YouTube URL anchor text to be replaced with human-readable 'Watch on YouTube'");
+
 console.log("ALL FRONTEND JAVASCRIPT FORMATTING TESTS PASSED SUCCESSFULLY!");
 

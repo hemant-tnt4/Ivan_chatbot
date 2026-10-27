@@ -4336,6 +4336,10 @@ Episode Link: https://www.youtube.com/watch?v=_xCZWO41YII
 
 **Channel:** Cracking the Maturity Code with Nav Thethi
 
+- **Direct Watch URL:** https://www.youtube.com/watch?v=6R_FW2mAfW4
+- **Episode Link:** https://www.youtube.com/watch?v=6R_FW2mAfW4
+- **Short URL:** https://nav.ac/cmc24
+
 # Podcast Episode Report: AI, Omnichannel CX & the Future of Enterprise Transformation
 
 ## Participants
@@ -4661,6 +4665,12 @@ There appears to be a minor inconsistency in the transcript where the guest is r
 # Who Owns the Customer? What Metrics Matter? Future of the C-Suite | W3
 
 **Channel:** Cracking the Maturity Code with Nav Thethi
+
+**Upload date:** 20261014
+
+**Publication Date:** 2026-10-14
+
+**Direct Watch URL:** https://www.youtube.com/watch?v=B68lSxKSR8o
 
 # Podcast Episode Report: "Who Owns the Customer? What Metrics Matter? Future of the C-Suite | W3"
 

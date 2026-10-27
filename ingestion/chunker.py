@@ -32,6 +32,61 @@ class StructureAwareChunker:
         chunk_idx = 0
         current_show = "The Nav Thethi Show"
 
+        # Pre-scan nodes grouped by section/entry keys to collect entry-level metadata
+        inherited_meta_by_section: Dict[str, Dict[str, Any]] = {}
+
+        def _extract_sec_keys(hierarchy: List[str]) -> List[str]:
+            keys = []
+            if not hierarchy:
+                return keys
+            top_h = hierarchy[0]
+            keys.append(top_h)
+            m = re.search(r'\|\s*([WE]\d+)\b', top_h, re.IGNORECASE)
+            if m:
+                keys.append(m.group(1).upper())
+            norm = re.sub(r'^(?:Podcast\s+Episode\s+Report:\s*["\'“”]?|Executive\s+Summary\s*["\'“”]?|#+\s*)', '', top_h).strip('"\'“” ')
+            if norm:
+                keys.append(norm)
+                if '|' in norm:
+                    keys.append(norm.split('|')[0].strip())
+            return list(dict.fromkeys(keys))
+
+        for node in nodes:
+            keys = _extract_sec_keys(node.heading_hierarchy)
+            m_date = re.search(r'(?:-\s*\*\*Publication Date:\*\*|Published:\s*|Date:\s*|\*\*Upload date:\*\*|Upload date:\s*)([^\n]+)', node.content, re.IGNORECASE)
+            d_iso = self._parse_date(m_date.group(1)) if m_date else None
+            
+            m_watch = re.search(
+                r'(?:-\s*\*\*Direct Watch URL:\*\*|Episode Link:\s*|Webinar Link:\s*|Recording Link:\s*|WATCH ON YOUTUBE NOW|Watch on YouTube)[^\n]*?(https?://(?:www\.)?youtube\.com/watch\?v=[^\s\)\"\'>]+|https?://nav\.ac/[^\s\)\"\'>]+)',
+                node.content,
+                re.IGNORECASE
+            )
+            if not m_watch:
+                m_watch = re.search(r'https?://(?:www\.)?youtube\.com/watch\?v=[a-zA-Z0-9_\-]+|https?://nav\.ac/[^\s\)\"\'>]+', node.content)
+            w_url = (m_watch.group(1) if m_watch.groups() and m_watch.group(1) else m_watch.group(0)) if m_watch else None
+
+            if d_iso or w_url:
+                for k in keys:
+                    if k not in inherited_meta_by_section:
+                        inherited_meta_by_section[k] = {}
+                    if d_iso and "publication_date" not in inherited_meta_by_section[k]:
+                        inherited_meta_by_section[k]["publication_date"] = d_iso
+                        inherited_meta_by_section[k]["raw_publication_date"] = m_date.group(1).strip()
+                    if w_url and "watch_url" not in inherited_meta_by_section[k]:
+                        inherited_meta_by_section[k]["watch_url"] = w_url
+                        inherited_meta_by_section[k]["direct_watch_url"] = w_url
+                        inherited_meta_by_section[k]["recording_url"] = w_url
+
+        def _get_inherited_meta(node_list: List[ParsedNode]) -> Optional[Dict[str, Any]]:
+            merged: Dict[str, Any] = {}
+            for n in node_list:
+                for k in _extract_sec_keys(n.heading_hierarchy):
+                    if k in inherited_meta_by_section:
+                        for field, val in inherited_meta_by_section[k].items():
+                            if field not in merged and val:
+                                merged[field] = val
+            return merged or None
+
         for node in nodes:
             content_lower = node.content.lower()
             if "cracking the maturity code" in content_lower or any("cracking the maturity code" in h.lower() for h in node.heading_hierarchy):
@@ -48,13 +103,13 @@ class StructureAwareChunker:
             # Atomic blocks: Code blocks and Tables <= 600 tokens are kept unbroken
             if node.node_type in ("table", "code_block") and node_tokens <= self.max_tokens:
                 if current_node_group:
-                    c = self._build_chunk(file_spec, current_node_group, chunk_idx, default_show=current_show)
+                    c = self._build_chunk(file_spec, current_node_group, chunk_idx, default_show=current_show, inherited_meta=_get_inherited_meta(current_node_group))
                     chunks.append(c)
                     chunk_idx += 1
                     current_node_group = []
                     current_token_count = 0
 
-                c = self._build_chunk(file_spec, [node], chunk_idx, content_type=node.node_type, default_show=current_show)
+                c = self._build_chunk(file_spec, [node], chunk_idx, content_type=node.node_type, default_show=current_show, inherited_meta=_get_inherited_meta([node]))
                 chunks.append(c)
                 chunk_idx += 1
                 continue
@@ -75,7 +130,7 @@ class StructureAwareChunker:
                     section_changed = True
 
             if section_changed:
-                c = self._build_chunk(file_spec, current_node_group, chunk_idx, default_show=current_show)
+                c = self._build_chunk(file_spec, current_node_group, chunk_idx, default_show=current_show, inherited_meta=_get_inherited_meta(current_node_group))
                 chunks.append(c)
                 chunk_idx += 1
                 current_node_group = [node]
@@ -84,7 +139,7 @@ class StructureAwareChunker:
 
             # Check token budget threshold
             if current_token_count + node_tokens > self.target_tokens and current_token_count >= self.min_tokens:
-                c = self._build_chunk(file_spec, current_node_group, chunk_idx, default_show=current_show)
+                c = self._build_chunk(file_spec, current_node_group, chunk_idx, default_show=current_show, inherited_meta=_get_inherited_meta(current_node_group))
                 chunks.append(c)
                 chunk_idx += 1
 
@@ -109,17 +164,22 @@ class StructureAwareChunker:
 
         # Flush remaining nodes
         if current_node_group:
-            c = self._build_chunk(file_spec, current_node_group, chunk_idx, default_show=current_show)
+            c = self._build_chunk(file_spec, current_node_group, chunk_idx, default_show=current_show, inherited_meta=_get_inherited_meta(current_node_group))
             chunks.append(c)
 
         return chunks
 
     @classmethod
     def _parse_date(cls, date_str: str) -> Optional[str]:
-        """Parses RFC 2822, ISO, and standard English dates into YYYY-MM-DD."""
+        """Parses RFC 2822, ISO, compact YYYYMMDD, and standard English dates into YYYY-MM-DD."""
         if not date_str:
             return None
-        cleaned = date_str.strip()
+        cleaned = re.sub(
+            r'^(?:-\s*)?(?:\*\*)?(?:Publication\s+Date|Published|Date|Upload\s+date)(?:\*\*)?[:\s]*',
+            '',
+            date_str.strip(),
+            flags=re.IGNORECASE
+        ).strip().strip('*').strip(':').strip().strip('*').strip()
         # Try RFC 2822 (WordPress RSS format: Mon, 08 Jun 2026 13:26:18 +0000)
         try:
             dt = parsedate_to_datetime(cleaned)
@@ -127,9 +187,9 @@ class StructureAwareChunker:
         except Exception:
             pass
 
-        # Try standard formats
+        # Try standard formats (including compact %Y%m%d)
         for fmt in (
-            "%B %d, %Y", "%b %d, %Y", "%Y-%m-%d", "%d %B %Y", "%d %b %Y",
+            "%Y%m%d", "%B %d, %Y", "%b %d, %Y", "%Y-%m-%d", "%d %B %Y", "%d %b %Y",
             "%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"
         ):
             try:
@@ -146,7 +206,8 @@ class StructureAwareChunker:
         raw_content: str,
         hierarchy: List[str],
         file_spec: IngestionFileSpec,
-        default_show: str = "The Nav Thethi Show"
+        default_show: str = "The Nav Thethi Show",
+        inherited_meta: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         """Extracts structured metadata for podcast episodes and blog posts."""
         meta: Dict[str, Any] = {
@@ -252,30 +313,92 @@ class StructureAwareChunker:
                     meta["guest_role"] = ""
 
             # Publication Date
-            date_match = re.search(r'(?:-\s*\*\*Publication Date:\*\*|Published:\s*|Date:\s*|Upload date:\s*)([^\n]+)', raw_content, re.IGNORECASE)
+            date_match = re.search(r'(?:-\s*\*\*Publication Date:\*\*|Published:\s*|Date:\s*|\*\*Upload date:\*\*|Upload date:\s*)([^\n]+)', raw_content, re.IGNORECASE)
             if date_match:
-                raw_d = date_match.group(1).strip()
+                raw_d = date_match.group(1).strip().strip('*').strip(':').strip()
                 meta["raw_publication_date"] = raw_d
                 iso_d = cls._parse_date(raw_d)
                 if iso_d:
                     meta["publication_date"] = iso_d
                 else:
                     meta["publication_date"] = raw_d
+            elif inherited_meta and inherited_meta.get("publication_date"):
+                meta["publication_date"] = inherited_meta["publication_date"]
+                meta["raw_publication_date"] = inherited_meta.get("raw_publication_date")
 
             # Watch URL (YouTube or Direct Link)
-            watch_match = re.search(r'(?:-\s*\*\*Direct Watch URL:\*\*|Episode Link:\s*|WATCH ON YOUTUBE NOW|Watch on YouTube)[^\n]*?(https?://(?:www\.)?youtube\.com/watch\?v=[^\s\)\"\'>]+|https?://nav\.ac/[^\s\)\"\'>]+)', raw_content, re.IGNORECASE)
+            watch_match = re.search(
+                r'(?:-\s*\*\*Direct Watch URL:\*\*|Episode Link:\s*|Webinar Link:\s*|Recording Link:\s*|WATCH ON YOUTUBE NOW|Watch on YouTube)[^\n]*?(https?://(?:www\.)?youtube\.com/watch\?v=[^\s\)\"\'>]+|https?://nav\.ac/[^\s\)\"\'>]+)',
+                raw_content,
+                re.IGNORECASE
+            )
             if not watch_match:
                 watch_match = re.search(r'https?://(?:www\.)?youtube\.com/watch\?v=[a-zA-Z0-9_\-]+|https?://nav\.ac/[^\s\)\"\'>]+', raw_content)
             
             if watch_match:
-                meta["watch_url"] = watch_match.group(1) if watch_match.groups() and watch_match.group(1) else watch_match.group(0)
-                meta["direct_watch_url"] = meta["watch_url"]
+                w_url = watch_match.group(1) if watch_match.groups() and watch_match.group(1) else watch_match.group(0)
+                meta["watch_url"] = w_url
+                meta["direct_watch_url"] = w_url
+                meta["recording_url"] = w_url
+            elif inherited_meta and inherited_meta.get("watch_url"):
+                meta["watch_url"] = inherited_meta["watch_url"]
+                meta["direct_watch_url"] = inherited_meta["direct_watch_url"]
+                meta["recording_url"] = inherited_meta["recording_url"]
+
+            # Verified editorial classification for CTMC webinars vs ordinary podcast episodes
+            is_ctmc = (
+                "cracking the maturity code" in raw_content.lower()
+                or any("cracking the maturity code" in h.lower() for h in (hierarchy or []))
+                or "maturity code" in (meta.get("show_name") or "").lower()
+            )
+            webinar_match = re.search(r'\|\s*W(\d+)\b|\b(?:W|Webinar)\s*(\d+)\b', raw_content, re.IGNORECASE)
+            if not webinar_match and hierarchy:
+                for h in reversed(hierarchy):
+                    m = re.search(r'\|\s*W(\d+)\b|\b(?:W|Webinar)\s*(\d+)\b', h, re.IGNORECASE)
+                    if m:
+                        webinar_match = m
+                        break
+
+            is_webinar_title = bool(re.search(
+                r'\b(?:State of Strategic Maturity|Future of the C-?Suite|Stop Funding Transformation Theater|Enterprise Audit)\b',
+                raw_content,
+                re.IGNORECASE
+            )) or any(
+                re.search(r'\b(?:State of Strategic Maturity|Future of the C-?Suite|Stop Funding Transformation Theater|Enterprise Audit)\b', h, re.IGNORECASE)
+                for h in (hierarchy or [])
+            )
+
+            is_explicit_webinar = is_ctmc and (bool(webinar_match) or is_webinar_title or "webinar link:" in raw_content.lower())
+
+            if is_explicit_webinar:
+                meta["content_kind"] = "webinar"
+                meta["is_webinar"] = True
+                meta["show_name"] = "Cracking the Maturity Code with Nav Thethi"
+                if webinar_match:
+                    w_num = None
+                    for g in webinar_match.groups():
+                        if g and g.isdigit():
+                            w_num = int(g)
+                            break
+                    if w_num is not None:
+                        meta["webinar_number"] = w_num
+                        meta["episode_number"] = w_num
+                        meta["episode_number_normalized"] = str(w_num)
+                elif re.search(r'\|\s*E0\b', raw_content) or any("E0" in h for h in (hierarchy or [])):
+                    meta["webinar_number"] = 0
+                    meta["episode_number"] = 0
+                    meta["episode_number_normalized"] = "0"
+            else:
+                meta["content_kind"] = "podcast_episode"
+                meta["is_webinar"] = False
 
             # Canonical URL
             canon_match = re.search(r'(?:-\s*\*\*Canonical Show Page:\*\*|Canonical URL:\s*|Source URL:\s*)[^\n]*?(https?://[^\s\)\"\'>]+)', raw_content, re.IGNORECASE)
             if canon_match:
                 meta["canonical_url"] = canon_match.group(1)
-            elif "cracking the maturity code" in meta["show_name"].lower():
+            elif meta.get("watch_url"):
+                meta["canonical_url"] = meta["watch_url"]
+            elif is_explicit_webinar or "cracking the maturity code" in meta["show_name"].lower():
                 meta["canonical_url"] = "https://www.youtube.com/@MaturityCode/"
             else:
                 meta["canonical_url"] = "https://www.navthethi.com/the-nav-thethi-show"
@@ -357,7 +480,8 @@ class StructureAwareChunker:
         nodes: List[ParsedNode],
         chunk_idx: int,
         content_type: str = "text",
-        default_show: str = "The Nav Thethi Show"
+        default_show: str = "The Nav Thethi Show",
+        inherited_meta: Optional[Dict[str, Any]] = None
     ) -> ChunkSpec:
         """Constructs ChunkSpec, extracts rich metadata, and prepends Heading Lineage Header to embedded_text."""
         raw_content = "\n\n".join(n.content for n in nodes).strip()
@@ -375,7 +499,14 @@ class StructureAwareChunker:
 
         token_count = self.token_counter.count_tokens(embedded_text)
 
-        metadata = self._extract_structured_metadata(nodes, raw_content, hierarchy, file_spec, default_show=default_show)
+        metadata = self._extract_structured_metadata(
+            nodes,
+            raw_content,
+            hierarchy,
+            file_spec,
+            default_show=default_show,
+            inherited_meta=inherited_meta
+        )
 
         return ChunkSpec(
             chunk_index=chunk_idx,

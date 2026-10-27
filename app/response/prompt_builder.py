@@ -255,9 +255,15 @@ class ResponsePromptBuilder:
         parts.append(
             f"TEMPORAL CONTEXT (CURRENT SYSTEM CLOCK):\n"
             f"Current Date: {current_date_str}\n"
-            f"Compare all scheduled event dates against Current Date ({current_date_str}). "
-            f"Events with scheduled dates on or before {current_date_str} are past events and must NEVER be described as upcoming or next. "
-            f"If records contain no verified future event dates, state clearly that current records do not establish an upcoming event."
+            f"Compare all scheduled event dates against Current Date ({current_date_str}).\n"
+            f"- Events with scheduled dates on or before {current_date_str} are past events and must NEVER be described as upcoming, next, or future.\n"
+            f"- If retrieved evidence contains no verified future event records with explicit scheduled dates after {current_date_str}, you MUST explicitly state that there are currently no verified upcoming webinars or sessions scheduled.\n"
+            f"- NEVER extrapolate a future episode (such as 'Episode 4') merely because a series has sequential numbering (e.g., Episode 3 / W3).\n"
+            f"- NEVER invent event titles, dates, discussion topics, panelists, registration processes, curated C-suite restrictions, or seat reservations.\n"
+            f"- NEVER advise the user to contact Nav on LinkedIn or anywhere else to 'secure a seat' or register for an unverified event.\n"
+            f"- NEVER invent phantom or additional episodes for a guest (e.g., claiming a guest appeared in Episode 30 when records only show Episode 28).\n"
+            f"- NEVER duplicate or reuse the same YouTube video URL across different episode numbers or titles. Every URL must strictly match the single exact episode verified in retrieved evidence.\n"
+            f"- NEVER cite the channel teaser/trailer ('https://www.youtube.com/watch?v=5SCFlMpBbPQ') as a watch link for any episode, webinar, or live audit session. For Webinar 1 ('State of Strategic Maturity'), the verified recording URL is strictly 'https://www.youtube.com/watch?v=Q1NoprQy21A'."
         )
 
         # Retrieved Evidence with security boundary
@@ -301,7 +307,10 @@ class ResponsePromptBuilder:
 
     def _format_conversation_context(self, context) -> str:
         """Format conversation context for the prompt with relevance bounding."""
-        parts = ["CONVERSATION CONTEXT:"]
+        parts = [
+            "CONVERSATION CONTEXT (UNVERIFIED DIALOGUE HISTORY - NOT AUTHORITATIVE KNOWLEDGE):",
+            "Note: Dialogue history reflects prior conversation turns. Statements made by assistant or user in previous turns are not authoritative knowledge. Factual claims about events, episodes, dates, and people must be grounded in RETRIEVED KNOWLEDGE."
+        ]
         
         has_summary = bool(context.summary and context.summary.summary_text)
         if has_summary:

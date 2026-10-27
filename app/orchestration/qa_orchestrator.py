@@ -1,6 +1,6 @@
 import re
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -100,6 +100,24 @@ class ConversationQAOrchestrator:
     )
     CONFIRMATION_AMBIGUOUS_PATTERN = re.compile(
         r"^(?:maybe|perhaps|not\s+sure|i'm\s+not\s+sure|i\s+don't\s+know|possibly|depends|might\s+be)[.?!]?$",
+        re.IGNORECASE
+    )
+
+    _ALTERNATIVE_OFFER_PATTERN = re.compile(
+        r"\b(?:"
+        r"(?:would you like|would you prefer|should we|do you want)\b"
+        r"([^?]+?)\b,\s*or\s+"
+        r"(?:are you looking for|would you prefer|would you like|should we|do you want|are you interested in|is there)?\s*"
+        r"([^?]+)\?"
+        r")",
+        re.IGNORECASE
+    )
+    _SINGLE_OFFER_PATTERN = re.compile(
+        r"\b(?:would you like(?:\s+me)?\s+to|should we|do you want(?:\s+me)?\s+to)\s+([^?]+)\?",
+        re.IGNORECASE
+    )
+    _BARE_AFFIRMATIVE_PATTERN = re.compile(
+        r"^\s*(?:yes|yeah|yep|sure|please|yes[,\s]+please|definitely|certainly|sounds\s+good|ok|okay|i\s+would|that\s+would\s+be\s+great|please\s+do)[.?!]?\s*$",
         re.IGNORECASE
     )
 
@@ -261,6 +279,67 @@ class ConversationQAOrchestrator:
                         return issue
 
         return None
+
+    @classmethod
+    def _get_last_assistant_message(cls, conversation_context: Optional[Any]) -> Optional[str]:
+        """Extract the content of the most recent assistant message in context."""
+        if not conversation_context or not getattr(conversation_context, "recent_messages", None):
+            return None
+        for msg in reversed(conversation_context.recent_messages):
+            role = getattr(msg, "role", None)
+            role_val = getattr(role, "value", role)
+            if role_val in (MessageRole.ASSISTANT, "assistant", "ASSISTANT"):
+                return getattr(msg, "content", "") or ""
+        return None
+
+    @classmethod
+    def _detect_alternative_offer(cls, text: str) -> Optional[Tuple[str, str]]:
+        """
+        Detect whether an assistant message concluded with a two-choice alternative question
+        (e.g., "Would you like me to walk through X, or are you looking for Y?").
+        """
+        if not text:
+            return None
+        m = cls._ALTERNATIVE_OFFER_PATTERN.search(text.strip())
+        if m:
+            opt1 = m.group(1).strip()
+            opt2 = m.group(2).strip()
+            opt1_clean = re.sub(r"^(?:me\s+to\s+|to\s+)", "", opt1, flags=re.IGNORECASE).strip()
+            opt2_clean = re.sub(r"^(?:me\s+to\s+|to\s+|you\s+to\s+)", "", opt2, flags=re.IGNORECASE).strip()
+            return (opt1_clean, opt2_clean)
+        return None
+
+    @classmethod
+    def _detect_single_offer(cls, text: str) -> Optional[str]:
+        """
+        Detect whether an assistant message concluded with a single offer question
+        (e.g., "Would you like me to walk through the key takeaways from this webinar?").
+        """
+        if not text or cls._detect_alternative_offer(text):
+            return None
+        m = cls._SINGLE_OFFER_PATTERN.search(text.strip())
+        if m:
+            opt = m.group(1).strip()
+            return re.sub(r"^(?:me\s+to\s+|to\s+)", "", opt, flags=re.IGNORECASE).strip()
+        return None
+
+    @classmethod
+    def _resolve_single_offer_query(cls, offer_text: str, conversation_context: Optional[Any]) -> str:
+        """Resolve a single accepted offer into a concrete retrieval query."""
+        if not offer_text:
+            return "Tell me more about this topic"
+        lower = offer_text.lower()
+        if "takeaway" in lower or "takeaways" in lower:
+            ctx_text = ""
+            if conversation_context and getattr(conversation_context, "recent_messages", None):
+                ctx_text = " ".join(str(getattr(m, "content", "")) for m in conversation_context.recent_messages[-4:])
+            if re.search(r'\b(?:webinar|live\s+audit|State\s+of\s+Strategic\s+Maturity|Who\s+Owns\s+the\s+Customer|W3|W2|W1)\b', ctx_text, re.IGNORECASE):
+                return "What are the key takeaways from the latest webinar?"
+            ep_match = re.search(r'\bEpisode\s+(\d+)\b', ctx_text, re.IGNORECASE)
+            if ep_match:
+                return f"What are the key takeaways from Episode {ep_match.group(1)}?"
+            return "What are the key takeaways?"
+        return f"Walk through {offer_text}"
 
     def __init__(
         self,
@@ -681,6 +760,54 @@ class ConversationQAOrchestrator:
                     return qa_response
 
                 # If unrelated question / Case C: preserve confirmation state across turns!
+
+            # -------------------------------------------------------------------
+            # Conversational Follow-Up Ambiguity & Single-Offer Acceptance Check
+            # -------------------------------------------------------------------
+            if not is_pending_confirmation:
+                last_assistant_msg = self._get_last_assistant_message(conversation_context)
+                if last_assistant_msg:
+                    is_bare_affirmative = bool(self._BARE_AFFIRMATIVE_PATTERN.match(request.question.strip()))
+                    alt_offer = self._detect_alternative_offer(last_assistant_msg)
+                    if is_bare_affirmative and alt_offer:
+                        opt1, opt2 = alt_offer
+                        clarification_answer = (
+                            f"Just to clarify, which would you prefer: would you like me to {opt1}, "
+                            f"or are you looking for {opt2}?"
+                        )
+                        pipeline_metadata.intent_type = IntentType.CONVERSATIONAL.value
+                        pipeline_metadata.routing_decision = {
+                            "workflow": "alternative_offer_clarification",
+                            "deterministic": True
+                        }
+                        qa_response = QAResponse(
+                            answer=clarification_answer,
+                            status=QAStatus.SUCCESS,
+                            conversation_id=conversation_id,
+                            session_id=guest_session.session_id,
+                            request_id=request_id,
+                            metadata={
+                                "pipeline_metadata": pipeline_metadata.model_dump(),
+                                "follow_up": {
+                                    "type": "dual_offer_clarification",
+                                    "option_1": opt1,
+                                    "option_2": opt2
+                                }
+                            }
+                        )
+                        conv_metadata["unresolved_topic_state"] = {}
+                        await self._persist_conversation(
+                            conversation_id,
+                            request.question,
+                            qa_response.answer,
+                            metadata=conv_metadata
+                        )
+                        return qa_response
+
+                    single_offer = self._detect_single_offer(last_assistant_msg)
+                    if is_bare_affirmative and single_offer:
+                        resolved_query = self._resolve_single_offer_query(single_offer, conversation_context)
+                        request.question = resolved_query
 
             initial_details = {}
             if user_memory:
@@ -1400,10 +1527,17 @@ class ConversationQAOrchestrator:
                     "UNSUPPORTED_ACRONYM_EXPANSION",
                     "NO_EVIDENCE_FOR_CLAIMS",
                     "OUTDATED_EVENT_AS_UPCOMING",
+                    "UNVERIFIED_UPCOMING_EVENT",
+                    "UNSUPPORTED_PANELIST_CLAIM",
+                    "UNVERIFIED_REGISTRATION_DETAILS",
                     "UNSUPPORTED_EVENT_PRICING_CLAIM",
                     "UNVERIFIED_REGISTRATION_URL",
                     "UNVERIFIED_RECORDING_URL",
-                    "DISALLOWED_THREAD_MARKER_INSTRUCTION"
+                    "DISALLOWED_THREAD_MARKER_INSTRUCTION",
+                    "UNVERIFIED_EPISODE_CLAIM",
+                    "MISATTRIBUTED_RECORDING_URL",
+                    "DUPLICATE_RECORDING_URL_ACROSS_EPISODES",
+                    "TEASER_TRAILER_AS_FULL_CONTENT_URL"
                 )
                 for violation in validation_result.violations
             ):
@@ -1426,7 +1560,11 @@ class ConversationQAOrchestrator:
                         "Please regenerate a grounded response using strictly verified facts from the supplied evidence or user context. "
                         "Synthesize supported capabilities clearly, and transparently qualify or acknowledge any unverified details "
                         "without fabricating numbers, percentages, dates, rankings, or expansions. "
-                        "Do not present past events as upcoming, do not claim an event is paid or free unless explicit source evidence confirms it, "
+                        "Do not present past events as upcoming, do not fabricate or announce unverified upcoming events or sequential episodes, "
+                        "do not invent phantom episodes or duplicate YouTube recording URLs across different episode numbers, "
+                        "ensure each recording URL is verified and matched 1-to-1 with its exact episode number and title, "
+                        "never cite the 2-minute channel teaser/trailer (https://www.youtube.com/watch?v=5SCFlMpBbPQ) as a watch link for any episode or webinar (for Webinar 1 use https://www.youtube.com/watch?v=Q1NoprQy21A), "
+                        "do not invent panelists or seat reservations, do not claim an event is paid or free unless explicit source evidence confirms it, "
                         "and never instruct users to leave a 'FUTURE' marker or comment on a LinkedIn thread. Instead, guide them to message Nav directly on LinkedIn at [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/)."
                     )
                 generation_result = await self._generate_response(
@@ -2038,6 +2176,50 @@ class ConversationQAOrchestrator:
                             }
                         }
                         return
+
+            # -------------------------------------------------------------------
+            # Conversational Follow-Up Ambiguity & Single-Offer Acceptance Check
+            # -------------------------------------------------------------------
+            if not is_pending_confirmation:
+                last_assistant_msg = self._get_last_assistant_message(conversation_context)
+                if last_assistant_msg:
+                    is_bare_affirmative = bool(self._BARE_AFFIRMATIVE_PATTERN.match(request.question.strip()))
+                    alt_offer = self._detect_alternative_offer(last_assistant_msg)
+                    if is_bare_affirmative and alt_offer:
+                        opt1, opt2 = alt_offer
+                        clarification_answer = (
+                            f"Just to clarify, which would you prefer: would you like me to {opt1}, "
+                            f"or are you looking for {opt2}?"
+                        )
+                        conv_metadata["unresolved_topic_state"] = {}
+                        await self._persist_conversation(
+                            conversation_id,
+                            request.question,
+                            clarification_answer,
+                            metadata=conv_metadata
+                        )
+                        yield {"type": "token", "token": clarification_answer}
+                        yield {
+                            "type": "done",
+                            "answer": clarification_answer,
+                            "status": QAStatus.SUCCESS.value,
+                            "conversation_id": conversation_id,
+                            "session_id": guest_session.session_id,
+                            "request_id": request_id,
+                            "metadata": {
+                                "follow_up": {
+                                    "type": "dual_offer_clarification",
+                                    "option_1": opt1,
+                                    "option_2": opt2
+                                }
+                            }
+                        }
+                        return
+
+                    single_offer = self._detect_single_offer(last_assistant_msg)
+                    if is_bare_affirmative and single_offer:
+                        resolved_query = self._resolve_single_offer_query(single_offer, conversation_context)
+                        request.question = resolved_query
 
             initial_details = {}
             if user_memory:
@@ -2855,6 +3037,25 @@ class ConversationQAOrchestrator:
                     else:
                         effective_query = "When was the latest episode of The Nav Thethi Show published?"
 
+            # Check for webinar takeaway follow-up ("key takeaways", "takeaways", "walk through takeaways", "what are the takeaways")
+            is_takeaways_followup = bool(re.search(
+                r"^\s*(?:(?:the|key)\s+)?takeaways?[.?!]?\s*$|"
+                r"\b(?:walk\s+through\s+(?:the\s+)?(?:key\s+)?takeaways?|what\s+are\s+the\s+(?:key\s+)?takeaways?|give\s+me\s+the\s+takeaways?)\b",
+                effective_query,
+                re.IGNORECASE
+            ))
+            if is_takeaways_followup and re.search(r'\b(?:webinar|live\s+audit|State\s+of\s+Strategic\s+Maturity|Who\s+Owns\s+the\s+Customer|W3|W2|W1)\b', context_text, re.IGNORECASE):
+                effective_query = "What are the key takeaways from the latest webinar?"
+
+            # Check for upcoming sessions follow-up ("upcoming sessions", "upcoming webinars", "next session")
+            is_upcoming_followup = bool(re.search(
+                r"^\s*(?:(?:tell\s+me\s+about\s+)?(?:upcoming|future)\s+(?:sessions?|webinars?)|next\s+(?:session|webinar))[.?!]?\s*$",
+                effective_query,
+                re.IGNORECASE
+            ))
+            if is_upcoming_followup:
+                effective_query = "What are Nav's upcoming webinar sessions?"
+
             # Guest coreference resolution
             guest_match = re.search(
                 r"\b(Rhona(?:\s+Bradshaw)?|Scott\s+Brinker|Bill\s+Schmarzo|Antonio\s+Nieto(?:-Rodriguez)?|Justin\s+Robbins|Geoff\s+Rego|Russ\s+Finney|Kailash\s+Upadhay|Gary\s+Lyng|Thomas\s+(?:Tom\s+)?Fox|Zachary\s+Lynde|Zack\s+Hamilton|Germain\s+St-Denis|Greg\s+Melia|Rich\s+Kozak|Jaslyin(?:\s+Qiyu)?|Olga(?:\s+V\.?)?(?:\s+Mack)?|Hong\s+Yi(?:\s+Lim)?|Hang\s+Yi(?:\s+Lim)?|Tabitha\s+Dunn|Corinna\s+Zennig|Kerry\s+Chrapliwy|Mike\s+Foley|Christelle\s+El\s+Metni|Ralph\s+Vasami|Christine\s+Heckart|Elizabeth\s+Maxson|Samta\s+Bansal|Michael\s+Baum|Nate\s+Brown|Tom\s+Kaneshige|David\s+Gruder|Dennis\s+Cummins|Jim\s+Britt|Scott\s+Berg|Jeffrey\s+Hayzlett|Justin\s+Bean|Jarryd\s+McDonald|Sharif\s+Silmi)\b",
@@ -3182,6 +3383,16 @@ class ConversationQAOrchestrator:
                         "Rather than assuming the cause without looking at the data, what specific aspect of your "
                         "operational challenge or implementation should we focus on first?"
                     )
+            elif any(v.code in ("UNVERIFIED_UPCOMING_EVENT", "OUTDATED_EVENT_AS_UPCOMING") for v in getattr(validation_result, "violations", [])):
+                final_answer = (
+                    "There are currently no verified upcoming webinars or live sessions scheduled in available records. "
+                    "Feel free to ask about past webinars or other topics."
+                )
+            elif any(v.code in ("UNVERIFIED_EPISODE_CLAIM", "MISATTRIBUTED_RECORDING_URL", "DUPLICATE_RECORDING_URL_ACROSS_EPISODES", "TEASER_TRAILER_AS_FULL_CONTENT_URL") for v in getattr(validation_result, "violations", [])):
+                final_answer = (
+                    "I don't currently have verified records confirming that episode or link. "
+                    "Feel free to ask about verified episodes on The Nav Thethi Show or Cracking the Maturity Code."
+                )
             else:
                 # Return controlled failure message instead of generated answer
                 final_answer = (

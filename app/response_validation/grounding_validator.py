@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 import re
-from typing import List, Optional
+from typing import Dict, List, Optional, Set
 
 from app.conversation.schemas import MessageRole
 from app.core.logging import logger
@@ -101,6 +101,21 @@ class GroundingValidator(BaseValidator):
             url_violations = self._validate_event_url_claims(response, evidence)
             violations.extend(url_violations)
 
+            event_upcoming_violations = self._validate_unverified_upcoming_events(response, evidence, request)
+            violations.extend(event_upcoming_violations)
+
+            event_temporal_violations = self._validate_event_temporal_claims(response, request, evidence)
+            violations.extend(event_temporal_violations)
+
+            event_panelist_violations = self._validate_event_panelist_claims(response, evidence, request)
+            violations.extend(event_panelist_violations)
+
+            event_pricing_violations = self._validate_event_pricing_claims(response, evidence, request)
+            violations.extend(event_pricing_violations)
+
+            participation_violations = self._validate_event_participation_claims(response)
+            violations.extend(participation_violations)
+
             if is_kb_specific and not is_abstention:
                 violations.append(self._add_violation(
                     code="NO_EVIDENCE_FOR_KNOWLEDGE_REQUEST",
@@ -161,6 +176,14 @@ class GroundingValidator(BaseValidator):
         event_temporal_violations = self._validate_event_temporal_claims(response, request, evidence)
         violations.extend(event_temporal_violations)
 
+        # Event upcoming validation (e.g. unverified upcoming event, sequential episode extrapolation, unverified registration)
+        event_upcoming_violations = self._validate_unverified_upcoming_events(response, evidence, request)
+        violations.extend(event_upcoming_violations)
+
+        # Event panelist validation
+        event_panelist_violations = self._validate_event_panelist_claims(response, evidence, request)
+        violations.extend(event_panelist_violations)
+
         # Event pricing validation (e.g. inferring paid from curated/invitation-only)
         event_pricing_violations = self._validate_event_pricing_claims(response, evidence, request)
         violations.extend(event_pricing_violations)
@@ -168,6 +191,10 @@ class GroundingValidator(BaseValidator):
         # Event registration & recording URL verification
         event_url_violations = self._validate_event_url_claims(response, evidence)
         violations.extend(event_url_violations)
+
+        # Episode number and recording URL attribution validation
+        episode_attribution_violations = self._validate_episode_link_attributions(response, evidence, request)
+        violations.extend(episode_attribution_violations)
 
         # Event participation & thread marker validation
         participation_violations = self._validate_event_participation_claims(response)
@@ -887,7 +914,12 @@ class GroundingValidator(BaseValidator):
             r"no verified (?:direct )?registration (?:link|url)",
             r"no confirmed (?:direct )?link",
             r"no established upcoming",
-            r"no upcoming (?:webinar|event) (?:is )?(?:scheduled|established|confirmed)",
+            r"no upcoming (?:webinar|event|session) (?:is )?(?:scheduled|established|confirmed|announced)",
+            r"no (?:verified )?upcoming (?:webinar|event|session)s?(?: (?:are|is))?(?: currently)? (?:scheduled|announced|confirmed|established)?",
+            r"cannot (?:currently )?(?:verify|confirm|find) (?:the |an? )?(?:next|upcoming) (?:webinar|event|session)",
+            r"there are (?:currently )?no (?:verified |confirmed )?upcoming (?:webinars|events|sessions)",
+            r"(?:has|have|is)?\s*not (?:announced|scheduled|confirmed|verified) (?:the |an? )?upcoming (?:webinar|event|session)",
+            r"(?:episode\s+\d+|next\s+webinar|upcoming\s+session) (?:is|has)?\s+not (?:been )?(?:announced|scheduled|confirmed|verified)",
             r"feel free to ask (?:me )?about another topic",
             r"on a serious note",
             r"let's get back to you",
@@ -968,8 +1000,14 @@ class GroundingValidator(BaseValidator):
         )
         dates_found = date_pattern.findall(response)
 
-        # Check for upcoming indicators in response (excluding series titles like "Future of the C-Suite")
+        # Check for upcoming indicators in response (excluding series titles like "Future of the C-Suite" and negations like "no upcoming")
         cleaned_resp = re.sub(r'\bfuture\s+of\s+the\s+c-?suite\b', '', response, flags=re.IGNORECASE)
+        cleaned_resp = re.sub(
+            r'\b(?:no|not|none|without|cannot\s+(?:currently\s+)?verify|no\s+verified|no\s+confirmed)\s+(?:upcoming|next|future)\b',
+            '',
+            cleaned_resp,
+            flags=re.IGNORECASE
+        )
         has_upcoming_framing = bool(re.search(
             r'\b(?:upcoming|next|join\s+(?:our|the)\s+upcoming|upcoming\s+webinar|next\s+webinar|scheduled\s+(?:for|on))\b',
             cleaned_resp,
@@ -989,13 +1027,21 @@ class GroundingValidator(BaseValidator):
             if not dt:
                 continue
 
-            # If date is in the past relative to current clock
-            if dt.date() < current_dt.date():
-                past_qualified = bool(re.search(
-                    rf'(?:held\s+on|took\s+place\s+on|occurred\s+on|was\s+on|past\s+event|past\s+webinar|previous\s+event|previous\s+webinar|earlier\s+on|last\s+event\s+was\s+on|published\s+(?:on|in)?|streamed\s+on|recorded\s+on|broadcasted\s+on|released\s+on)\s+[^\.\n]*?{re.escape(d_str)}',
-                    response,
-                    re.IGNORECASE
-                )) or bool(re.search(r'\b(?:past\s+event|already\s+(?:occurred|took\s+place|happened|published|streamed)|in\s+the\s+past|recorded\s+session|published|streamed|recorded)\b', response, re.IGNORECASE))
+            # If date is on or before current date relative to current clock
+            if dt.date() <= current_dt.date():
+                past_qualified = (
+                    self._is_abstention_response(response, request)
+                    or bool(re.search(
+                        rf'(?:held\s+on|took\s+place\s+on|occurred\s+on|was\s+on|past\s+event|past\s+webinar|previous\s+event|previous\s+webinar|earlier\s+on|last\s+event\s+was\s+on|latest\s+(?:session|webinar|event|episode)\s+was\s+on|was\s+[^\.\n]*?on|published\s+(?:on|in)?|streamed\s+on|recorded\s+on|broadcast(?:ed)?\s+on|released\s+on)\s+[^\.\n]*?{re.escape(d_str)}',
+                        response,
+                        re.IGNORECASE
+                    ))
+                    or bool(re.search(
+                        r'\b(?:past\s+(?:event|webinar|session)|already\s+(?:occurred|took\s+place|happened|published|streamed|broadcast)|in\s+the\s+past|recorded\s+session|published|streamed|recorded|broadcast)\b',
+                        response,
+                        re.IGNORECASE
+                    ))
+                )
 
                 if has_upcoming_framing and not past_qualified:
                     violations.append(self._add_violation(
@@ -1017,7 +1063,7 @@ class GroundingValidator(BaseValidator):
                     ))
 
             elif dt.date() > current_dt.date():
-                # Genuinely future date: verify that this date is supported by evidence
+                # Genuinely future date: verify that this date is supported by authoritative evidence
                 evidence_text = " ".join(getattr(ev, "content", "") for ev in evidence)
                 ev_meta_dates = [
                     str(getattr(ev, "metadata", {}).get("event_date", ""))
@@ -1028,12 +1074,163 @@ class GroundingValidator(BaseValidator):
                     d_str_clean.lower() in evidence_text.lower()
                     or any(d_str_clean.lower() in m.lower() for m in ev_meta_dates if m)
                 )
-                if not date_in_evidence and not self._claim_supported_in_user_context(d_str, request):
+                if not date_in_evidence:
                     violations.append(self._add_violation(
                         code="UNSUPPORTED_DATE_CLAIM",
                         message=f"Future event date '{d_str}' is unsupported by retrieved evidence.",
                         severity=ValidationSeverity.ERROR
                     ))
+
+        return violations
+
+    def _validate_unverified_upcoming_events(
+        self,
+        response: str,
+        evidence: List,
+        request: Optional[ValidationRequest] = None
+    ) -> List[ValidationViolation]:
+        """
+        Validate that the response never claims or announces upcoming webinars,
+        sessions, dates, panelists, or registration details unless supported
+        by authoritative upcoming event records.
+        """
+        violations: List[ValidationViolation] = []
+        if self._is_abstention_response(response, request):
+            return violations
+
+        current_dt = self._resolve_current_date(request)
+        evidence_text = " ".join(getattr(ev, "content", "") for ev in evidence)
+
+        # 1. Determine if evidence contains a confirmed upcoming event record
+        has_verified_upcoming_in_evidence = False
+        verified_episode_numbers = set()
+        for ev in evidence:
+            meta = getattr(ev, "metadata", {}) or {}
+            is_pending = (
+                meta.get("approval_status") == "pending"
+                or meta.get("status") == "pending"
+                or meta.get("is_approved") == "false"
+                or meta.get("is_approved") is False
+            )
+            if not is_pending:
+                st = meta.get("event_status")
+                if st == "upcoming":
+                    has_verified_upcoming_in_evidence = True
+                if meta.get("is_upcoming") is True:
+                    has_verified_upcoming_in_evidence = True
+                ev_date_str = meta.get("event_date") or meta.get("scheduled_start_time")
+                if ev_date_str:
+                    parsed_dt = self._parse_event_date(str(ev_date_str))
+                    if parsed_dt and parsed_dt.date() > current_dt.date():
+                        has_verified_upcoming_in_evidence = True
+
+            ep_num = meta.get("episode_number") or meta.get("webinar_number")
+            if ep_num is not None:
+                try:
+                    verified_episode_numbers.add(int(ep_num))
+                except (ValueError, TypeError):
+                    pass
+
+        for ep_m in re.finditer(r'\b(?:Episode|Ep|E|W)\s*[:#]?\s*(\d+)\b', evidence_text, re.IGNORECASE):
+            try:
+                verified_episode_numbers.add(int(ep_m.group(1)))
+            except (ValueError, TypeError):
+                pass
+
+        # 2. Check if response announces or describes an upcoming event/webinar
+        cleaned_resp = re.sub(r'\bfuture\s+of\s+the\s+c-?suite\b', '', response, flags=re.IGNORECASE)
+        cleaned_resp = re.sub(
+            r'\b(?:no|not|none|without|cannot\s+(?:currently\s+)?(?:verify|confirm|find)|no\s+verified|no\s+confirmed|has\s+not\s+(?:announced|scheduled)|not\s+announced)\s+(?:the\s+|an?\s+)?(?:upcoming|next|future)\b',
+            '',
+            cleaned_resp,
+            flags=re.IGNORECASE
+        )
+        has_upcoming_announcement = bool(re.search(
+            r'\b(?:upcoming\s+(?:webinar|event|session|audit|masterclass|roundtable|cohort)|'
+            r'next\s+(?:webinar|event|session|audit|masterclass|roundtable|cohort)|'
+            r'future\s+(?:webinar|event|session|audit|masterclass|roundtable|cohort)|'
+            r'scheduled\s+(?:for|on)\s+(?:[A-Z][a-z]+\s+\d{1,2}|tomorrow|next\s+week)|'
+            r'join\s+(?:the|our)\s+upcoming|register\s+for\s+(?:the|our)\s+upcoming)\b',
+            cleaned_resp,
+            re.IGNORECASE
+        ))
+
+        if has_upcoming_announcement and not has_verified_upcoming_in_evidence:
+            violations.append(self._add_violation(
+                code="UNVERIFIED_UPCOMING_EVENT",
+                message=(
+                    "Response announces or claims an upcoming event or webinar, but no verified "
+                    "upcoming event record is established by retrieved evidence."
+                ),
+                severity=ValidationSeverity.ERROR
+            ))
+
+        # 3. Check for sequential episode extrapolation (e.g. Episode 4 from Episode 3/W3)
+        resp_ep_matches = re.finditer(r'\b(?:Episode|W)\s*[:#]?\s*(\d+)\b', response, re.IGNORECASE)
+        for m in resp_ep_matches:
+            ep_val = int(m.group(1))
+            if verified_episode_numbers and ep_val not in verified_episode_numbers:
+                ep_context = response[max(0, m.start() - 40):min(len(response), m.end() + 80)].lower()
+                is_claim = any(kw in ep_context for kw in ("scheduled", "upcoming", "focuses", "will", "discuss", "titled", "feature", "panelist", "seat", "commercial layer"))
+                if is_claim:
+                    violations.append(self._add_violation(
+                        code="UNVERIFIED_UPCOMING_EVENT",
+                        message=(
+                            f"Episode {ep_val} is not verified in records and appears to be extrapolated "
+                            f"from sequential series numbering."
+                        ),
+                        severity=ValidationSeverity.ERROR
+                    ))
+                    break
+
+        # 4. Check for ungrounded seat reservation / curated C-suite claims
+        if re.search(r'\b(?:secure\s+a\s+seat|reserve\s+(?:a|your)\s+seat|curated\s+for\s+c-suite|registration\s+is\s+curated|limited\s+seats?)\b', response, re.IGNORECASE):
+            ev_has_seats = bool(re.search(r'\b(?:secure\s+a\s+seat|reserve\s+(?:a|your)\s+seat|curated\s+for\s+c-suite|registration\s+is\s+curated|limited\s+seats?)\b', evidence_text, re.IGNORECASE))
+            if not ev_has_seats:
+                violations.append(self._add_violation(
+                    code="UNVERIFIED_REGISTRATION_DETAILS",
+                    message=(
+                        "Response claims curated registration, limited seats, or instructions to "
+                        "secure a seat without supporting evidence."
+                    ),
+                    severity=ValidationSeverity.ERROR
+                ))
+
+        return violations
+
+    def _validate_event_panelist_claims(
+        self,
+        response: str,
+        evidence: List,
+        request: Optional[ValidationRequest] = None
+    ) -> List[ValidationViolation]:
+        """
+        Validate that any panelists claimed for an event are grounded in evidence.
+        """
+        violations: List[ValidationViolation] = []
+        if self._is_abstention_response(response, request):
+            return violations
+
+        evidence_text = " ".join(getattr(ev, "content", "") for ev in evidence).lower()
+
+        # Look for panelist announcement patterns
+        panelist_matches = re.finditer(
+            r'\b(?:panelists?|featured\s+speakers?|panel\s+includes?|joined\s+by|speakers?)\s*[:—–-]\s*([^\.\n]+)',
+            response,
+            re.IGNORECASE
+        )
+        for pm in panelist_matches:
+            raw_names = pm.group(1)
+            names = re.split(r',|\band\b', raw_names)
+            for n in names:
+                name_clean = n.strip()
+                if re.match(r'^[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+$', name_clean):
+                    if name_clean.lower() not in evidence_text:
+                        violations.append(self._add_violation(
+                            code="UNSUPPORTED_PANELIST_CLAIM",
+                            message=f"Panelist '{name_clean}' claimed for event is not supported by retrieved evidence.",
+                            severity=ValidationSeverity.ERROR
+                        ))
 
         return violations
 
@@ -1226,6 +1423,17 @@ class GroundingValidator(BaseValidator):
                         severity=ValidationSeverity.ERROR
                     ))
 
+            # Strictly prohibit channel teaser/trailer from being cited as a full episode or webinar
+            if "5scflmpbbpq" in url_clean:
+                violations.append(self._add_violation(
+                    code="TEASER_TRAILER_AS_FULL_CONTENT_URL",
+                    message=(
+                        f"URL '{raw_url}' is strictly a 2-minute channel teaser/trailer ('Enterprise Leaders Are Finally Admitting the Truth About AI') "
+                        f"and must never be provided as a watch link for a full webinar or podcast episode."
+                    ),
+                    severity=ValidationSeverity.ERROR
+                ))
+
             is_reg_context = any(kw in text_context for kw in ("register", "registration", "sign up", "reserve your spot"))
             is_rec_context = any(kw in text_context for kw in ("recording", "recorded webinar", "watch the webinar", "webinar recording", "watch the recording", "recording of the webinar", "youtube", "channel"))
 
@@ -1271,4 +1479,186 @@ class GroundingValidator(BaseValidator):
                     ))
 
         return violations
+
+    def _validate_episode_link_attributions(
+        self,
+        response: str,
+        evidence: List,
+        request: Optional[ValidationRequest] = None
+    ) -> List[ValidationViolation]:
+        """
+        Validate that:
+        1. Episode numbers cited for guests or shows are verified by retrieved evidence.
+        2. A single YouTube recording URL is not duplicated across multiple different episode numbers.
+        3. YouTube recording URLs match the specific episode verified in records.
+        """
+        violations: List[ValidationViolation] = []
+        if self._is_abstention_response(response, request):
+            return violations
+
+        # 1. Extract verified episode numbers and URL mappings from evidence
+        verified_episodes: Set[int] = set()
+        url_to_verified_eps: Dict[str, Set[int]] = {}
+
+        ep_num_pattern = re.compile(
+            r'\b(?:Episode|Ep|Webinar)\s*[:#\-.]?\s*(\d+)\b|\b[EW][:#\-]?(\d+)\b',
+            re.IGNORECASE
+        )
+        vid_pattern = re.compile(
+            r'(?:https?://)?(?:www\.)?(?:youtube\.com/watch\?v=|youtu\.be/)([a-zA-Z0-9_\-]{8,15})',
+            re.IGNORECASE
+        )
+
+        for ev in evidence:
+            meta = ev.get("metadata", {}) if isinstance(ev, dict) else (getattr(ev, "metadata", {}) or {})
+            chunk_eps: Set[int] = set()
+            for key in ("episode_number", "webinar_number"):
+                val = meta.get(key)
+                if val is not None:
+                    try:
+                        chunk_eps.add(int(val))
+                    except (ValueError, TypeError):
+                        pass
+
+            heading = ev.get("heading_path", "") if isinstance(ev, dict) else (getattr(ev, "heading_path", "") or "")
+            doc_name = ev.get("document_name", "") if isinstance(ev, dict) else (getattr(ev, "document_name", "") or "")
+            content = ev.get("content", "") if isinstance(ev, dict) else (getattr(ev, "content", "") or "")
+            ev_str = f"{heading} {doc_name} {content}"
+
+            for m in ep_num_pattern.finditer(ev_str):
+                ep_val_str = m.group(1) or m.group(2)
+                if ep_val_str:
+                    try:
+                        chunk_eps.add(int(ep_val_str))
+                    except (ValueError, TypeError):
+                        pass
+
+            verified_episodes.update(chunk_eps)
+
+            # Extract URLs from content string
+            for m in vid_pattern.finditer(ev_str):
+                vid = m.group(1)
+                if vid not in url_to_verified_eps:
+                    url_to_verified_eps[vid] = set()
+                url_to_verified_eps[vid].update(chunk_eps)
+
+            # Also check metadata URL fields
+            for url_key in ("recording_url", "watch_url", "canonical_url", "source_url"):
+                meta_url = meta.get(url_key)
+                if meta_url:
+                    for m in vid_pattern.finditer(str(meta_url)):
+                        vid = m.group(1)
+                        if vid not in url_to_verified_eps:
+                            url_to_verified_eps[vid] = set()
+                        url_to_verified_eps[vid].update(chunk_eps)
+
+        # 2. Extract cited episodes and video URLs from response
+        video_to_cited_eps: Dict[str, Set[int]] = {}
+        all_cited_eps: Set[int] = set()
+
+        resp_segments = re.split(r'[\n\r]+', response)
+        for seg in resp_segments:
+            seg_eps: Set[int] = set()
+            for m in ep_num_pattern.finditer(seg):
+                ep_val_str = m.group(1) or m.group(2)
+                if ep_val_str:
+                    try:
+                        ep_val = int(ep_val_str)
+                        seg_eps.add(ep_val)
+                        all_cited_eps.add(ep_val)
+                    except (ValueError, TypeError):
+                        pass
+
+            for m in vid_pattern.finditer(seg):
+                vid = m.group(1)
+                if vid not in video_to_cited_eps:
+                    video_to_cited_eps[vid] = set()
+                video_to_cited_eps[vid].update(seg_eps)
+
+        # Sentence-level check
+        for sent in re.split(r'(?<=[.!?])\s+', response):
+            sent_eps: Set[int] = set()
+            for m in ep_num_pattern.finditer(sent):
+                ep_val_str = m.group(1) or m.group(2)
+                if ep_val_str:
+                    try:
+                        ep_val = int(ep_val_str)
+                        sent_eps.add(ep_val)
+                        all_cited_eps.add(ep_val)
+                    except (ValueError, TypeError):
+                        pass
+
+            for m in vid_pattern.finditer(sent):
+                vid = m.group(1)
+                if vid not in video_to_cited_eps:
+                    video_to_cited_eps[vid] = set()
+                video_to_cited_eps[vid].update(sent_eps)
+
+        # A. Strictly prohibit teaser/trailer URL for any episode or webinar
+        for vid in video_to_cited_eps.keys():
+            if vid.lower() == "5scflmpbbpq":
+                violations.append(self._add_violation(
+                    code="TEASER_TRAILER_AS_FULL_CONTENT_URL",
+                    message=(
+                        "Recording URL with video ID '5SCFlMpBbPQ' is strictly a 2-minute channel teaser/trailer "
+                        "and cannot be cited as a direct watch link for any episode or webinar."
+                    ),
+                    severity=ValidationSeverity.ERROR
+                ))
+
+        # B. Duplicate URL reuse across different episodes
+        for vid, eps in video_to_cited_eps.items():
+            if len(eps) > 1:
+                violations.append(self._add_violation(
+                    code="DUPLICATE_RECORDING_URL_ACROSS_EPISODES",
+                    message=(
+                        f"Recording URL for video ID '{vid}' was cited for multiple different "
+                        f"episode numbers ({sorted(list(eps))}). Each episode must have its own distinct verified URL."
+                    ),
+                    severity=ValidationSeverity.ERROR
+                ))
+
+        # B. Unverified episode numbers when evidence provides specific episodes
+        if verified_episodes and all_cited_eps:
+            unverified_cited = all_cited_eps - verified_episodes
+            for unv_ep in unverified_cited:
+                ep_pattern = re.compile(
+                    rf'\b(?:Episode|Ep|Webinar)\s*[:#\-.]?\s*{unv_ep}\b|\b[EW][:#\-]?{unv_ep}\b',
+                    re.IGNORECASE
+                )
+                m = ep_pattern.search(response)
+                if m:
+                    ctx = response[max(0, m.start() - 50):min(len(response), m.end() + 100)].lower()
+                    is_claim = any(kw in ctx for kw in (
+                        "discussed", "watch", "published", "youtube", "titled", "featuring",
+                        "guest", "cracking the maturity code", "nav thethi show", "tnts", "ctmc",
+                        "introduced", "appeared", "appearing", "recorded", "episode"
+                    ))
+                    if is_claim:
+                        violations.append(self._add_violation(
+                            code="UNVERIFIED_EPISODE_CLAIM",
+                            message=(
+                                f"Episode {unv_ep} is cited in response, but is not verified by retrieved evidence "
+                                f"(verified episode(s): {sorted(list(verified_episodes))})."
+                            ),
+                            severity=ValidationSeverity.ERROR
+                        ))
+
+        # C. URL-to-Episode alignment
+        for vid, cited_eps in video_to_cited_eps.items():
+            verified_for_vid = url_to_verified_eps.get(vid, set())
+            if verified_for_vid and cited_eps:
+                misaligned = cited_eps - verified_for_vid
+                if misaligned:
+                    violations.append(self._add_violation(
+                        code="MISATTRIBUTED_RECORDING_URL",
+                        message=(
+                            f"Recording URL for video ID '{vid}' is verified in records for "
+                            f"Episode {sorted(list(verified_for_vid))}, but was incorrectly attributed to Episode {sorted(list(misaligned))}."
+                        ),
+                        severity=ValidationSeverity.ERROR
+                    ))
+
+        return violations
+
 

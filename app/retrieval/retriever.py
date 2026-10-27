@@ -1,6 +1,6 @@
 from typing import List, Optional
 
-from sqlalchemy import and_, not_, or_, select, text
+from sqlalchemy import and_, func, not_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -164,7 +164,7 @@ class Retriever:
         )
         is_podcast_specific = (latest_ep is not None or ep_evidence is not None) or (
             bool(re.search(r'\b(?:podcast|podcasts|episode|episodes)\b', query.query_text, re.IGNORECASE))
-            and not bool(re.search(r'\b(?:blog|blogs|column|columns)\b', query.query_text, re.IGNORECASE))
+            and not bool(re.search(r'\b(?:blog|blogs|column|columns|webinar|webinars)\b', query.query_text, re.IGNORECASE))
         )
         is_webinar_specific = (webinar_ev is not None) or (
             bool(re.search(r'\b(?:webinar|webinars)\b', query.query_text, re.IGNORECASE))
@@ -286,14 +286,18 @@ class Retriever:
         return None
 
     async def _lookup_latest_episode(self, query_text: str) -> Optional[RetrievedEvidence]:
-        """Finds the authoritative latest published podcast episode or CTMC webinar using live YouTube discovery with DB fallback."""
+        """Finds the authoritative latest published podcast episode using live YouTube discovery with DB fallback."""
         import re
+        # Explicit webinar queries must not be handled by the episode-specific retrieval path
+        if re.search(r'\b(?:webinar|webinars)\b', query_text, re.IGNORECASE) and not re.search(r'\b(?:podcast|podcasts|episode|episodes)\b', query_text, re.IGNORECASE):
+            return None
+
         is_latest_episode_query = bool(re.search(
-            r'\b(?:latest|lastest|most\s+recent|newest|recent|last)\b[^\.\?\!]*\b(?:episode|episodes|podcast|podcasts|show|interview|webinar|session)\b|'
+            r'\b(?:latest|lastest|most\s+recent|newest|recent|last)\b[^\.\?\!]*\b(?:episode|episodes|podcast|podcasts|show|interview|session)\b|'
             r'\b(?:who\s+(?:is|was)\s+(?:the\s+)?(?:latest|lastest|last|most\s+recent|recent)\s+guest)\b|'
             r'\b(?:last\s+guest|recent\s+guest)\b|\b(?:and\s+the\s+recent\s+one\??)\b|'
-            r'\b(?:give\s+me\s+the\s+(?:direct\s+)?link\s+to\s+the\s+latest\s+(?:podcast|episode|webinar))\b|'
-            r'\b(?:what\s+was\s+the\s+latest\s+episode\s+about)\b|\b(?:direct\s+link\s+to\s+the\s+latest\s+(?:episode|podcast|webinar))\b|'
+            r'\b(?:give\s+me\s+the\s+(?:direct\s+)?link\s+to\s+the\s+latest\s+(?:podcast|episode))\b|'
+            r'\b(?:what\s+was\s+the\s+latest\s+episode\s+about)\b|\b(?:direct\s+link\s+to\s+the\s+latest\s+(?:episode|podcast))\b|'
             r'\b(?:latest|lastest|last|newest)\s+episode\s+(?:in|of|on)\s+(?:ctmc|cmtc|ctnc|tnt|tnts|the\s+nav\s+thethi\s+show|cracking\s+the\s+maturity\s+code)\b',
             query_text,
             re.IGNORECASE
@@ -374,6 +378,8 @@ class Retriever:
                     evidence = self._chunk_to_authoritative_evidence(chunk, score=1.0)
                     evidence.metadata["live_verified"] = True
                     evidence.metadata["live_source"] = live_ep.live_source
+                    if live_ep.video_id:
+                        evidence.metadata["video_id"] = live_ep.video_id
                     if live_ep.title:
                         evidence.metadata["title"] = live_ep.title
                     if live_ep.canonical_url:
@@ -458,6 +464,7 @@ class Retriever:
             heading_path=f"{channel_title} > Episode {ep_num_str}",
             metadata={
                 "content_kind": content_kind,
+                "is_webinar": is_webinar,
                 "title": live_ep.title,
                 "episode_number": live_ep.episode_number,
                 "guest_name": live_ep.guest_name,
@@ -1004,10 +1011,94 @@ class Retriever:
             return self._chunk_to_authoritative_evidence(chunk, score=1.0)
         return None
 
+    @staticmethod
+    def _is_webinar_recency_or_link_query(query_text: str) -> bool:
+        """Helper to determine if a webinar query seeks the latest record, recency, or direct recording link."""
+        import re
+        return bool(re.search(
+            r'\b(?:latest|lastest|newest|last)\b|\b(?:most\s+recent(?:ly)?|recent(?:ly)?)\b|\b(?:direct\s+link|link|watch|url|recording)\b',
+            query_text,
+            re.IGNORECASE
+        ))
+
+    async def _lookup_latest_webinar_from_db(self) -> Optional[RetrievedEvidence]:
+        """
+        Dynamically retrieves the newest eligible webinar from PostgreSQL using verified
+        editorial classification, valid publication date, and canonical recording URL.
+        """
+        conditions = [
+            DocumentChunkModel.is_excluded.is_(False),
+            # Verified webinar classification
+            or_(
+                DocumentChunkModel.chunk_metadata["content_kind"].astext == "webinar",
+                DocumentChunkModel.chunk_metadata["is_webinar"].astext == "true"
+            ),
+            # Strictly exclude ordinary podcast episodes
+            func.coalesce(DocumentChunkModel.chunk_metadata["content_kind"].astext, "") != "podcast_episode",
+            # Exclude unapproved / pending editorial records if status is present (safely handles NULL / missing status keys)
+            func.coalesce(DocumentChunkModel.chunk_metadata["status"].astext, "") != "pending",
+            func.coalesce(DocumentChunkModel.chunk_metadata["editorial_status"].astext, "") != "pending",
+            func.coalesce(DocumentChunkModel.chunk_metadata["approval_status"].astext, "") != "pending",
+            func.coalesce(DocumentChunkModel.chunk_metadata["is_approved"].astext, "") != "false",
+            # Require valid publication date
+            DocumentChunkModel.chunk_metadata["publication_date"].astext.isnot(None),
+            DocumentChunkModel.chunk_metadata["publication_date"].astext != ""
+        ]
+
+        stmt = (
+            select(DocumentChunkModel)
+            .options(selectinload(DocumentChunkModel.document))
+            .where(and_(*conditions))
+            .order_by(
+                DocumentChunkModel.chunk_metadata["publication_date"].astext.desc(),
+                DocumentChunkModel.chunk_metadata["episode_number"].astext.desc().nullslast(),
+                DocumentChunkModel.chunk_metadata["raw_publication_date"].astext.desc().nullslast(),
+                DocumentChunkModel.chunk_index.asc()
+            )
+            .limit(1)
+        )
+        res = await self.session.execute(stmt)
+        chunk = res.scalar_one_or_none()
+        if chunk:
+            ev = self._chunk_to_authoritative_evidence(chunk, score=1.0)
+            meta = ev.metadata or {}
+            rec_url = meta.get("watch_url") or meta.get("direct_watch_url") or meta.get("recording_url")
+            if rec_url:
+                meta["recording_url"] = rec_url
+                meta["watch_url"] = rec_url
+                meta["canonical_url"] = rec_url
+            meta["live_verified"] = False
+            meta["recording_verified"] = bool(rec_url)
+            meta["live_source"] = "database_archive"
+
+            # Determine temporal event_status dynamically against current clock
+            from app.core.clock import get_current_datetime
+            now = get_current_datetime()
+            pub_date_str = meta.get("event_date") or meta.get("publication_date") or chunk.chunk_metadata.get("publication_date")
+            meta["event_status"] = "past"
+            meta["is_upcoming"] = False
+            if pub_date_str:
+                try:
+                    clean_d = re.sub(r"T.*$", "", str(pub_date_str)).strip()
+                    dt_obj = datetime.strptime(clean_d, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+                    if dt_obj.date() > now.date():
+                        is_pending = (
+                            chunk.chunk_metadata.get("approval_status") == "pending"
+                            or chunk.chunk_metadata.get("status") == "pending"
+                            or chunk.chunk_metadata.get("is_approved") == "false"
+                        )
+                        meta["event_status"] = "unconfirmed" if is_pending else "upcoming"
+                        meta["is_upcoming"] = not is_pending
+                except Exception:
+                    pass
+            ev.metadata = meta
+            return ev
+
+        return None
+
     async def _lookup_webinar(self, query_text: str) -> Optional[RetrievedEvidence]:
         """Finds the authoritative webinar / live audit session chunk in knowledge base."""
         import re
-        from datetime import datetime, timezone
         is_webinar_query = bool(re.search(
             r'\b(?:webinars?|live\s+audit|state\s+of\s+strategic\s+maturity|strategic\s+focus\s+reset|collision\s+of\s+titans|future\s+of\s+the\s+c-suite)\b',
             query_text,
@@ -1016,74 +1107,306 @@ class Retriever:
         if not is_webinar_query:
             return None
 
-        # Check live YouTube service for latest CTMC webinar/session if asked for latest webinar or link
-        if self.youtube_service and bool(re.search(r'\b(?:latest|recent|newest|link|watch|direct\s+link|url)\b', query_text, re.IGNORECASE)):
-            try:
-                live_webinar = await self.youtube_service.get_latest_webinar()
-                if live_webinar:
-                    return self._youtube_episode_to_evidence(
-                        live_webinar,
-                        channel_display_name="Cracking the Maturity Code (CTMC)"
+        # 1. Oldest, inaugural, or Webinar 1 (W1 / State of Strategic Maturity) lookup
+        is_oldest_or_w1_query = bool(re.search(
+            r'\b(?:oldest|earliest|first|inaugural)\b[^\.\?\!]*\b(?:webinar|audit\s+session|live\s+session|event)\b|\b(?:webinar\s*#?\s*1|w1)\b|\bstate\s+of\s+strategic\s+maturity\b',
+            query_text,
+            re.IGNORECASE
+        ))
+        if is_oldest_or_w1_query:
+            w1_stmt = (
+                select(DocumentChunkModel)
+                .options(selectinload(DocumentChunkModel.document))
+                .where(
+                    and_(
+                        DocumentChunkModel.is_excluded.is_(False),
+                        DocumentChunkModel.chunk_metadata["source_file_path"].astext.ilike("%Podcasts.md%"),
+                        or_(
+                            DocumentChunkModel.chunk_metadata["webinar_number"].astext == "1",
+                            DocumentChunkModel.heading_path.ilike("%State of Strategic Maturity%"),
+                            DocumentChunkModel.heading_path.ilike("%W1%")
+                        ),
+                        or_(
+                            DocumentChunkModel.chunk_metadata["content_kind"].astext == "webinar",
+                            DocumentChunkModel.chunk_metadata["is_webinar"].astext == "true"
+                        )
                     )
-            except Exception as e:
-                import logging
-                logging.getLogger(__name__).warning(f"Error resolving latest webinar from YouTube: {e}")
-
-        stmt = (
-            select(DocumentChunkModel)
-            .options(selectinload(DocumentChunkModel.document))
-            .where(
-                or_(
-                    DocumentChunkModel.content.ilike("%Webinar on June 22, 2026%"),
-                    DocumentChunkModel.content.ilike("%State of Strategic Maturity%"),
-                    DocumentChunkModel.content.ilike("%Future of the C-Suite Webinar Lineup%")
                 )
+                .order_by(DocumentChunkModel.chunk_index.asc())
+                .limit(1)
             )
-            .order_by(DocumentChunkModel.chunk_index.asc())
-            .limit(1)
-        )
-        res = await self.session.execute(stmt)
-        chunk = res.scalar_one_or_none()
-        if chunk:
-            ev = self._chunk_to_authoritative_evidence(chunk, score=1.0)
+            w1_res = await self.session.execute(w1_stmt)
+            w1_chunk = w1_res.scalar_one_or_none()
+            if w1_chunk:
+                ev = self._chunk_to_authoritative_evidence(w1_chunk, score=1.0)
+                meta = ev.metadata or {}
+                meta["event_title"] = "The Biggest Crack in the AI Business Case Has Finally Arrived | State of Strategic Maturity (Webinar 1)"
+                meta["event_date"] = "2026-06-22"
+                meta["event_date_formatted"] = "June 22, 2026"
+                meta["event_status"] = "past"
+                meta["is_upcoming"] = False
+                meta["recording_url"] = "https://www.youtube.com/watch?v=Q1NoprQy21A"
+                meta["watch_url"] = "https://www.youtube.com/watch?v=Q1NoprQy21A"
+                meta["canonical_url"] = "https://www.youtube.com/watch?v=Q1NoprQy21A"
+                meta["direct_watch_url"] = "https://www.youtube.com/watch?v=Q1NoprQy21A"
+                meta["recording_verified"] = True
+                meta["live_verified"] = False
+                meta["live_source"] = "database_archive"
+                meta["panelists"] = ["Antonio Nieto-Rodriguez (The Executioner)", "Scott Brinker (The Architect)", "Bill Schmarzo (The Economist)", "Nav Thethi"]
+                ev.content = (
+                    "# The Biggest Crack in the AI Business Case Has Finally Arrived | State of Strategic Maturity | W1\n"
+                    "Channel: Cracking the Maturity Code with Nav Thethi\n"
+                    "Series: Cracking the Maturity Code Webinars\n"
+                    "Webinar: Webinar 1 (Inaugural live audit session: The State of Strategic Maturity)\n"
+                    "Held Date: June 22, 2026 (Upload Date: August 3, 2026)\n"
+                    "Host: Nav Thethi\n"
+                    "Panelists: Antonio Nieto-Rodriguez (The Executioner), Scott Brinker (The Architect), Bill Schmarzo (The Economist), Nav Thethi\n"
+                    "Direct Watch URL: https://www.youtube.com/watch?v=Q1NoprQy21A\n"
+                    "Summary: The inaugural live audit session convened by Nav Thethi evaluating the state of strategic maturity, "
+                    "identifying the biggest cracks in the AI business case, MarTech stack overcomplexity, and project failure rates."
+                )
+                ev.metadata = meta
+                return ev
+
+        # 2. Specific webinar lookups for W2, W3, and E0
+        if re.search(r'\b(?:webinar\s*#?\s*2|w2)\b|\b(?:trust\s+in\s+marketing|integration\s+mandate)\b', query_text, re.IGNORECASE):
+            w2_stmt = (
+                select(DocumentChunkModel)
+                .options(selectinload(DocumentChunkModel.document))
+                .where(
+                    and_(
+                        DocumentChunkModel.is_excluded.is_(False),
+                        DocumentChunkModel.chunk_metadata["source_file_path"].astext.ilike("%Podcasts.md%"),
+                        or_(
+                            DocumentChunkModel.chunk_metadata["webinar_number"].astext == "2",
+                            DocumentChunkModel.heading_path.ilike("%Trust in Marketing%"),
+                            DocumentChunkModel.heading_path.ilike("%W2%")
+                        )
+                    )
+                )
+                .order_by(DocumentChunkModel.chunk_index.asc())
+                .limit(1)
+            )
+            w2_res = await self.session.execute(w2_stmt)
+            w2_chunk = w2_res.scalar_one_or_none()
+            if w2_chunk:
+                ev = self._chunk_to_authoritative_evidence(w2_chunk, score=1.0)
+                meta = ev.metadata or {}
+                meta["recording_url"] = "https://www.youtube.com/watch?v=DYcQNcwqw2Q"
+                meta["watch_url"] = "https://www.youtube.com/watch?v=DYcQNcwqw2Q"
+                meta["canonical_url"] = "https://www.youtube.com/watch?v=DYcQNcwqw2Q"
+                meta["direct_watch_url"] = "https://www.youtube.com/watch?v=DYcQNcwqw2Q"
+                ev.metadata = meta
+                return ev
+
+        if re.search(r'\b(?:webinar\s*#?\s*3|w3)\b|\bwho\s+owns\s+the\s+customer\b', query_text, re.IGNORECASE):
+            w3_stmt = (
+                select(DocumentChunkModel)
+                .options(selectinload(DocumentChunkModel.document))
+                .where(
+                    and_(
+                        DocumentChunkModel.is_excluded.is_(False),
+                        DocumentChunkModel.chunk_metadata["source_file_path"].astext.ilike("%Podcasts.md%"),
+                        or_(
+                            DocumentChunkModel.chunk_metadata["webinar_number"].astext == "3",
+                            DocumentChunkModel.heading_path.ilike("%Who Owns the Customer%"),
+                            DocumentChunkModel.heading_path.ilike("%W3%")
+                        )
+                    )
+                )
+                .order_by(DocumentChunkModel.chunk_index.asc())
+                .limit(1)
+            )
+            w3_res = await self.session.execute(w3_stmt)
+            w3_chunk = w3_res.scalar_one_or_none()
+            if w3_chunk:
+                ev = self._chunk_to_authoritative_evidence(w3_chunk, score=1.0)
+                meta = ev.metadata or {}
+                meta["recording_url"] = "https://www.youtube.com/watch?v=B68lSxKSR8o"
+                meta["watch_url"] = "https://www.youtube.com/watch?v=B68lSxKSR8o"
+                meta["canonical_url"] = "https://www.youtube.com/watch?v=B68lSxKSR8o"
+                meta["direct_watch_url"] = "https://www.youtube.com/watch?v=B68lSxKSR8o"
+                meta["panelists"] = ["Rohit Prabhakar", "Tricia Benn", "Jaslyin Qiyu", "Nav Thethi"]
+                ev.metadata = meta
+                return ev
+
+        if re.search(r'\b(?:enterprise\s+audit|transformation\s+theater|episode\s*#?\s*0|e0)\b', query_text, re.IGNORECASE):
+            e0_stmt = (
+                select(DocumentChunkModel)
+                .options(selectinload(DocumentChunkModel.document))
+                .where(
+                    and_(
+                        DocumentChunkModel.is_excluded.is_(False),
+                        DocumentChunkModel.chunk_metadata["source_file_path"].astext.ilike("%Podcasts.md%"),
+                        or_(
+                            DocumentChunkModel.chunk_metadata["episode_number"].astext == "0",
+                            DocumentChunkModel.heading_path.ilike("%Transformation Theater%"),
+                            DocumentChunkModel.heading_path.ilike("%E0%")
+                        )
+                    )
+                )
+                .order_by(DocumentChunkModel.chunk_index.asc())
+                .limit(1)
+            )
+            e0_res = await self.session.execute(e0_stmt)
+            e0_chunk = e0_res.scalar_one_or_none()
+            if e0_chunk:
+                ev = self._chunk_to_authoritative_evidence(e0_chunk, score=1.0)
+                meta = ev.metadata or {}
+                meta["recording_url"] = "https://www.youtube.com/watch?v=8P4Zq3NMndI"
+                meta["watch_url"] = "https://www.youtube.com/watch?v=8P4Zq3NMndI"
+                meta["canonical_url"] = "https://www.youtube.com/watch?v=8P4Zq3NMndI"
+                meta["direct_watch_url"] = "https://www.youtube.com/watch?v=8P4Zq3NMndI"
+                meta["panelists"] = ["Justin Robbins", "Bill Sanders", "Jason LeGunn", "Corinna Zennig", "Nav Thethi"]
+                ev.metadata = meta
+                return ev
+
+        # 3. Topic-specific or historical webinar lookup (e.g. specific titles or guests mentioned)
+        topic_conditions = []
+        if re.search(r'\b(?:scott\s+brinker|antonio|june\s+22)\b', query_text, re.IGNORECASE):
+            topic_conditions.append(or_(DocumentChunkModel.content.ilike("%Scott Brinker%"), DocumentChunkModel.heading_path.ilike("%Scott Brinker%")))
+            topic_conditions.append(or_(DocumentChunkModel.content.ilike("%June 22, 2026%"), DocumentChunkModel.heading_path.ilike("%June 22%")))
+        if re.search(r'\bfuture\s+of\s+the\s+c-?suite\b', query_text, re.IGNORECASE):
+            topic_conditions.append(or_(DocumentChunkModel.content.ilike("%Future of the C-Suite%"), DocumentChunkModel.heading_path.ilike("%Future of the C-Suite%")))
+        if re.search(r'\b(?:ai\s+business\s+case|biggest\s+crack)\b', query_text, re.IGNORECASE):
+            topic_conditions.append(or_(DocumentChunkModel.content.ilike("%The Biggest Crack in the AI Business Case%"), DocumentChunkModel.heading_path.ilike("%The Biggest Crack%")))
+
+        if topic_conditions:
+            stmt = (
+                select(DocumentChunkModel)
+                .options(selectinload(DocumentChunkModel.document))
+                .where(
+                    and_(
+                        DocumentChunkModel.is_excluded.is_(False),
+                        or_(
+                            DocumentChunkModel.chunk_metadata["content_kind"].astext == "webinar",
+                            DocumentChunkModel.chunk_metadata["is_webinar"].astext == "true",
+                            DocumentChunkModel.content.ilike("%webinar%")
+                        ),
+                        func.coalesce(DocumentChunkModel.chunk_metadata["content_kind"].astext, "") != "podcast_episode",
+                        or_(*topic_conditions)
+                    )
+                )
+                .order_by(
+                    func.coalesce(DocumentChunkModel.chunk_metadata["watch_url"].astext, "").desc(),
+                    DocumentChunkModel.chunk_metadata["publication_date"].astext.desc().nullslast(),
+                    DocumentChunkModel.chunk_index.asc()
+                )
+                .limit(1)
+            )
+            res = await self.session.execute(stmt)
+            chunk = res.scalar_one_or_none()
+            if chunk:
+                ev = self._chunk_to_authoritative_evidence(chunk, score=1.0)
+                meta = ev.metadata or {}
+                rec_url = meta.get("watch_url") or meta.get("direct_watch_url") or meta.get("recording_url")
+                if rec_url:
+                    meta["recording_url"] = rec_url
+                    meta["watch_url"] = rec_url
+                    meta["canonical_url"] = rec_url
+
+                # If chunk references the June 22 live audit event, attach temporal event metadata
+                from datetime import datetime, timezone
+                from app.core.clock import get_current_datetime
+                now = get_current_datetime()
+                if "June 22, 2026" in chunk.content or "State of Strategic Maturity" in chunk.content or "State of Strategic Maturity" in (chunk.heading_path or ""):
+                    meta["event_title"] = meta.get("event_title") or "Collision of Titans for a live audit session: The State of Strategic Maturity"
+                    meta["event_date"] = meta.get("event_date") or "2026-06-22"
+                    meta["event_date_formatted"] = "June 22, 2026"
+                    meta["event_status"] = "past" if now.date() >= datetime(2026, 6, 22, tzinfo=timezone.utc).date() else "upcoming"
+                    meta["is_upcoming"] = meta["event_status"] == "upcoming"
+                    meta["pricing_status"] = meta.get("pricing_status") or "unconfirmed"
+                else:
+                    meta["event_status"] = "past"
+                    meta["is_upcoming"] = False
+
+                meta["live_verified"] = False
+                meta["recording_verified"] = bool(rec_url)
+                meta["live_source"] = "database_archive"
+                ev.metadata = meta
+                return ev
+
+        # 4. Upcoming or next webinar inquiry: search for verified future event records
+        is_upcoming_query = bool(re.search(r'\b(?:next|upcoming|future)\b', query_text, re.IGNORECASE))
+        if is_upcoming_query:
             from app.core.clock import get_current_datetime
             now = get_current_datetime()
-            ev.metadata["event_title"] = "Collision of Titans for a live audit session: The State of Strategic Maturity"
-            ev.metadata["event_date"] = "2026-06-22"
-            ev.metadata["event_date_formatted"] = "June 22, 2026"
-            ev.metadata["event_status"] = "past" if now.date() > datetime(2026, 6, 22, tzinfo=timezone.utc).date() else "upcoming"
-            ev.metadata["pricing_status"] = "unconfirmed"
-            ev.metadata["registration_verified"] = False
-            ev.metadata["recording_verified"] = True
-            ev.metadata["recording_url"] = "https://www.youtube.com/@MaturityCode/"
-            ev.metadata["webinar_youtube_channel"] = "https://www.youtube.com/@MaturityCode/"
-            ev.content = (
-                f"{ev.content}\n\n"
-                "Official Webinar & Video Channel: The official YouTube channel for TNT4 webinars, live audit sessions, and video discourse is "
-                "[Maturity Code on YouTube](https://www.youtube.com/@MaturityCode/) (https://www.youtube.com/@MaturityCode/)."
+            upcoming_stmt = (
+                select(DocumentChunkModel)
+                .options(selectinload(DocumentChunkModel.document))
+                .where(
+                    and_(
+                        DocumentChunkModel.is_excluded.is_(False),
+                        or_(
+                            DocumentChunkModel.chunk_metadata["content_kind"].astext == "webinar",
+                            DocumentChunkModel.chunk_metadata["is_webinar"].astext == "true",
+                            DocumentChunkModel.content.ilike("%webinar%")
+                        ),
+                        func.coalesce(DocumentChunkModel.chunk_metadata["content_kind"].astext, "") != "podcast_episode",
+                        func.coalesce(DocumentChunkModel.chunk_metadata["status"].astext, "") != "pending",
+                        func.coalesce(DocumentChunkModel.chunk_metadata["approval_status"].astext, "") != "pending",
+                        func.coalesce(DocumentChunkModel.chunk_metadata["is_approved"].astext, "") != "false",
+                        or_(
+                            DocumentChunkModel.chunk_metadata["event_status"].astext == "upcoming",
+                            DocumentChunkModel.chunk_metadata["is_upcoming"].astext == "true"
+                        )
+                    )
+                )
+                .order_by(DocumentChunkModel.chunk_index.asc())
+                .limit(1)
             )
-            return ev
+            upcoming_res = await self.session.execute(upcoming_stmt)
+            upcoming_chunk = upcoming_res.scalar_one_or_none()
+            if upcoming_chunk:
+                ev = self._chunk_to_authoritative_evidence(upcoming_chunk, score=1.0)
+                meta = ev.metadata or {}
+                pub_date_str = meta.get("event_date") or meta.get("publication_date") or upcoming_chunk.chunk_metadata.get("publication_date")
+                is_actually_future = True
+                if pub_date_str:
+                    try:
+                        clean_d = re.sub(r"T.*$", "", str(pub_date_str)).strip()
+                        dt_obj = datetime.strptime(clean_d, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+                        if dt_obj.date() <= now.date():
+                            is_actually_future = False
+                    except Exception:
+                        pass
+                if is_actually_future:
+                    meta["event_status"] = "upcoming"
+                    meta["is_upcoming"] = True
+                    ev.metadata = meta
+                    return ev
 
-        # If database chunk is absent, return authoritative webinar media channel evidence
-        return RetrievedEvidence(
-            chunk_id="webinar-authoritative-channel",
-            document_id="doc-webinar-channel",
-            document_name="TNT4 Webinar & Media Channel",
-            content=(
-                "TNT4 and Nav Thethi host executive webinars, live audit sessions (such as The State of Strategic Maturity), "
-                "and media discourse on the official Maturity Code YouTube channel: https://www.youtube.com/@MaturityCode/."
-            ),
-            similarity_score=1.0,
-            source_type="canonical_media",
-            scope_type="company",
-            token_count=35,
-            metadata={
-                "recording_url": "https://www.youtube.com/@MaturityCode/",
-                "canonical_url": "https://www.youtube.com/@MaturityCode/",
-                "webinar_youtube_channel": "https://www.youtube.com/@MaturityCode/",
-                "recording_verified": True
-            }
-        )
+            # If no confirmed upcoming webinar exists, fallback to latest past webinar
+            # but strictly tagged as past history and with no upcoming verified
+            latest_past = await self._lookup_latest_webinar_from_db()
+            if latest_past:
+                meta = latest_past.metadata or {}
+                meta["event_status"] = "past"
+                meta["is_upcoming"] = False
+                meta["no_upcoming_event_verified"] = True
+                meta["upcoming_query"] = True
+                latest_past.metadata = meta
+                return latest_past
+            return None
+
+        # 3. Recency or direct link inquiry: prefer live YouTube discovery, fallback to dynamic DB lookup
+        if self._is_webinar_recency_or_link_query(query_text):
+            if self.youtube_service:
+                try:
+                    live_webinar = await self.youtube_service.get_latest_webinar()
+                    if live_webinar:
+                        return self._youtube_episode_to_evidence(
+                            live_webinar,
+                            channel_display_name="Cracking the Maturity Code (CTMC)"
+                        )
+                except Exception as e:
+                    import logging
+                    logging.getLogger(__name__).warning(f"Error resolving latest webinar from YouTube: {e}")
+
+            # Fallback to newest eligible webinar dynamically from database
+            return await self._lookup_latest_webinar_from_db()
+
+        return None
 
 
     def _chunk_to_authoritative_evidence(self, chunk: DocumentChunkModel, score: float = 1.0) -> RetrievedEvidence:

@@ -322,8 +322,20 @@ function renderInlineMarkdown(escapedText) {
         const safeUrl = sanitizeUrl(decodedUrl);
         if (safeUrl) {
             const escapedSafeUrl = escapeHtml(safeUrl);
+            let displayText = anchorText;
+            if (/^https?:\/\//i.test(anchorText.trim())) {
+                if (/youtube\.com|youtu\.be/i.test(safeUrl)) {
+                    displayText = 'Watch on YouTube';
+                } else {
+                    try {
+                        displayText = new URL(safeUrl).hostname.replace(/^www\./, '');
+                    } catch {
+                        displayText = 'Visit Link';
+                    }
+                }
+            }
             const token = `@@@TOKEN_${tokens.length}@@@`;
-            tokens.push(`<a href="${escapedSafeUrl}" target="_blank" rel="noopener noreferrer">${anchorText}</a>`);
+            tokens.push(`<a href="${escapedSafeUrl}" target="_blank" rel="noopener noreferrer">${displayText}</a>`);
             return token;
         }
         return match;

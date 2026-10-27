@@ -494,4 +494,217 @@ def test_grounding_validator_nav_biggest_client_fallback_and_rejection(
     assert any(v.code == "NO_EVIDENCE_FOR_KNOWLEDGE_REQUEST" for v in fail_result.violations)
 
 
+def test_grounding_validator_germain_st_denis_phantom_episode_30_rejected(
+    grounding_validator,
+    validation_request_factory
+):
+    """
+    Verify that citing an unverified Episode 30 and duplicating Episode 28's URL
+    triggers DUPLICATE_RECORDING_URL_ACROSS_EPISODES, UNVERIFIED_EPISODE_CLAIM,
+    and MISATTRIBUTED_RECORDING_URL.
+    """
+    evidence = [
+        RetrievedEvidence(
+            chunk_id="chunk_e28",
+            document_id="doc_podcasts",
+            document_name="Podcasts.md",
+            content=(
+                "# The Boardroom Mistake Killing Transformation | Germain St-Denis | E28\n"
+                "Channel: Cracking the Maturity Code with Nav Thethi\n"
+                "Guest: Germain St-Denis, Creator of the People First Framework, Author of Empowering People Through Caring Leadership\n"
+                "Publication Date: June 4, 2026\n"
+                "Direct Watch URL: https://www.youtube.com/watch?v=E8KnXgAkLdI\n"
+                "Summary: Nav and Germain discuss digital transformation as a leadership challenge, "
+                "boardroom accountability, and closing the executive tech education gap."
+            ),
+            source_type="FACTUAL",
+            scope_type="shared",
+            token_count=120,
+            similarity_score=0.95,
+            metadata={
+                "episode_number": 28,
+                "watch_url": "https://www.youtube.com/watch?v=E8KnXgAkLdI",
+                "recording_url": "https://www.youtube.com/watch?v=E8KnXgAkLdI"
+            }
+        )
+    ]
+
+    # Hallucinated response that invents Episode 30 and duplicates E8KnXgAkLdI
+    hallucinated_response = (
+        "Germain St-Denis is a veteran strategist and creator of the People First Framework, "
+        "as well as the author of Empowering People Through Caring Leadership. He is a repeat guest "
+        "on Cracking the Maturity Code with Nav Thethi, appearing in:\n\n"
+        "Episode 28 (\"The Boardroom Mistake Killing Transformation\", June 4, 2026) — discussed why digital "
+        "transformation is a leadership challenge, boardroom accountability, and AI adoption. "
+        "[Watch here](https://www.youtube.com/watch?v=E8KnXgAkLdI)\n\n"
+        "Episode 30 (\"Stop Delegating Your Digital Strategy to IT\", June 16, 2026) — introduced the F.E.A.R. "
+        "framework (Fear of Missing Out, Education gaps, Alignment gaps, missing Strategic Roadmap) and emphasized "
+        "that executives must own the digital North Star rather than delegate it. "
+        "[Watch here](https://www.youtube.com/watch?v=E8KnXgAkLdI)"
+    )
+
+    request = validation_request_factory(
+        hallucinated_response,
+        evidence=evidence
+    )
+    request.current_user_message = "who is germain st dennis"
+
+    result = grounding_validator.validate(request)
+    assert result.status == ValidationStatus.FAIL
+    violation_codes = [v.code for v in result.violations]
+    assert "DUPLICATE_RECORDING_URL_ACROSS_EPISODES" in violation_codes
+    assert "UNVERIFIED_EPISODE_CLAIM" in violation_codes
+    assert "MISATTRIBUTED_RECORDING_URL" in violation_codes
+
+    # Grounded response with only verified Episode 28 passes cleanly
+    grounded_response = (
+        "Germain St-Denis is a veteran strategist and creator of the People First Framework, "
+        "as well as the author of Empowering People Through Caring Leadership. He appeared on "
+        "Cracking the Maturity Code with Nav Thethi in Episode 28 (\"The Boardroom Mistake Killing "
+        "Transformation\", June 4, 2026), discussing why digital transformation is a leadership challenge "
+        "and boardroom accountability: [Watch here](https://www.youtube.com/watch?v=E8KnXgAkLdI)."
+    )
+    valid_request = validation_request_factory(
+        grounded_response,
+        evidence=evidence
+    )
+    valid_request.current_user_message = "who is germain st dennis"
+    valid_result = grounding_validator.validate(valid_request)
+    assert valid_result.status == ValidationStatus.PASS
+    assert len(valid_result.violations) == 0
+
+
+def test_grounding_validator_distinct_episodes_with_distinct_urls_pass(
+    grounding_validator,
+    validation_request_factory
+):
+    """Verify that multiple distinct episodes with distinct, verified URLs pass validation."""
+    evidence = [
+        RetrievedEvidence(
+            chunk_id="chunk_e27",
+            document_id="doc_podcasts",
+            document_name="Podcasts.md",
+            content=(
+                "# Why AI Model Collapse Is the Ultimate Enterprise GTM Risk | Gary Lyng | E27\n"
+                "Channel: The Nav Thethi Show\n"
+                "Guest: Gary Lyng\n"
+                "Direct Watch URL: https://www.youtube.com/watch?v=FrhkVtVsGK0"
+            ),
+            source_type="FACTUAL",
+            scope_type="shared",
+            token_count=80,
+            similarity_score=0.95,
+            metadata={"episode_number": 27, "watch_url": "https://www.youtube.com/watch?v=FrhkVtVsGK0"}
+        ),
+        RetrievedEvidence(
+            chunk_id="chunk_e31",
+            document_id="doc_podcasts",
+            document_name="Podcasts.md",
+            content=(
+                "# The Real Reason Customers Leave Your Brand | Zack Hamilton | E31\n"
+                "Channel: Cracking the Maturity Code\n"
+                "Guest: Zack Hamilton\n"
+                "Direct Watch URL: https://www.youtube.com/watch?v=oTXYsN1w9Oc"
+            ),
+            source_type="FACTUAL",
+            scope_type="shared",
+            token_count=80,
+            similarity_score=0.95,
+            metadata={"episode_number": 31, "watch_url": "https://www.youtube.com/watch?v=oTXYsN1w9Oc"}
+        )
+    ]
+
+    valid_response = (
+        "The latest episode of The Nav Thethi Show is Episode 27 with Gary Lyng: "
+        "[Watch on YouTube](https://www.youtube.com/watch?v=FrhkVtVsGK0).\n\n"
+        "On Cracking the Maturity Code, the latest episode is Episode 31 with Zack Hamilton: "
+        "[Watch on YouTube](https://www.youtube.com/watch?v=oTXYsN1w9Oc)."
+    )
+
+    request = validation_request_factory(
+        valid_response,
+        evidence=evidence
+    )
+    result = grounding_validator.validate(request)
+    assert result.status == ValidationStatus.PASS
+    assert len(result.violations) == 0
+
+
+def test_grounding_validator_trailer_url_5scflmpbbpq_rejected(
+    grounding_validator,
+    validation_request_factory
+):
+    """
+    Verify that providing the 2-minute channel teaser/trailer (5SCFlMpBbPQ)
+    as a direct watch link for Webinar 1 or any webinar is strictly rejected.
+    """
+    evidence = [
+        RetrievedEvidence(
+            chunk_id="chunk_w1",
+            document_id="doc_podcasts",
+            document_name="Podcasts.md",
+            content=(
+                "# The Biggest Crack in the AI Business Case Has Finally Arrived | State of Strategic Maturity | W1\n"
+                "Channel: Cracking the Maturity Code with Nav Thethi\n"
+                "Panelists: Antonio Nieto-Rodriguez, Scott Brinker, Bill Schmarzo, Nav Thethi\n"
+                "Direct Watch URL: https://www.youtube.com/watch?v=Q1NoprQy21A"
+            ),
+            source_type="FACTUAL",
+            scope_type="shared",
+            token_count=80,
+            similarity_score=0.95,
+            metadata={
+                "webinar_number": 1,
+                "episode_number": 1,
+                "watch_url": "https://www.youtube.com/watch?v=Q1NoprQy21A",
+                "recording_url": "https://www.youtube.com/watch?v=Q1NoprQy21A"
+            }
+        )
+    ]
+
+    # The exact hallucination reported by the user: citing 5SCFlMpBbPQ for Webinar 1
+    hallucinated_response = (
+        "The oldest verified webinar in the archives is Webinar 1: \"State of Strategic Maturity\" "
+        "from the Cracking the Maturity Code series, held on June 22, 2026.\n"
+        "This was the inaugural live audit session featuring:\n"
+        "- Nav Thethi\n"
+        "- Antonio Nieto-Rodriguez (The Executioner)\n"
+        "- Scott Brinker (The Architect)\n"
+        "- Bill Schmarzo (The Economist)\n\n"
+        "You can watch it here: [Watch Webinar 1 on YouTube](https://www.youtube.com/watch?v=5SCFlMpBbPQ)"
+    )
+
+    request = validation_request_factory(
+        hallucinated_response,
+        evidence=evidence
+    )
+    request.current_user_message = "what is the oldest verified webinar"
+    result = grounding_validator.validate(request)
+    assert result.status == ValidationStatus.FAIL
+    violation_codes = [v.code for v in result.violations]
+    assert "TEASER_TRAILER_AS_FULL_CONTENT_URL" in violation_codes
+
+    # Grounded response citing verified Q1NoprQy21A passes cleanly
+    grounded_response = (
+        "The oldest verified webinar in the archives is Webinar 1: \"State of Strategic Maturity\" "
+        "from the Cracking the Maturity Code series, held on June 22, 2026.\n"
+        "This was the inaugural live audit session featuring:\n"
+        "- Nav Thethi\n"
+        "- Antonio Nieto-Rodriguez (The Executioner)\n"
+        "- Scott Brinker (The Architect)\n"
+        "- Bill Schmarzo (The Economist)\n\n"
+        "You can watch it here: [Watch Webinar 1 on YouTube](https://www.youtube.com/watch?v=Q1NoprQy21A)"
+    )
+    valid_request = validation_request_factory(
+        grounded_response,
+        evidence=evidence
+    )
+    valid_request.current_user_message = "what is the oldest verified webinar"
+    valid_result = grounding_validator.validate(valid_request)
+    assert valid_result.status == ValidationStatus.PASS
+    assert len(valid_result.violations) == 0
+
+
+
+
 
