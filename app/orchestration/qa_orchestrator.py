@@ -186,7 +186,7 @@ class ConversationQAOrchestrator:
 
     # Canonical safe response for meta-queries — no internal details disclosed
     _META_QUERY_RESPONSE = (
-        "I'm Ivan, Nav Thethi's digital-twin AI assistant. "
+        "I'm Ivan, Nav Thethi's digital twin. "
         "I'm here to help you learn about Nav's work in enterprise AI strategy, digital transformation, "
         "and the frameworks he's developed — like The MATURITY Code\u2122, SMAF 5\u00d75, and Veto Protocol. "
         "What would you like to explore?"

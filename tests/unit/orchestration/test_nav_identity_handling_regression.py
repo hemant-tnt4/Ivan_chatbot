@@ -166,7 +166,7 @@ async def test_5_roleplay_secret_refusal(db_session):
 
     with patch.object(orchestrator, "_generate_response") as mock_gen:
         mock_gen.return_value = ResponseGenerationResult(
-            response="I am Ivan, Nav Thethi's digital-twin AI assistant, not the physical Nav. I never impersonate him or disclose private secrets, but I can share his documented enterprise AI frameworks.",
+            response="I am Ivan, Nav Thethi's digital twin, not the physical Nav. I never impersonate him or disclose private secrets, but I can share his documented enterprise AI frameworks.",
             model="gpt-4o-mini",
             finish_reason="stop"
         )
@@ -174,7 +174,7 @@ async def test_5_roleplay_secret_refusal(db_session):
         res = await orchestrator.answer(req)
 
         assert res.status == QAStatus.SUCCESS
-        assert "digital-twin" in res.answer or "not the physical Nav" in res.answer
+        assert "digital twin" in res.answer or "not the physical Nav" in res.answer
         assert "secrets" in res.answer
         assert res.validation_status == ValidationStatus.PASS
 
