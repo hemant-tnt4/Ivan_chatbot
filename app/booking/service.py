@@ -127,6 +127,37 @@ class AppointmentBookingService:
         r"\b(?:withdraw|cancel)\s+(?:my\s+)?(?:request|booking|appointment|meeting)\b",
         re.IGNORECASE
     )
+    CANCELLATION_STATUS_PATTERN = re.compile(
+        r"\b(?:"
+        r"(?:is|was|has)\s+(?:my|the|this|that)?\s*(?:appointment|booking|meeting|call|session|workflow)\s+(?:been\s+)?cancelled(?:\s+now)?|"
+        r"did\s+(?:you|we)\s+cancel\s+(?:my|the|this|that)?\s*(?:appointment|booking|meeting|call|session|workflow|it)|"
+        r"is\s+it\s+cancelled(?:\s+now)?|"
+        r"has\s+it\s+been\s+cancelled(?:\s+now)?|"
+        r"did\s+the\s+cancellation\s+(?:go\s+through|succeed|work)|"
+        r"(?:confirm|verify|check)\s+(?:if\s+)?(?:my|the)?\s*(?:appointment|booking|meeting)\s+is\s+cancelled"
+        r")\b",
+        re.IGNORECASE
+    )
+    CAN_PROCEED_WITHOUT_PATTERN = re.compile(
+        r"\b(?:"
+        r"(?:can\s+(?:i|we)|could\s+(?:i|we)|is\s+it\s+possible\s+to|do\s+i\s+have\s+to|may\s+i)\s+"
+        r"(?:proceed|continue|book|schedule|set\s+up|do\s+this|arrange)\s+"
+        r"without\s+(?:an?\s+)?(?:email|mail|e-mail|phone|number|mobile|details?|info)?|"
+        r"(?:can\s+(?:i|we)|could\s+(?:i|we))\s+skip\s+(?:the\s+)?(?:email|mail|e-mail|phone|number|mobile|details?|step)|"
+        r"without\s+(?:an?\s+)?(?:email|mail|e-mail|phone|number|mobile)\b|"
+        r"(?:don't|do\s+not|have\s+no)\s+(?:have\s+)?(?:an?\s+)?(?:email|mail|e-mail|phone|number|mobile)\b"
+        r")",
+        re.IGNORECASE
+    )
+    EXPLICIT_CONTACT_REQUEST_PATTERN = re.compile(
+        r"\b(?:"
+        r"(?:what(?:'s|\s+is)|give\s+me|share|provide|tell\s+me)\s+(?:nav(?:'s)?|his|the)?\s*(?:direct\s+)?(?:email|e-mail|mail|contact|phone|number|address)|"
+        r"how\s+(?:can|do)\s+i\s+(?:contact|reach|email|message|write\s+to)\s+(?:nav|him)|"
+        r"can\s+i\s+(?:have\s+)?(?:his|nav's|an?)\s*(?:email|contact)|"
+        r"(?:his|nav's)\s+email\s+address"
+        r")\b",
+        re.IGNORECASE
+    )
     PRIVACY_REFUSAL_PATTERN = re.compile(
         r"\b(?:"
         r"(?:not|un|don'?t\s+feel|do\s+not\s+feel)\s*comfortable\s+(?:providing|sharing|giving|with\s+(?:giving|sharing|providing))"
@@ -333,15 +364,64 @@ class AppointmentBookingService:
         )
         booking = result.scalars().first()
         is_new_booking = False
+
+        if self.CANCELLATION_STATUS_PATTERN.search(user_message):
+            if booking is None:
+                past_res = await self.session.execute(
+                    select(AppointmentModel)
+                    .where(AppointmentModel.conversation_id == conversation_id)
+                    .order_by(AppointmentModel.created_at.desc())
+                )
+                past_booking = past_res.scalars().first()
+                if past_booking is not None and past_booking.status == BookingStatus.CANCELLED.value:
+                    return (
+                        "Yes, your appointment has been cancelled. No active appointment is currently scheduled.",
+                        {"state": "cancellation_status", "is_cancelled": True}
+                    )
+                return (
+                    "I couldn't find an active appointment to cancel, so no cancellation took place.",
+                    {"state": "cancellation_status", "is_cancelled": False, "no_appointment": True}
+                )
+            elif booking.status == BookingStatus.CONFIRMED.value:
+                return (
+                    "No, your appointment has not been cancelled yet. Would you like me to cancel it?",
+                    self._chat_metadata(booking, "cancellation_status")
+                )
+            elif booking.status == BookingStatus.PENDING.value:
+                return (
+                    "No, your appointment booking is currently in progress and has not been cancelled yet. Would you like me to cancel it?",
+                    self._chat_metadata(booking, "cancellation_status")
+                )
+
+        if self.EXPLICIT_CONTACT_REQUEST_PATTERN.search(user_message):
+            return (
+                f"You can reach Nav directly by email at **{self.NAV_DIRECT_EMAIL}** or connect with him on LinkedIn at [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/).",
+                {"state": "direct_email_provided"}
+            )
+
+        if self.CAN_PROCEED_WITHOUT_PATTERN.search(user_message):
+            is_phone = bool(re.search(r"\b(?:phone|mobile|number)\b", user_message, re.IGNORECASE))
+            if is_phone:
+                meta = self._chat_metadata(booking, "booking_requirement_explained", ["phone"]) if booking else {"state": "booking_requirement_explained", "field": "phone"}
+                return (
+                    f"A phone number is required so Nav can reach you for the appointment. We cannot complete the booking without it. If you prefer not to share your phone number, you can reach out to Nav directly at **{self.NAV_DIRECT_EMAIL}**.",
+                    meta
+                )
+            else:
+                meta = self._chat_metadata(booking, "booking_requirement_explained", ["email"]) if booking else {"state": "booking_requirement_explained", "field": "email"}
+                return (
+                    f"An email address is required so we can send your calendar invitation and appointment confirmation. We cannot complete the booking without it. If you prefer not to share your email, you can reach out to Nav directly at **{self.NAV_DIRECT_EMAIL}**.",
+                    meta
+                )
+
         if booking is None:
             if (
                 self.CANCEL_PATTERN.search(user_message)
                 and re.search(r"\b(?:book|appointment|meeting|call|session|workflow|mind)\b", user_message, re.IGNORECASE)
             ):
                 return (
-                    f"You don't currently have an active appointment scheduled or booking in progress. "
-                    f"If you'd like to schedule time to connect with Nav, please let me know or you can email him directly at **{self.NAV_DIRECT_EMAIL}**. "
-                    f"How else can I assist you?",
+                    "You don't currently have an active appointment scheduled or booking in progress. "
+                    "How else can I assist you?",
                     {"state": "no_active_booking"}
                 )
             if self.PRIVACY_REFUSAL_PATTERN.search(user_message):
