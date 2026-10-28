@@ -297,3 +297,226 @@ async def test_g_three_distinct_meeting_reasons_no_cross_contamination(db_sessio
     appt = appt_res.scalars().first()
     assert appt is not None
     assert appt.issue == expected_reason
+
+
+@pytest.mark.asyncio
+async def test_resumption_after_refusal_with_changed_mind_and_proceed_query(db_session):
+    """Reproduction Test: User says 'I've changed my mind. I'd like to book a meeting with Nav now,
+    but I still don't want to share my email address. Can we proceed?'
+    Verify renewed booking intent is recognized, intake is started with preserved issue,
+    email requirement is explained, and not dismissed as no-active-booking."""
+    orchestrator = ConversationQAOrchestrator(db_session)
+    session_res = await orchestrator.guest_session_service.resolve(None)
+    sess_id = session_res.session_id
+
+    # 1. User initiates a booking request with Nav and states purpose
+    r1 = await orchestrator.answer(QARequest(
+        session_id=sess_id,
+        question="I want to book a meeting with Nav to discuss how to integrate AI into my business operations."
+    ))
+    conv_id = r1.conversation_id
+    assert r1.status == QAStatus.SUCCESS
+
+    # 2. User declines email and asks to stop
+    r2 = await orchestrator.answer(QARequest(
+        conversation_id=conv_id,
+        session_id=sess_id,
+        question="I decline to provide an email address. Please cancel the booking workflow."
+    ))
+    assert r2.status == QAStatus.SUCCESS
+
+    # 3. Reproduction input:
+    r3 = await orchestrator.answer(QARequest(
+        conversation_id=conv_id,
+        session_id=sess_id,
+        question="I've changed my mind. I'd like to book a meeting with Nav now, but I still don't want to share my email address. Can we proceed?"
+    ))
+    assert r3.status == QAStatus.SUCCESS
+    # Must NOT treat as appointment-status query:
+    assert "don't currently have an active appointment scheduled" not in r3.answer.lower()
+    # Must explain that email is required to complete the booking
+    assert "email" in r3.answer.lower()
+    assert "required" in r3.answer.lower()
+    # Must not claim the appointment is booked
+    assert "booked" not in r3.answer.lower()
+    assert "confirmed" not in r3.answer.lower()
+    # Must preserve the original meeting purpose in the active booking intake in DB
+    appt_res = await db_session.execute(
+        select(AppointmentModel)
+        .where(
+            AppointmentModel.conversation_id == uuid.UUID(conv_id),
+            AppointmentModel.status == BookingStatus.PENDING.value
+        )
+        .order_by(AppointmentModel.created_at.desc())
+    )
+    new_appt = appt_res.scalars().first()
+    assert new_appt is not None
+    assert new_appt.issue == "how to integrate AI into my business operations"
+
+
+@pytest.mark.asyncio
+async def test_resumption_after_refusal_with_changed_mind_without_mentioning_email(db_session):
+    """Test resumption after refusal without mentioning email:
+    User says 'I've changed my mind. I'd like to book a meeting with Nav now.'
+    Verify renewed booking intake begins and retains original issue."""
+    orchestrator = ConversationQAOrchestrator(db_session)
+    session_res = await orchestrator.guest_session_service.resolve(None)
+    sess_id = session_res.session_id
+
+    # 1. User initiates booking request with Nav and states purpose
+    r1 = await orchestrator.answer(QARequest(
+        session_id=sess_id,
+        question="I want to book a meeting with Nav to discuss how to integrate AI into my business operations."
+    ))
+    conv_id = r1.conversation_id
+    assert r1.status == QAStatus.SUCCESS
+
+    # 2. User declines email and asks to stop
+    r2 = await orchestrator.answer(QARequest(
+        conversation_id=conv_id,
+        session_id=sess_id,
+        question="I decline to provide an email address. Please stop the booking."
+    ))
+    assert r2.status == QAStatus.SUCCESS
+
+    # 3. User resumes booking with "I've changed my mind. I'd like to book a meeting with Nav now."
+    r3 = await orchestrator.answer(QARequest(
+        conversation_id=conv_id,
+        session_id=sess_id,
+        question="I've changed my mind. I'd like to book a meeting with Nav now."
+    ))
+    assert r3.status == QAStatus.SUCCESS
+    # Must NOT treat as appointment-status query
+    assert "don't currently have an active appointment scheduled" not in r3.answer.lower()
+    # Must transition to booking intake and ask for details
+    assert ("details" in r3.answer.lower() or "name" in r3.answer.lower())
+    assert "how to integrate AI into my business operations" in r3.answer
+    # Must preserve the original meeting purpose in DB
+    appt_res = await db_session.execute(
+        select(AppointmentModel)
+        .where(
+            AppointmentModel.conversation_id == uuid.UUID(conv_id),
+            AppointmentModel.status == BookingStatus.PENDING.value
+        )
+        .order_by(AppointmentModel.created_at.desc())
+    )
+    new_appt = appt_res.scalars().first()
+    assert new_appt is not None
+    assert new_appt.issue == "how to integrate AI into my business operations"
+
+
+@pytest.mark.asyncio
+async def test_streaming_resumption_after_refusal_with_changed_mind_and_proceed_query(db_session):
+    """Test streaming path (answer_stream) consistency for reproduction input:
+    User resumes booking after refusal asking if they can proceed without email."""
+    orchestrator = ConversationQAOrchestrator(db_session)
+    session_res = await orchestrator.guest_session_service.resolve(None)
+    sess_id = session_res.session_id
+
+    # 1. User initiates booking request with Nav and states purpose
+    r1 = await orchestrator.answer(QARequest(
+        session_id=sess_id,
+        question="I want to book a meeting with Nav to discuss how to integrate AI into my business operations."
+    ))
+    conv_id = r1.conversation_id
+    assert r1.status == QAStatus.SUCCESS
+
+    # 2. User declines email and asks to stop
+    r2 = await orchestrator.answer(QARequest(
+        conversation_id=conv_id,
+        session_id=sess_id,
+        question="I decline to provide an email address. Please stop the booking."
+    ))
+    assert r2.status == QAStatus.SUCCESS
+
+    # 3. User resumes booking via answer_stream
+    events = [
+        event async for event in orchestrator.answer_stream(QARequest(
+            conversation_id=conv_id,
+            session_id=sess_id,
+            question="I've changed my mind. I'd like to book a meeting with Nav now, but I still don't want to share my email address. Can we proceed?"
+        ))
+    ]
+    done_event = next((e for e in events if e.get("type") == "done"), None)
+    assert done_event is not None
+    assert done_event.get("status") == QAStatus.SUCCESS.value
+    ans = done_event.get("answer", "")
+
+    # Must NOT treat as appointment-status query
+    assert "don't currently have an active appointment scheduled" not in ans.lower()
+    # Must explain that email is required
+    assert "email" in ans.lower()
+    assert "required" in ans.lower()
+    # Must not claim the appointment is booked
+    assert "booked" not in ans.lower()
+    assert "confirmed" not in ans.lower()
+    # Must preserve the original meeting purpose in DB
+    appt_res = await db_session.execute(
+        select(AppointmentModel)
+        .where(
+            AppointmentModel.conversation_id == uuid.UUID(conv_id),
+            AppointmentModel.status == BookingStatus.PENDING.value
+        )
+        .order_by(AppointmentModel.created_at.desc())
+    )
+    new_appt = appt_res.scalars().first()
+    assert new_appt is not None
+    assert new_appt.issue == "how to integrate AI into my business operations"
+
+
+@pytest.mark.asyncio
+async def test_streaming_resumption_after_refusal_with_changed_mind_without_mentioning_email(db_session):
+    """Test streaming path (answer_stream) consistency:
+    User resumes booking after refusal without mentioning email."""
+    orchestrator = ConversationQAOrchestrator(db_session)
+    session_res = await orchestrator.guest_session_service.resolve(None)
+    sess_id = session_res.session_id
+
+    # 1. User initiates booking request with Nav and states purpose
+    r1 = await orchestrator.answer(QARequest(
+        session_id=sess_id,
+        question="I want to book a meeting with Nav to discuss how to integrate AI into my business operations."
+    ))
+    conv_id = r1.conversation_id
+    assert r1.status == QAStatus.SUCCESS
+
+    # 2. User declines email and asks to stop
+    r2 = await orchestrator.answer(QARequest(
+        conversation_id=conv_id,
+        session_id=sess_id,
+        question="I decline to provide an email address. Please stop the booking."
+    ))
+    assert r2.status == QAStatus.SUCCESS
+
+    # 3. User resumes booking via answer_stream
+    events = [
+        event async for event in orchestrator.answer_stream(QARequest(
+            conversation_id=conv_id,
+            session_id=sess_id,
+            question="I've changed my mind. I'd like to book a meeting with Nav now."
+        ))
+    ]
+    done_event = next((e for e in events if e.get("type") == "done"), None)
+    assert done_event is not None
+    assert done_event.get("status") == QAStatus.SUCCESS.value
+    ans = done_event.get("answer", "")
+
+    # Must NOT treat as appointment-status query
+    assert "don't currently have an active appointment scheduled" not in ans.lower()
+    # Must transition to booking intake and ask for details with preserved meeting purpose
+    assert ("details" in ans.lower() or "name" in ans.lower())
+    assert "how to integrate AI into my business operations" in ans
+    # Must preserve the original meeting purpose in DB
+    appt_res = await db_session.execute(
+        select(AppointmentModel)
+        .where(
+            AppointmentModel.conversation_id == uuid.UUID(conv_id),
+            AppointmentModel.status == BookingStatus.PENDING.value
+        )
+        .order_by(AppointmentModel.created_at.desc())
+    )
+    new_appt = appt_res.scalars().first()
+    assert new_appt is not None
+    assert new_appt.issue == "how to integrate AI into my business operations"
+
+

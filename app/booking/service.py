@@ -119,7 +119,7 @@ class AppointmentBookingService:
     CANCEL_PATTERN = re.compile(
         r"\b(?:cancel|stop|abort)\s+(?:(?:my|the|this|current)\s+)?"
         r"(?:booking|appointment|meeting|call|session|workflow)\b|"
-        r"\b(?:changed?\s+(?:my|our)\s+mind|change\s+mind)\b|"
+        r"\b(?:changed?\s+(?:my|our)\s+mind|change\s+mind)(?!\s*[,.]?\s*(?:i'd|i\s+would|i|we|please|let's|can\s+we)?\s*(?:like\s+to\s+|want\s+to\s+|need\s+to\s+)?(?:book|schedule|set\s+up|meet|have\s+an?\s+appointment))\b|"
         r"\b(?:don't|do\s+not)\s+want\s+(?:to\s+)?(?:book|meet|schedule|an?\s+appointment|a\s+meeting|a\s+call)\b|"
         r"\b(?:no\s+longer\s+want|forget\s+it|never\s*mind|nevermind|cancel\s+it|drop\s+it)\b|"
         r"^(?:cancel|stop|abort)(?:\s+(?:it|this|that|now|here|please))?[.!?]*$|"
@@ -145,7 +145,9 @@ class AppointmentBookingService:
         r"without\s+(?:an?\s+)?(?:email|mail|e-mail|phone|number|mobile|details?|info)?|"
         r"(?:can\s+(?:i|we)|could\s+(?:i|we))\s+skip\s+(?:the\s+)?(?:email|mail|e-mail|phone|number|mobile|details?|step)|"
         r"without\s+(?:an?\s+)?(?:email|mail|e-mail|phone|number|mobile)\b|"
-        r"(?:don't|do\s+not|have\s+no)\s+(?:have\s+)?(?:an?\s+)?(?:email|mail|e-mail|phone|number|mobile)\b"
+        r"(?:don't|do\s+not|have\s+no)\s+(?:have\s+)?(?:an?\s+)?(?:email|mail|e-mail|phone|number|mobile)\b|"
+        r"(?:(?:still\s+)?(?:don't|do\s+not|won't|prefer\s+not\s+to|rather\s+not)\s+(?:want\s+to\s+)?(?:share|give|provide)\s+(?:my\s+)?(?:email|mail|e-mail|phone|number|mobile)[^.?!]*?[.?!]?\s*can\s+(?:i|we)\s+(?:proceed|continue|book|schedule|do\s+this))|"
+        r"(?:can\s+(?:i|we)\s+(?:proceed|continue|book|schedule|do\s+this)[^.?!]*?[.?!]?\s*(?:(?:i|we)\s+)?(?:still\s+)?(?:don't|do\s+not|won't|prefer\s+not\s+to|rather\s+not)\s+(?:want\s+to\s+)?(?:share|give|provide)\s+(?:my\s+)?(?:email|mail|e-mail|phone|number|mobile))"
         r")",
         re.IGNORECASE
     )
@@ -474,70 +476,68 @@ class AppointmentBookingService:
                 {"state": "direct_email_provided"}
             )
 
-        if self.CAN_PROCEED_WITHOUT_PATTERN.search(user_message):
-            is_phone = bool(re.search(r"\b(?:phone|mobile|number)\b", user_message, re.IGNORECASE))
-            if is_phone:
-                meta = self._chat_metadata(booking, "booking_requirement_explained", ["phone"]) if booking else {"state": "booking_requirement_explained", "field": "phone"}
-                return (
-                    f"A phone number is required so Nav can reach you for the appointment. We cannot complete the booking without it. If you prefer not to share your phone number, you can reach out to Nav directly at **{self.NAV_DIRECT_EMAIL}**.",
-                    meta
-                )
-            else:
-                meta = self._chat_metadata(booking, "booking_requirement_explained", ["email"]) if booking else {"state": "booking_requirement_explained", "field": "email"}
-                return (
-                    f"An email address is required so we can send your calendar invitation and appointment confirmation. We cannot complete the booking without it. If you prefer not to share your email, you can reach out to Nav directly at **{self.NAV_DIRECT_EMAIL}**.",
-                    meta
-                )
-
         if booking is None:
-            if (
-                self.CANCEL_PATTERN.search(user_message)
-                and re.search(r"\b(?:book|appointment|meeting|call|session|workflow|mind)\b", user_message, re.IGNORECASE)
-            ):
-                return (
-                    "You don't currently have an active appointment scheduled or booking in progress. "
-                    "How else can I assist you?",
-                    {"state": "no_active_booking"}
-                )
-            if self.PRIVACY_REFUSAL_PATTERN.search(user_message):
-                is_email_refusal = bool(re.search(r"\b(?:email|mail|e-mail)\b", user_message, re.IGNORECASE))
-                is_phone_refusal = bool(re.search(r"\b(?:phone|mobile|number)\b", user_message, re.IGNORECASE))
-                if is_email_refusal and not is_phone_refusal:
-                    declined_detail = "your email address"
-                elif is_phone_refusal and not is_email_refusal:
-                    declined_detail = "your phone number"
-                else:
-                    declined_detail = "your email or phone number"
-
-                prior_issue = None
-                try:
-                    past_res = await self.session.execute(
-                        select(AppointmentModel.issue)
-                        .where(
-                            AppointmentModel.conversation_id == conversation_id,
-                            AppointmentModel.issue.isnot(None)
-                        )
-                        .order_by(AppointmentModel.created_at.desc())
+            if not force_booking_intent:
+                if (
+                    self.CANCEL_PATTERN.search(user_message)
+                    and re.search(r"\b(?:book|appointment|meeting|call|session|workflow|mind)\b", user_message, re.IGNORECASE)
+                ):
+                    return (
+                        "You don't currently have an active appointment scheduled or booking in progress. "
+                        "How else can I assist you?",
+                        {"state": "no_active_booking"}
                     )
-                    past_item = past_res.scalars().first()
-                    past_issue = getattr(past_item, "issue", past_item) if past_item else None
-                    if past_issue and isinstance(past_issue, str) and not self.is_pure_contact_request(past_issue):
-                        prior_issue = self.normalize_meeting_reason(past_issue)
-                except Exception:
-                    pass
-                if not prior_issue:
-                    prior_issue = await self._get_prior_issue_from_conversation(conversation_id)
+                if self.CAN_PROCEED_WITHOUT_PATTERN.search(user_message):
+                    is_phone = bool(re.search(r"\b(?:phone|mobile|number)\b", user_message, re.IGNORECASE))
+                    if is_phone:
+                        return (
+                            f"A phone number is required so Nav can reach you for the appointment. We cannot complete the booking without it. If you prefer not to share your phone number, you can reach out to Nav directly at **{self.NAV_DIRECT_EMAIL}**.",
+                            {"state": "booking_requirement_explained", "field": "phone"}
+                        )
+                    else:
+                        return (
+                            f"An email address is required so we can send your calendar invitation and appointment confirmation. We cannot complete the booking without it. If you prefer not to share your email, you can reach out to Nav directly at **{self.NAV_DIRECT_EMAIL}**.",
+                            {"state": "booking_requirement_explained", "field": "email"}
+                        )
+                if self.PRIVACY_REFUSAL_PATTERN.search(user_message):
+                    is_email_refusal = bool(re.search(r"\b(?:email|mail|e-mail)\b", user_message, re.IGNORECASE))
+                    is_phone_refusal = bool(re.search(r"\b(?:phone|mobile|number)\b", user_message, re.IGNORECASE))
+                    if is_email_refusal and not is_phone_refusal:
+                        declined_detail = "your email address"
+                    elif is_phone_refusal and not is_email_refusal:
+                        declined_detail = "your phone number"
+                    else:
+                        declined_detail = "your email or phone number"
 
-                issue_ctx = self._format_meeting_context(prior_issue)
-                return (
-                    f"I completely understand! If you are not comfortable providing {declined_detail}, "
-                    f"you can directly email Nav at **{self.NAV_DIRECT_EMAIL}**{issue_ctx}. "
-                    f"Feel free to share the details or issues you're facing, and he will get in touch with you directly.\n\n"
-                    f"How else can I help you today?",
-                    {"state": "direct_email_provided"}
-                )
-            if not force_booking_intent and not self.BOOKING_INTENT_PATTERN.search(user_message):
-                return None
+                    prior_issue = None
+                    try:
+                        past_res = await self.session.execute(
+                            select(AppointmentModel.issue)
+                            .where(
+                                AppointmentModel.conversation_id == conversation_id,
+                                AppointmentModel.issue.isnot(None)
+                            )
+                            .order_by(AppointmentModel.created_at.desc())
+                        )
+                        past_item = past_res.scalars().first()
+                        past_issue = getattr(past_item, "issue", past_item) if past_item else None
+                        if past_issue and isinstance(past_issue, str) and not self.is_pure_contact_request(past_issue):
+                            prior_issue = self.normalize_meeting_reason(past_issue)
+                    except Exception:
+                        pass
+                    if not prior_issue:
+                        prior_issue = await self._get_prior_issue_from_conversation(conversation_id)
+
+                    issue_ctx = self._format_meeting_context(prior_issue)
+                    return (
+                        f"I completely understand! If you are not comfortable providing {declined_detail}, "
+                        f"you can directly email Nav at **{self.NAV_DIRECT_EMAIL}**{issue_ctx}. "
+                        f"Feel free to share the details or issues you're facing, and he will get in touch with you directly.\n\n"
+                        f"How else can I help you today?",
+                        {"state": "direct_email_provided"}
+                    )
+                if not self.BOOKING_INTENT_PATTERN.search(user_message):
+                    return None
             conversation_result = await self.session.execute(
                 select(ConversationModel)
                 .where(ConversationModel.id == conversation_id)
@@ -631,6 +631,79 @@ class AppointmentBookingService:
             else:
                 # Unrelated query on a conversation with a confirmed booking - route to RAG
                 return None
+        # Hydrate pre-existing user facts from session memory and initial_details
+        combined_details = dict(initial_details or {})
+        conversation = await self.session.get(ConversationModel, conversation_id)
+        if conversation and getattr(conversation, "owner_session_hash", None) and isinstance(conversation.owner_session_hash, str):
+            try:
+                from app.conversation.user_memory import UserMemoryService
+                mem_facts = await UserMemoryService(self.session).get_memory(
+                    conversation.owner_session_hash,
+                    user_id=getattr(conversation, "user_id", None)
+                )
+                if isinstance(mem_facts, dict):
+                    for k in ("name", "email", "phone", "company", "company_name", "issue"):
+                        if k in mem_facts and k not in combined_details:
+                            combined_details[k] = mem_facts[k]
+            except Exception:
+                logger.exception("Failed to load user memory for booking")
+
+        # If issue is not yet known, extract from user message, prior appointment in this conversation, user memory, or conversation history
+        if not combined_details.get("issue") and not booking.issue:
+            current_issue = self._extract_issue_from_user_message(user_message)
+            if current_issue and not self.is_pure_contact_request(current_issue):
+                combined_details["issue"] = current_issue
+            else:
+                # Check most recent prior appointment in this conversation
+                try:
+                    past_res = await self.session.execute(
+                        select(AppointmentModel.issue)
+                        .where(
+                            AppointmentModel.conversation_id == conversation_id,
+                            AppointmentModel.id != booking.id,
+                            AppointmentModel.issue.isnot(None)
+                        )
+                        .order_by(AppointmentModel.created_at.desc())
+                    )
+                    past_item = past_res.scalars().first()
+                    past_issue = getattr(past_item, "issue", past_item) if past_item else None
+                    if past_issue and isinstance(past_issue, str) and not self.is_pure_contact_request(past_issue):
+                        combined_details["issue"] = self.normalize_meeting_reason(past_issue)
+                except Exception:
+                    pass
+
+            if not combined_details.get("issue"):
+                if (
+                    conversation
+                    and isinstance(getattr(conversation, "current_topic", None), str)
+                    and conversation.current_topic.strip()
+                    and not self.is_pure_contact_request(conversation.current_topic.strip())
+                ):
+                    combined_details["issue"] = self.normalize_meeting_reason(conversation.current_topic.strip())
+                else:
+                    prior_issue = await self._get_prior_issue_from_conversation(conversation_id)
+                    if prior_issue and not self.is_pure_contact_request(prior_issue):
+                        combined_details["issue"] = prior_issue
+
+        if combined_details.get("issue"):
+            combined_details["issue"] = self.normalize_meeting_reason(combined_details["issue"])
+            booking.issue = combined_details["issue"]
+
+        self._apply_contact_details(booking, combined_details)
+
+        if self.CAN_PROCEED_WITHOUT_PATTERN.search(user_message):
+            is_phone = bool(re.search(r"\b(?:phone|mobile|number)\b", user_message, re.IGNORECASE))
+            if is_phone:
+                return (
+                    f"A phone number is required so Nav can reach you for the appointment. We cannot complete the booking without it. If you prefer not to share your phone number, you can reach out to Nav directly at **{self.NAV_DIRECT_EMAIL}**.",
+                    self._chat_metadata(booking, "booking_requirement_explained", ["phone"])
+                )
+            else:
+                return (
+                    f"An email address is required so we can send your calendar invitation and appointment confirmation. We cannot complete the booking without it. If you prefer not to share your email, you can reach out to Nav directly at **{self.NAV_DIRECT_EMAIL}**.",
+                    self._chat_metadata(booking, "booking_requirement_explained", ["email"])
+                )
+
         # Check for user cancellation or refusal to share personal contact info across all active booking states
         if self.CANCEL_PATTERN.search(user_message):
             booking.status = BookingStatus.CANCELLED.value
@@ -716,66 +789,6 @@ class AppointmentBookingService:
                 "For example: 'the first one' or '2'.",
                 self._chat_metadata(booking, "awaiting_slot_selection")
             )
-
-        # Hydrate pre-existing user facts from session memory and initial_details
-        combined_details = dict(initial_details or {})
-        conversation = await self.session.get(ConversationModel, conversation_id)
-        if conversation and getattr(conversation, "owner_session_hash", None) and isinstance(conversation.owner_session_hash, str):
-            try:
-                from app.conversation.user_memory import UserMemoryService
-                mem_facts = await UserMemoryService(self.session).get_memory(
-                    conversation.owner_session_hash,
-                    user_id=getattr(conversation, "user_id", None)
-                )
-                if isinstance(mem_facts, dict):
-                    for k in ("name", "email", "phone", "company", "company_name", "issue"):
-                        if k in mem_facts and k not in combined_details:
-                            combined_details[k] = mem_facts[k]
-            except Exception:
-                logger.exception("Failed to load user memory for booking")
-
-        # If issue is not yet known, extract from user message, prior appointment in this conversation, user memory, or conversation history
-        if not combined_details.get("issue") and not booking.issue:
-            current_issue = self._extract_issue_from_user_message(user_message)
-            if current_issue and not self.is_pure_contact_request(current_issue):
-                combined_details["issue"] = current_issue
-            else:
-                # Check most recent prior appointment in this conversation
-                try:
-                    past_res = await self.session.execute(
-                        select(AppointmentModel.issue)
-                        .where(
-                            AppointmentModel.conversation_id == conversation_id,
-                            AppointmentModel.id != booking.id,
-                            AppointmentModel.issue.isnot(None)
-                        )
-                        .order_by(AppointmentModel.created_at.desc())
-                    )
-                    past_item = past_res.scalars().first()
-                    past_issue = getattr(past_item, "issue", past_item) if past_item else None
-                    if past_issue and isinstance(past_issue, str) and not self.is_pure_contact_request(past_issue):
-                        combined_details["issue"] = self.normalize_meeting_reason(past_issue)
-                except Exception:
-                    pass
-
-            if not combined_details.get("issue"):
-                if (
-                    conversation
-                    and isinstance(getattr(conversation, "current_topic", None), str)
-                    and conversation.current_topic.strip()
-                    and not self.is_pure_contact_request(conversation.current_topic.strip())
-                ):
-                    combined_details["issue"] = self.normalize_meeting_reason(conversation.current_topic.strip())
-                else:
-                    prior_issue = await self._get_prior_issue_from_conversation(conversation_id)
-                    if prior_issue and not self.is_pure_contact_request(prior_issue):
-                        combined_details["issue"] = prior_issue
-
-        if combined_details.get("issue"):
-            combined_details["issue"] = self.normalize_meeting_reason(combined_details["issue"])
-            booking.issue = combined_details["issue"]
-
-        self._apply_contact_details(booking, combined_details)
 
         missing_before = self._missing_fields(booking)
         if not is_new_booking and missing_before:

@@ -88,6 +88,7 @@ class ConversationQAOrchestrator:
         r"\byes\s*,?\s*(?:please\s+)?(?:book|schedule|set\s+up)\b|"
         r"\bplease\s+(?:book|schedule|set\s+up)\s+(?:me\s+)?(?:an?\s+)?(?:appointment|meeting|call|session|consultation)\b|"
         r"\byes\s*,?\s*(?:i'd|i\s+would)\s+like\s+to\s+book\b|"
+        r"\b(?:(?:i|we)\s+(?:want|need)|(?:i'd|i\s+would)\s+like)\s+to\s+(?:book|schedule|set\s+up)\s+(?:(?:me|us)\s+)?(?:an?\s+)?(?:appointment|meeting|call|session|consultation)\s+with\s+(?:the\s+)?(?:nav|him)\b|"
         r"\b(?:(?:i|we)\s+(?:want|need)|(?:i'd|i\s+would)\s+like)\s+to\s+(?:book|schedule|set\s+up)\s+(?:(?:me|us)\s+)?(?:an?\s+)?(?:appointment|meeting|call|session|consultation)?\s*(?:with\s+(?:the\s+)?(?:nav|him)\s*)?(?:to\s+(?:discuss|talk\s+about)|discussing|regarding|about|on)\b|"
         r"\b(?:can|could|may)\s+(?:i|we)\s+(?:book|schedule|set\s+up)\s+(?:(?:me|us)\s+)?(?:an?\s+)?(?:appointment|meeting|call|session|consultation)?\s*(?:with\s+(?:the\s+)?(?:nav|him)\s*)?(?:to\s+(?:discuss|talk\s+about)|discussing|regarding|about|on)\b|"
         r"\b(?:i|we)\s+need\s+(?:an?\s+)?(?:appointment|meeting|call|session)\s*(?:with\s+(?:the\s+)?(?:nav|him)\s*)?(?:to\s+(?:discuss|talk\s+about)|discussing|regarding|about|on)\b"
@@ -978,7 +979,7 @@ class ConversationQAOrchestrator:
                         return qa_response
 
             # If user shifts mind to cancel, asks cancellation status, asks for contact info, or asks about requirements:
-            if (
+            if not is_explicit_consent and (
                 AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question)
                 or (
                     AppointmentBookingService.CANCEL_PATTERN.search(request.question)
@@ -1088,7 +1089,7 @@ class ConversationQAOrchestrator:
                         conv_metadata["phone_verified"] = True
                     pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
                     pipeline_metadata.routing_decision = {
-                        "workflow": "appointment_booking",
+                        "workflow": appointment_metadata.get("state", "appointment_booking"),
                         "deterministic": True
                     }
                     qa_response = QAResponse(
@@ -2459,7 +2460,7 @@ class ConversationQAOrchestrator:
                         return
 
             # If user shifts mind to cancel, asks cancellation status, asks for contact info, or asks about requirements:
-            if (
+            if not is_explicit_consent and (
                 AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question)
                 or (
                     AppointmentBookingService.CANCEL_PATTERN.search(request.question)
