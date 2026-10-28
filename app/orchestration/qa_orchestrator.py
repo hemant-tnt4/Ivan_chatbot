@@ -1478,6 +1478,11 @@ class ConversationQAOrchestrator:
                 external_state=external_state,
                 user_memory=user_memory
             )
+            if not getattr(generation_result, "response", None) or not str(generation_result.response).strip():
+                logger.error(f"LLM response generation produced empty or whitespace-only response for request_id={request_id}")
+                pipeline_metadata.error_stage = "generation"
+                pipeline_metadata.error_message = "Empty LLM response"
+
             def _safe_int(val, default: int = 0) -> int:
                 try:
                     return int(val)
@@ -2837,9 +2842,27 @@ class ConversationQAOrchestrator:
                     full_response = gen_res.response
                     yield {"type": "token", "token": full_response}
 
-            if not full_response:
-                full_response = "I'm here to help. What problem are you solving today?"
-                yield {"type": "token", "token": full_response}
+            if not full_response or not full_response.strip():
+                logger.error(
+                    f"LLM response generation produced empty or whitespace-only response for request_id={request_id}"
+                )
+                pipeline_metadata.error_stage = "generation"
+                pipeline_metadata.error_message = "Empty LLM response"
+                fallback_msg = (
+                    "I apologize, but I encountered an error processing your question. "
+                    "Please try again."
+                )
+                yield {"type": "error", "message": fallback_msg}
+                yield {
+                    "type": "done",
+                    "answer": fallback_msg,
+                    "status": QAStatus.PIPELINE_ERROR.value,
+                    "conversation_id": conversation_id,
+                    "session_id": guest_session.session_id,
+                    "request_id": request_id,
+                    "error": "Empty LLM response"
+                }
+                return
 
             # Persist and finalize
             conv_metadata["unresolved_topic_state"] = {}
@@ -3428,6 +3451,14 @@ class ConversationQAOrchestrator:
                 final_answer = (
                     "I don't currently have verified records confirming that episode or link. "
                     "Feel free to ask about verified episodes on The Nav Thethi Show or Cracking the Maturity Code."
+                )
+            elif any(v.code == "RESPONSE_EMPTY" for v in getattr(validation_result, "violations", [])) or not (answer or "").strip():
+                status = QAStatus.PIPELINE_ERROR
+                pipeline_metadata.error_stage = "generation"
+                pipeline_metadata.error_message = "Empty LLM response"
+                final_answer = (
+                    "I apologize, but I encountered an error processing your question. "
+                    "Please try again."
                 )
             else:
                 # Return controlled failure message instead of generated answer
