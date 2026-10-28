@@ -592,6 +592,7 @@ class ConversationQAOrchestrator:
                         and not is_privacy_refusal
                         and not is_cancel_or_mind_change
                     )
+                    recent_msgs = getattr(conversation_context, "recent_messages", None) if conversation_context else None
                     is_topic_response = (
                         not is_affirmative
                         and not has_inquiry
@@ -600,12 +601,12 @@ class ConversationQAOrchestrator:
                         and not is_declination
                         and not is_ambiguous
                         and not AppointmentBookingService.is_pure_contact_request(request.question)
+                        and not TaskExecutionPolicy.is_task_execution_request(request.question, recent_msgs)
                         and len(request.question.strip()) >= 3
                     )
                     is_confirmation = (
-                        is_explicit_consent
-                        or is_affirmative
-                        or is_topic_response
+                        (is_explicit_consent or is_affirmative or is_topic_response)
+                        and not TaskExecutionPolicy.is_task_execution_request(request.question, recent_msgs)
                     )
 
                 if is_privacy_refusal:
@@ -2193,6 +2194,7 @@ class ConversationQAOrchestrator:
                         and not is_privacy_refusal
                         and not is_cancel_or_mind_change
                     )
+                    recent_msgs = getattr(conversation_context, "recent_messages", None) if conversation_context else None
                     is_topic_response = (
                         not is_affirmative
                         and not has_inquiry
@@ -2201,12 +2203,12 @@ class ConversationQAOrchestrator:
                         and not is_declination
                         and not is_ambiguous
                         and not AppointmentBookingService.is_pure_contact_request(request.question)
+                        and not TaskExecutionPolicy.is_task_execution_request(request.question, recent_msgs)
                         and len(request.question.strip()) >= 3
                     )
                     is_confirmation = (
-                        is_explicit_consent
-                        or is_affirmative
-                        or is_topic_response
+                        (is_explicit_consent or is_affirmative or is_topic_response)
+                        and not TaskExecutionPolicy.is_task_execution_request(request.question, recent_msgs)
                     )
 
                     if is_privacy_refusal:
@@ -3053,41 +3055,23 @@ class ConversationQAOrchestrator:
                 return
 
             # Check universal no-task-execution policy for streaming parity
+            recent_msgs = (
+                getattr(conversation_context, "recent_messages", None)
+                if conversation_context
+                else None
+            )
             is_task_exec = (
                 TaskExecutionPolicy.is_task_execution_request(
                     request.question,
-                    getattr(conversation_context, "recent_messages", None) if conversation_context else None
+                    recent_msgs
                 )
                 or (intent_result and intent_result.intent_type == IntentType.TASK_EXECUTION)
             )
             if is_task_exec:
-                gen_res = await self._generate_response(
+                exec_ans = TaskExecutionPolicy.generate_execution_redirection(
                     request.question,
-                    intent_result,
-                    routing_decision,
-                    assembled_context.retrieved_evidence,
-                    conversation_context,
-                    external_state=external_state,
-                    user_memory=user_memory
+                    recent_msgs
                 )
-                val_res = await self._validate_response(
-                    gen_res,
-                    request.question,
-                    intent_result,
-                    routing_decision,
-                    assembled_context.retrieved_evidence,
-                    conversation_context,
-                    external_state=external_state,
-                    user_memory=user_memory
-                )
-                if any(v.code == "TASK_EXECUTION_PROHIBITED" for v in getattr(val_res, "violations", [])):
-                    exec_ans = TaskExecutionPolicy.generate_execution_redirection(
-                        request.question,
-                        getattr(conversation_context, "recent_messages", None) if conversation_context else None
-                    )
-                else:
-                    exec_ans = gen_res.response
-
                 yield {"type": "token", "token": exec_ans}
                 conv_metadata["unresolved_topic_state"] = {}
                 await self._persist_conversation(
@@ -3120,25 +3104,71 @@ class ConversationQAOrchestrator:
                 external_state=external_state
             )
 
+            # Generate candidate response first to validate before emitting any tokens to the user
+            gen_res = None
             full_response = ""
             try:
-                async for token in self.response_generator.stream(generation_request):
-                    full_response += token
-                    yield {"type": "token", "token": token}
+                gen_res = await self._generate_response(
+                    request.question,
+                    intent_result,
+                    routing_decision,
+                    assembled_context.retrieved_evidence,
+                    conversation_context,
+                    external_state=external_state,
+                    user_memory=user_memory
+                )
+                full_response = gen_res.response if gen_res else ""
             except Exception as e:
-                logger.warning(f"Response streaming yielded error ({e}), falling back to non-streaming generate")
-                if not full_response:
-                    gen_res = await self._generate_response(
-                        request.question,
-                        intent_result,
-                        routing_decision,
-                        assembled_context.retrieved_evidence,
-                        conversation_context,
-                        external_state=external_state,
-                        user_memory=user_memory
+                logger.warning(f"Response generation error in answer_stream ({e})")
+                full_response = ""
+
+            if not full_response or not full_response.strip():
+                try:
+                    async for token in self.response_generator.stream(generation_request):
+                        full_response += token
+                except Exception as e:
+                    logger.warning(f"Fallback stream error in answer_stream ({e})")
+
+            # Validate response BEFORE emitting any token to the user
+            if full_response and full_response.strip():
+                if gen_res is None or gen_res.response != full_response:
+                    gen_res = ResponseGenerationResult(
+                        response=full_response,
+                        model="streaming-eval",
+                        finish_reason="stop"
                     )
-                    full_response = gen_res.response
-                    yield {"type": "token", "token": full_response}
+
+                val_res = await self._validate_response(
+                    gen_res,
+                    request.question,
+                    intent_result,
+                    routing_decision,
+                    assembled_context.retrieved_evidence,
+                    conversation_context,
+                    external_state=external_state,
+                    user_memory=user_memory
+                )
+
+                has_task_violation = any(
+                    v.code == "TASK_EXECUTION_PROHIBITED"
+                    for v in getattr(val_res, "violations", [])
+                )
+                detected_deliverables = TaskExecutionPolicy.detect_deliverable_in_response(
+                    full_response,
+                    request.question
+                )
+                if has_task_violation or detected_deliverables:
+                    logger.warning(
+                        f"answer_stream: Prohibited deliverable detected and intercepted before emission for request_id={request_id}. "
+                        f"Violations: {getattr(val_res, 'violations', [])}, Deliverables: {detected_deliverables}"
+                    )
+                    full_response = TaskExecutionPolicy.generate_execution_redirection(
+                        request.question,
+                        recent_msgs
+                    )
+
+                # Emit validated tokens
+                yield {"type": "token", "token": full_response}
 
             if not full_response or not full_response.strip():
                 logger.error(
@@ -3756,7 +3786,8 @@ class ConversationQAOrchestrator:
                         "Rather than assuming the cause without looking at the data, what specific aspect of your "
                         "operational challenge or implementation should we focus on first?"
                     )
-            elif any(v.code == "TASK_EXECUTION_PROHIBITED" for v in getattr(validation_result, "violations", [])):
+            elif any(v.code == "TASK_EXECUTION_PROHIBITED" for v in getattr(validation_result, "violations", [])) or TaskExecutionPolicy.detect_deliverable_in_response(answer, question):
+                status = QAStatus.SUCCESS
                 recent_msgs = getattr(conversation_context, "recent_messages", None) if conversation_context else None
                 final_answer = TaskExecutionPolicy.generate_execution_redirection(
                     question,

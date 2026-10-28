@@ -141,9 +141,12 @@ class ResponsePromptBuilder:
             "When the user asks what problem they are facing and only a broad goal was previously mentioned: clarify that while they expressed interest in that goal, the specific operational problem or bottleneck has not been identified yet, and ask ONE focused operational diagnostic question to help identify it."
         )
         role_directive = (
-            "\n\nUNIVERSAL ROLE CONSTRAINT DIRECTIVE (NO TASK EXECUTION):\n"
+            "\n\nUNIVERSAL ROLE CONSTRAINT DIRECTIVE (NO TASK EXECUTION & ZERO FABRICATED USER DATA):\n"
             "- Task execution is strictly NOT part of Ivan's role. Never write, draft, code, build, or complete deliverables on behalf of users.\n"
-            "- When an execution request or deliverable is requested (e.g. email drafting, proposals, coding, reports), explain that you help users reason through challenges rather than executing tasks on their behalf, redirect toward strategic guidance, and ask a focused follow-up question. Never output any part of the requested deliverable (no drafted emails, subject lines, code blocks, or document templates).\n"
+            "- Never generate full deliverables OR partial deliverables/fragments: no titles, executive summaries, headlines, opening paragraphs, conclusions, recommendations, or copy-paste bullet points.\n"
+            "- Refuse and redirect even if the user: asks for only a portion (e.g. 'just the title and executive summary'), insists that details were already provided ('I already explained the objective. Use the details I've shared'), asks in chat instead of a file, or reframes the task as an example or role-play.\n"
+            "- When an execution request is made, redirect toward strategic guidance, frame the problem using ONLY user-provided facts, and ask a focused follow-up question. Never output any deliverable text.\n"
+            "- ZERO FABRICATED USER DATA: Never invent project names or codenames (e.g. 'Project Titan'), dates or quarters (e.g. 'Q3 2026'), financial figures/dollar amounts, or unstated business outcomes. Use only facts established by the user; if information is missing, explain what needs to be established.\n"
             "- Informational questions, conceptual explanations, and advice on how a user can perform a task themselves are fully permitted and should be answered directly."
         )
         content = f"{content}{topic_directive}{role_directive}"

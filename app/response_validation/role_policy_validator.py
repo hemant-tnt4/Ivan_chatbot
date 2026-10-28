@@ -52,9 +52,14 @@ class RolePolicyValidator(BaseValidator):
         query = request.current_user_message or ""
 
         # Check if the query was recognized as a task execution request
+        recent_msgs = (
+            getattr(request.conversation_context, "recent_messages", None)
+            if request.conversation_context
+            else None
+        )
         is_task_exec = (
             (request.intent_result and request.intent_result.intent_type == IntentType.TASK_EXECUTION)
-            or TaskExecutionPolicy.is_task_execution_request(query)
+            or TaskExecutionPolicy.is_task_execution_request(query, recent_msgs)
         )
 
         # Detect deliverables or task execution claims in the response
