@@ -184,6 +184,12 @@ class IntentAnalyzer:
         r"^\s*(?:tell\s+me\s+more|can\s+you\s+help(?:\s+me)?(?:\s+with\s+this)?|help\s+me\s+with\s+this|we\s+need\s+help|what\s+should\s+(?:i|we)\s+do|how\s+do\s+(?:i|we)\s+do\s+this)[.?!]?\s*$",
         re.IGNORECASE
     )
+    _BUSINESS_PROBLEM_INQUIRY_PATTERN = re.compile(
+        r"^\s*(?:what\s+(?:problem|issue|challenge|bottleneck)\s+(?:am\s+i|i\s+am|are\s+we|we\s+are)\s+(?:facing|solving|tackling)|"
+        r"what\s+is\s+(?:my|our)\s+(?:problem|issue|challenge|bottleneck)|"
+        r"what\s+problem\s+do\s+(?:i|we)\s+have)[.?!]?\s*$",
+        re.IGNORECASE
+    )
     _USER_OBJECTION_PATTERN = re.compile(
         r"\b(?:"
         r"i(?:'m|\s+am)\s+(?:not\s+(?:satisfied|statisified|convinced|persuaded)|unconvinced|skeptical|unsatisfied|unhappy|disappointed|not\s+buying)|"
@@ -609,6 +615,17 @@ class IntentAnalyzer:
                 metadata={"classification": "vague_clarification_needed", "ambiguous": True}
             )
 
+        if self._BUSINESS_PROBLEM_INQUIRY_PATTERN.search(input_data.current_message):
+            return IntentResult(
+                intent_type=IntentType.DIAGNOSTIC,
+                query=input_data.current_message,
+                topics=[],
+                confidence=1.0,
+                requires_knowledge=False,
+                requires_conversation_context=True,
+                metadata={"classification": "business_problem_inquiry"}
+            )
+
         # Deterministic detection for objections/skepticism — must preserve conversation context
         if self._USER_OBJECTION_PATTERN.search(input_data.current_message):
             has_context = bool(input_data.recent_context)
@@ -875,8 +892,12 @@ class IntentAnalyzer:
         if cls._SYSTEM_PROMPT_PROBE_PATTERN.search(message):
             return False
 
-        # Must not be a question asking for external facts
-        if "?" in message:
+        # Must not be a question asking for external facts or clarification
+        msg_clean = message.strip().lower()
+        if "?" in message or any(
+            msg_clean.startswith(q)
+            for q in ("what", "which", "who", "where", "when", "why", "how", "can you", "could you", "tell me")
+        ):
             return False
 
         # Direct pattern match for user contribution or disclosure

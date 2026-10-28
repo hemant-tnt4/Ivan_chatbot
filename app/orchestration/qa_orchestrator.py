@@ -520,10 +520,16 @@ class ConversationQAOrchestrator:
             else:
                 active_booking = None
 
-            is_pending_confirmation = (
-                conv_metadata.get("booking_confirmation_state") == "PENDING_BOOKING_CONFIRMATION"
-                or conv_metadata.get("pending_appointment_offer") is not None
-            )
+            if is_previously_declined and not is_explicit_consent:
+                conv_metadata["booking_confirmation_state"] = None
+                conv_metadata["pending_appointment_offer"] = None
+                conv_metadata["awaiting_booking_slot"] = None
+                is_pending_confirmation = False
+            else:
+                is_pending_confirmation = (
+                    conv_metadata.get("booking_confirmation_state") == "PENDING_BOOKING_CONFIRMATION"
+                    or conv_metadata.get("pending_appointment_offer") is not None
+                )
 
             if is_pending_confirmation:
                 if is_early_objection:
@@ -577,6 +583,9 @@ class ConversationQAOrchestrator:
                     conv_metadata.pop("booking_confirmation_state", None)
                     pending_offer = conv_metadata.pop("pending_appointment_offer", None)
                     conv_metadata.pop("awaiting_booking_slot", None)
+                    conv_metadata["booking_confirmation_state"] = None
+                    conv_metadata["pending_appointment_offer"] = None
+                    conv_metadata["awaiting_booking_slot"] = None
                     topic = pending_offer.get("topic") if isinstance(pending_offer, dict) else ""
                     if not topic:
                         topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory) or ""
@@ -843,6 +852,9 @@ class ConversationQAOrchestrator:
                         conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
                         conv_metadata.pop("booking_confirmation_state", None)
                         conv_metadata.pop("pending_appointment_offer", None)
+                        conv_metadata["booking_confirmation_state"] = None
+                        conv_metadata["pending_appointment_offer"] = None
+                        conv_metadata["awaiting_booking_slot"] = None
                         pipeline_metadata.intent_type = IntentType.CONVERSATIONAL.value
                         pipeline_metadata.routing_decision = {
                             "workflow": "appointment_cancelled_privacy" if appointment_metadata.get("state") == "cancelled_privacy_refusal" else "appointment_cancelled",
@@ -940,12 +952,19 @@ class ConversationQAOrchestrator:
                     answer, appointment_metadata = booking_turn
                     conv_metadata.pop("booking_confirmation_state", None)
                     conv_metadata.pop("pending_appointment_offer", None)
-                    conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
-                    pipeline_metadata.intent_type = IntentType.CONVERSATIONAL.value
-                    pipeline_metadata.routing_decision = {
-                        "workflow": "appointment_cancelled",
-                        "deterministic": True
-                    }
+                    if appointment_metadata.get("state") in ("cancelled", "cancelled_privacy_refusal"):
+                        conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
+                        pipeline_metadata.intent_type = IntentType.CONVERSATIONAL.value
+                        pipeline_metadata.routing_decision = {
+                            "workflow": "appointment_cancelled",
+                            "deterministic": True
+                        }
+                    else:
+                        pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
+                        pipeline_metadata.routing_decision = {
+                            "workflow": appointment_metadata.get("state", "appointment_booking"),
+                            "deterministic": True
+                        }
                     qa_response = QAResponse(
                         answer=answer,
                         status=QAStatus.SUCCESS,
@@ -970,6 +989,10 @@ class ConversationQAOrchestrator:
             if self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question) and not is_early_objection:
                 conv_metadata.pop("booking_confirmation_state", None)
                 conv_metadata.pop("pending_appointment_offer", None)
+                conv_metadata["booking_confirmation_state"] = None
+                conv_metadata["pending_appointment_offer"] = None
+                conv_metadata["awaiting_booking_slot"] = None
+                conv_metadata["lead_intent_state"] = LeadIntentState.HIGH_INTENT.value
                 if not initial_details.get("issue"):
                     prior_problem = self._extract_prior_problem_from_conversation(
                         conversation_context, conv_metadata, user_memory
@@ -1234,6 +1257,10 @@ class ConversationQAOrchestrator:
 
                         conv_metadata.pop("booking_confirmation_state", None)
                         conv_metadata.pop("pending_appointment_offer", None)
+                        conv_metadata["booking_confirmation_state"] = None
+                        conv_metadata["pending_appointment_offer"] = None
+                        conv_metadata["awaiting_booking_slot"] = None
+                        conv_metadata["lead_intent_state"] = LeadIntentState.HIGH_INTENT.value
                         booking_turn = await AppointmentBookingService(
                             self.session
                         ).handle_chat_turn(
@@ -1955,10 +1982,16 @@ class ConversationQAOrchestrator:
             else:
                 active_booking = None
 
-            is_pending_confirmation = (
-                conv_metadata.get("booking_confirmation_state") == "PENDING_BOOKING_CONFIRMATION"
-                or conv_metadata.get("pending_appointment_offer") is not None
-            )
+            if is_previously_declined and not is_explicit_consent:
+                conv_metadata["booking_confirmation_state"] = None
+                conv_metadata["pending_appointment_offer"] = None
+                conv_metadata["awaiting_booking_slot"] = None
+                is_pending_confirmation = False
+            else:
+                is_pending_confirmation = (
+                    conv_metadata.get("booking_confirmation_state") == "PENDING_BOOKING_CONFIRMATION"
+                    or conv_metadata.get("pending_appointment_offer") is not None
+                )
 
             if is_pending_confirmation:
                 if is_early_objection:
@@ -2011,6 +2044,9 @@ class ConversationQAOrchestrator:
                         conv_metadata.pop("booking_confirmation_state", None)
                         pending_offer = conv_metadata.pop("pending_appointment_offer", None)
                         conv_metadata.pop("awaiting_booking_slot", None)
+                        conv_metadata["booking_confirmation_state"] = None
+                        conv_metadata["pending_appointment_offer"] = None
+                        conv_metadata["awaiting_booking_slot"] = None
                         topic = pending_offer.get("topic") if isinstance(pending_offer, dict) else ""
                         if not topic:
                             topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory) or ""
@@ -2249,6 +2285,9 @@ class ConversationQAOrchestrator:
                         conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
                         conv_metadata.pop("booking_confirmation_state", None)
                         conv_metadata.pop("pending_appointment_offer", None)
+                        conv_metadata["booking_confirmation_state"] = None
+                        conv_metadata["pending_appointment_offer"] = None
+                        conv_metadata["awaiting_booking_slot"] = None
                     conv_metadata["unresolved_topic_state"] = {}
                     await self._persist_conversation(
                         conversation_id,
@@ -2311,16 +2350,33 @@ class ConversationQAOrchestrator:
                         }
                         return
 
-            if active_booking is None and not is_early_objection:
-                if AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question):
-                    topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory) or ""
-                    issue_ctx = f" regarding {topic}" if topic else ""
-                    answer = (
-                        f"I completely understand! If you prefer not to share your contact information, "
-                        f"you can directly email Nav at **{AppointmentBookingService.NAV_DIRECT_EMAIL}**{issue_ctx}. "
-                        f"Feel free to email him about your situation, and he will get in touch with you. How else can I help you today?"
-                    )
-                    conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
+            # If user shifts mind to cancel or refuses privacy details:
+            if (
+                AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question)
+                or (
+                    AppointmentBookingService.CANCEL_PATTERN.search(request.question)
+                    and re.search(r"\b(?:book|appointment|meeting|call|session|workflow|mind)\b", request.question, re.IGNORECASE)
+                )
+            ):
+                booking_turn = await AppointmentBookingService(
+                    self.session
+                ).handle_chat_turn(
+                    uuid.UUID(conversation_context.conversation_id),
+                    conversation_context.contact_id,
+                    request.question,
+                    initial_details=initial_details,
+                    phone_verified=conv_metadata.get("phone_verified", False)
+                )
+                if booking_turn is not None:
+                    answer, appointment_metadata = booking_turn
+                    conv_metadata.pop("booking_confirmation_state", None)
+                    conv_metadata.pop("pending_appointment_offer", None)
+                    conv_metadata["booking_confirmation_state"] = None
+                    conv_metadata["pending_appointment_offer"] = None
+                    conv_metadata["awaiting_booking_slot"] = None
+                    if appointment_metadata.get("state") in ("cancelled", "cancelled_privacy_refusal"):
+                        conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
+                    conv_metadata["unresolved_topic_state"] = {}
                     await self._persist_conversation(
                         conversation_id,
                         request.question,
@@ -2336,37 +2392,7 @@ class ConversationQAOrchestrator:
                         "session_id": guest_session.session_id,
                         "request_id": request_id,
                         "metadata": {
-                            "appointment_booking": {"state": "privacy_refusal"}
-                        }
-                    }
-                    return
-
-                if AppointmentBookingService.CANCEL_PATTERN.search(request.question):
-                    topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory) or ""
-                    issue_ctx = f" regarding {topic}" if topic else ""
-                    answer = (
-                        f"No worries at all, I've cancelled the appointment process. "
-                        f"If you'd like to reach out directly without going through the booking process, "
-                        f"you can email Nav directly at **{AppointmentBookingService.NAV_DIRECT_EMAIL}**{issue_ctx}. "
-                        f"How else can I assist you today?"
-                    )
-                    conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
-                    await self._persist_conversation(
-                        conversation_id,
-                        request.question,
-                        answer,
-                        metadata=conv_metadata
-                    )
-                    yield {"type": "token", "token": answer}
-                    yield {
-                        "type": "done",
-                        "answer": answer,
-                        "status": QAStatus.SUCCESS.value,
-                        "conversation_id": conversation_id,
-                        "session_id": guest_session.session_id,
-                        "request_id": request_id,
-                        "metadata": {
-                            "appointment_booking": {"state": "booking_cancelled"}
+                            "appointment_booking": appointment_metadata
                         }
                     }
                     return
@@ -2375,6 +2401,10 @@ class ConversationQAOrchestrator:
             if self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question) and not is_early_objection:
                 conv_metadata.pop("booking_confirmation_state", None)
                 conv_metadata.pop("pending_appointment_offer", None)
+                conv_metadata["booking_confirmation_state"] = None
+                conv_metadata["pending_appointment_offer"] = None
+                conv_metadata["awaiting_booking_slot"] = None
+                conv_metadata["lead_intent_state"] = LeadIntentState.HIGH_INTENT.value
                 if not initial_details.get("issue"):
                     prior_prob = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory)
                     if prior_prob:
@@ -2590,6 +2620,10 @@ class ConversationQAOrchestrator:
                     if is_explicit_consent:
                         conv_metadata.pop("booking_confirmation_state", None)
                         conv_metadata.pop("pending_appointment_offer", None)
+                        conv_metadata["booking_confirmation_state"] = None
+                        conv_metadata["pending_appointment_offer"] = None
+                        conv_metadata["awaiting_booking_slot"] = None
+                        conv_metadata["lead_intent_state"] = LeadIntentState.HIGH_INTENT.value
                         booking_turn = await AppointmentBookingService(
                             self.session
                         ).handle_chat_turn(
@@ -2950,7 +2984,9 @@ class ConversationQAOrchestrator:
                 r"what\s+(?:about|did\s+we\s+discuss\s+about)\s+(?:that|this)|"
                 r"how\s+does\s+(?:that|this|it)\s+work|"
                 r"is\s+(?:that|this)\s+(?:true|verified|documented|covered)|"
-                r"can\s+you\s+(?:explain|elaborate\s+on|tell\s+me\s+more\s+about)\s+(?:that|this|it)"
+                r"can\s+you\s+(?:explain|elaborate\s+on|tell\s+me\s+more\s+about)\s+(?:that|this|it)|"
+                r"(?:address|meet|satisfy|handle|implement|support)\s+(?:that|this)\b|"
+                r"(?:that|this)\s+(?:requirement|specification|constraint|metric|feature|pillar)"
                 r")\b",
                 effective_query,
                 re.IGNORECASE
@@ -3489,7 +3525,7 @@ class ConversationQAOrchestrator:
                 flags=re.IGNORECASE
             ).strip(" ?.")
             ignore_phrases = {"hello", "hi", "hey", "thanks", "thank you", "yes", "no", "ok", "okay", "sure"}
-            if cleaned_user.lower() not in ignore_phrases and len(cleaned_user.split()) <= 8:
+            if cleaned_user.lower() not in ignore_phrases and len(cleaned_user.split()) <= 15:
                 return cleaned_user
 
         # 3. Check the assistant response for named entities or domains if not yet resolved

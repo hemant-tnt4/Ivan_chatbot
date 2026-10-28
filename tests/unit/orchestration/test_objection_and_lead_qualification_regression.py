@@ -137,7 +137,11 @@ class InMemoryConversationService:
 
     async def update_conversation_metadata(self, conversation_id, metadata, **kwargs):
         if conversation_id in self.conversations:
-            self.conversations[conversation_id]["metadata"].update(metadata)
+            for k, v in metadata.items():
+                if v is None:
+                    self.conversations[conversation_id]["metadata"].pop(k, None)
+                else:
+                    self.conversations[conversation_id]["metadata"][k] = v
 
 
 class InMemoryGuestSessionService:

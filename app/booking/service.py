@@ -122,13 +122,14 @@ class AppointmentBookingService:
         r"\b(?:changed?\s+(?:my|our)\s+mind|change\s+mind)\b|"
         r"\b(?:don't|do\s+not)\s+want\s+(?:to\s+)?(?:book|meet|schedule|an?\s+appointment|a\s+meeting|a\s+call)\b|"
         r"\b(?:no\s+longer\s+want|forget\s+it|never\s*mind|nevermind|cancel\s+it|drop\s+it)\b|"
-        r"^(?:cancel|stop|abort|cancel\s+it|never\s*mind|nevermind|no|nope|no\s+thanks|no\s+thank\s+you|not\s+now|not\s+right\s+now|not\s+interested)\b|"
+        r"^(?:cancel|stop|abort)(?:\s+(?:it|this|that|now|here|please))?[.!?]*$|"
+        r"^(?:cancel\s+it|never\s*mind|nevermind|no|nope|no\s+thanks|no\s+thank\s+you|not\s+now|not\s+right\s+now|not\s+interested)\b|"
         r"\b(?:withdraw|cancel)\s+(?:my\s+)?(?:request|booking|appointment|meeting)\b",
         re.IGNORECASE
     )
     PRIVACY_REFUSAL_PATTERN = re.compile(
         r"\b(?:"
-        r"(?:not|un)\s*comfortable\s+(?:providing|sharing|giving|with\s+(?:giving|sharing|providing))"
+        r"(?:not|un|don'?t\s+feel|do\s+not\s+feel)\s*comfortable\s+(?:providing|sharing|giving|with\s+(?:giving|sharing|providing))"
         r"(?:\s+(?:my|our|any|a|the|these|this)?\s*(?:personal|private|confidential|sensitive|contact)?\s*(?:name|email|mail|e-mail|phone|number|mobile|contact|info|information|inforamtion|details|dteails|detials|anything|data))?|"
         r"(?:don'?t|do\s+not|won'?t|will\s+not|refuse\s*(?:to)?|cannot|can'?t|prefer\s+not\s+to|rather\s+not|not\s+(?:willing|ready|going)\s+to|unwilling\s+to)"
         r"\s+(?:(?:want|wish|like|plan|intend|going|feel\s+like)\s+(?:to\s+)?)?"
@@ -333,11 +334,14 @@ class AppointmentBookingService:
         booking = result.scalars().first()
         is_new_booking = False
         if booking is None:
-            if self.CANCEL_PATTERN.search(user_message):
+            if (
+                self.CANCEL_PATTERN.search(user_message)
+                and re.search(r"\b(?:book|appointment|meeting|call|session|workflow|mind)\b", user_message, re.IGNORECASE)
+            ):
                 return (
-                    f"I've cancelled the appointment workflow as requested. "
-                    f"If you change your mind or prefer not to provide contact details, you can email Nav directly at **{self.NAV_DIRECT_EMAIL}**. "
-                    f"You can email him regarding any issue you are facing, and he will be happy to connect with you. How else can I assist you?",
+                    f"You don't currently have an active appointment scheduled or booking in progress. "
+                    f"If you'd like to schedule time to connect with Nav, please let me know or you can email him directly at **{self.NAV_DIRECT_EMAIL}**. "
+                    f"How else can I assist you?",
                     {"state": "no_active_booking"}
                 )
             if self.PRIVACY_REFUSAL_PATTERN.search(user_message):

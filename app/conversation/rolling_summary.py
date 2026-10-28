@@ -74,6 +74,8 @@ class RollingSummaryService:
 
                 if msg.role in (MessageRole.USER, "user", "USER"):
                     lower = content.lower()
+                    # A new user turn supersedes any prior assistant diagnostic question
+                    unresolved = []
 
                     # Objectives
                     if any(kw in lower for kw in ["want to", "aiming to", "priority is", "goal is", "looking to", "need help", "integrate ai"]):
@@ -81,15 +83,18 @@ class RollingSummaryService:
                         if clean_obj and clean_obj not in objectives:
                             objectives.append(clean_obj)
 
-                    # Corrections
-                    if any(kw in lower for kw in ["actually", "correction", "corrected", "instead of", "not that amount", "updated", "revised"]):
+                    # Corrections (match genuine correction statements, not incidental words like 'instead of guessing')
+                    if re.search(r"^(?:actually[, ]|correction[:\s]|corrected[:\s])|\b(?:correction:|corrected\s+value|not\s+that\s+amount|updated\s+to|revised\s+to)\b|\binstead\s+of\s+(?:\$?\d+|that\b)", lower):
                         if content not in corrections:
                             corrections.append(content)
 
                     # Decisions / Declinations
                     if lower in ["no", "no thanks", "not now", "not interested", "later"]:
-                        decisions.append("User declined appointment booking offer; agreed to continue advisory discussion.")
-                    elif any(kw in lower for kw in ["book", "appointment", "schedule", "meet with nav"]):
+                        # Only record appointment decline if booking was actually active or proposed
+                        has_prior_booking = any("appointment" in d.lower() or "booking" in d.lower() for d in decisions)
+                        if has_prior_booking:
+                            decisions.append("User declined appointment booking offer; agreed to continue advisory discussion.")
+                    elif re.search(r"\b(?:book|schedule)\s+(?:an?\s+)?(?:appointment|meeting|call|session|chat|intro)\b|\b(?:meet|talk|speak|consult)\s+with\s+nav\b|\bwant\s+to\s+(?:book|schedule)\b", lower):
                         decisions.append("User initiated appointment scheduling.")
 
                     # Disclosed context (metrics, period data, financials, customer figures)

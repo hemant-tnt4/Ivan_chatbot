@@ -258,9 +258,14 @@ class ConversationContextService:
         if not conv:
             raise ValueError(f"Conversation {conversation_id} not found")
 
-        # Merge updates into existing metadata so unrelated conversation metadata is preserved
+        # Merge updates into existing metadata so unrelated conversation metadata is preserved.
+        # Explicitly remove keys whose update value is None.
         merged_metadata = dict(conv.conv_metadata or {})
-        merged_metadata.update(metadata)
+        for k, v in metadata.items():
+            if v is None:
+                merged_metadata.pop(k, None)
+            else:
+                merged_metadata[k] = v
 
         await self.repo.update_conversation(
             conv,

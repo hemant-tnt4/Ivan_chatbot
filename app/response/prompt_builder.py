@@ -129,6 +129,18 @@ class ResponsePromptBuilder:
         internally generated validation feedback for a single retry.
         """
         content = self.ivan_prompt
+        # Priority directive for topic adaptation and current turn precedence
+        topic_directive = (
+            "\n\nTOPIC ADAPTATION & CURRENT TURN PRIORITY:\n"
+            "- Always prioritize and directly answer the latest question or instruction in the active user request.\n"
+            "- When the user changes topic, pivots to a new technical subject, or asks a new question, immediately address the new topic. "
+            "Never ignore the user's latest question to continue earlier diagnostic discussions, troubleshooting threads, or previous topics.\n"
+            "- Use conversation history and summary only for relevant context (such as resolving references like 'that requirement' or recalling specific user metrics), never to override the user's new question.\n"
+            "- Do NOT repeat Nav's email or LinkedIn contact details if they were already provided in the preceding turn or following a booking cancellation, unless the user specifically asks how to contact Nav.\n"
+            "- Distinguish a broad aspiration or goal (e.g., wanting to integrate AI into business operations) from a confirmed business problem. "
+            "When the user asks what problem they are facing and only a broad goal was previously mentioned: clarify that while they expressed interest in that goal, the specific operational problem or bottleneck has not been identified yet, and ask ONE focused operational diagnostic question to help identify it."
+        )
+        content = f"{content}{topic_directive}"
         if validation_feedback:
             content = (
                 f"{content}\n\nRESPONSE REVISION REQUIREMENT:\n"
@@ -162,7 +174,7 @@ class ResponsePromptBuilder:
         # Conversation Context Summary
         if request.conversation_context and request.conversation_context.summary and request.conversation_context.summary.summary_text:
             parts.append(
-                f"CONVERSATION CONTEXT SUMMARY:\n"
+                f"CONVERSATION CONTEXT SUMMARY (BACKGROUND REFERENCE ONLY - DO NOT LET THIS OVERRIDE THE CURRENT USER MESSAGE):\n"
                 f"Summary: {request.conversation_context.summary.summary_text}"
             )
 
@@ -224,8 +236,10 @@ class ResponsePromptBuilder:
                 state_lines.append(f"Lead Intent State: {meta['lead_intent_state']}")
             if meta.get("lead_intent_state") == "NOT_INTERESTED":
                 state_lines.append(
-                    "Booking Consent: DECLINED. The user previously declined booking. "
-                    "Do NOT propose meetings, do NOT offer appointments, and do NOT request contact details unless the user explicitly requests to schedule a meeting."
+                    "Booking Consent: DECLINED. The user previously declined booking.\n"
+                    "- Do NOT propose meetings, do NOT offer appointments, and do NOT request contact details unless the user explicitly requests to schedule a meeting.\n"
+                    "- Nav's direct contact details (email: nav.thethi@navthethi.com) have already been provided following the booking cancellation. Do NOT repeat Nav's email, LinkedIn, or contact options, and do NOT suggest calling or emailing Nav unless the user explicitly asks for contact options.\n"
+                    "- Do NOT treat earlier pre-cancellation messages (such as wanting to call Nav) as active unfulfilled requests requiring contact options. Focus exclusively on answering the user's latest question."
                 )
             if meta.get("objection_active"):
                 state_lines.append(
@@ -246,6 +260,17 @@ class ResponsePromptBuilder:
                 "2. If an earlier response in the conversation was speculative, incomplete, or unsupported (e.g., guessing that an event was paid or upcoming), explicitly correct it. "
                 "3. Clearly explain what is confirmed from records versus what remains unconfirmed/unknown, and state what authoritative source would be needed to verify the missing details."
             )
+
+        if request.conversation_context and request.conversation_context.recent_messages:
+            recent_assistant_msgs = [
+                m.content for m in request.conversation_context.recent_messages[-4:]
+                if m.role == MessageRole.ASSISTANT and m.content
+            ]
+            if any("nav.thethi@navthethi.com" in m or "linkedin.com/in/navthethi" in m for m in recent_assistant_msgs):
+                state_lines.append(
+                    "Contact Info Already Provided: Nav's direct email/contact details were already shared in recent messages. "
+                    "Do NOT repeat Nav's email or LinkedIn details unless the user explicitly asks how to contact Nav."
+                )
 
         if state_lines:
             parts.append("COMMERCIAL & CONVERSATIONAL STATE:\n" + "\n".join(state_lines))
@@ -297,6 +322,19 @@ class ResponsePromptBuilder:
 
         # Current User Message
         parts.append(f"\nCURRENT USER MESSAGE:\n{request.current_user_message}")
+        parts.append(
+            "PRIMARY DIRECTIVE - ANSWER CURRENT REQUEST:\n"
+            "Directly address the user's latest request in CURRENT USER MESSAGE above. "
+            "If the user changes topic or asks a new question, address the new topic immediately. "
+            "Do NOT continue previous diagnostic questions, previous troubleshooting discussions, or earlier unresolved topics unless the current user message explicitly asks about them. "
+            "If the current user message refers back to earlier requirements or context (e.g. 'that requirement'), use the relevant prior context to answer the question directly.\n\n"
+            "BUSINESS PROBLEM DISCOVERY VS. BROAD GOAL GUIDELINE:\n"
+            "- Distinguish a broad aspiration or goal (e.g., 'how I can integrate ai in business operation', 'digital transformation') from a specific, confirmed business problem or operational bottleneck.\n"
+            "- When the user asks what problem they are facing (or asks for help identifying their problem/issue), and only a broad goal was previously mentioned:\n"
+            "  1. Clarify collaboratively that while they mentioned wanting to integrate AI (or their broad topic), the specific operational problem or bottleneck has not been identified yet.\n"
+            "  2. Ask ONE focused, practical diagnostic question about their day-to-day operations (e.g., what takes the most time in daily operations, or what tasks they would most like to improve) to uncover their actual problem together.\n"
+            "  3. Do NOT assume their broad goal is already an established problem, and do NOT repeat contact details or offer booking."
+        )
 
         user_content = "\n\n".join(parts)
 
