@@ -44,7 +44,7 @@ _INVALID_NAME_WORDS = re.compile(
     r"ready|interested|ivan|here|writing|reaching|schedule|booking|"
     r"good|bad|fine|okay|ok|help|helping|working|talking|saying|thinking|"
     r"problem|issue|challenge|business|company|ai|agent|operational|technology|system|process|"
-    r"curious|interested|wondering|nav|thethi"
+    r"curious|interested|wondering"
     r")\b",
     re.IGNORECASE
 )

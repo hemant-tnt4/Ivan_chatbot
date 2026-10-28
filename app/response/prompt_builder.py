@@ -471,13 +471,51 @@ class ResponsePromptBuilder:
             "- Once Ivan's identity is established in the conversation, do NOT repeat your digital-twin self-introduction ('I am Ivan, the digital twin...').\n"
             "- When asked whose digital twin you are, who Nav is, or to tell about Nav: explain Nav Thethi directly (his role as founder of TNT4 Inc., creator of The MATURITY Code™ and SMAF 5×5, focus on diagnosing the AI Yield Crisis and converting spend into P&L yield) and his relationship to Ivan without simply repeating the previous introductory sentence.\n"
             "- When asked to explore Nav Thethi ('Help me explore Nav Thethi'): move beyond brief summaries; provide a substantive, organized overview (using headings and bullets) of his verified frameworks, governance principles (Veto Protocol), and media (The Nav Thethi Show). Do not compress into 25 words.\n"
-            "- On follow-up questions ('Tell me more about his approach to AI maturity'): build on earlier turns without restarting Nav's biography or repeating definitions verbatim.\n\n"
+            "- On follow-up questions ('Tell me more about his approach to AI maturity'): build on earlier turns without restarting Nav's biography or repeating definitions verbatim."
+        )
+
+        # Check if user mentioned a prior topic or if there is a known meeting reason
+        prior_topic = None
+        if request.conversation_context and getattr(request.conversation_context, "metadata", None):
+            prior_topic = request.conversation_context.metadata.get("normalized_meeting_reason")
+        if not prior_topic and request.user_memory and isinstance(request.user_memory, dict):
+            prior_topic = request.user_memory.get("normalized_meeting_reason") or request.user_memory.get("issue")
+        if not prior_topic and request.conversation_context and getattr(request.conversation_context, "recent_messages", None):
+            from app.booking.service import AppointmentBookingService
+            for msg in reversed(request.conversation_context.recent_messages):
+                if getattr(msg, "role", None) in (MessageRole.USER, "user", "User"):
+                    issue = AppointmentBookingService.extract_issue_from_user_message(getattr(msg, "content", ""))
+                    if issue:
+                        norm = AppointmentBookingService.normalize_meeting_reason(issue)
+                        if norm and not AppointmentBookingService.is_pure_contact_request(norm):
+                            prior_topic = norm
+                            break
+
+        if prior_topic:
+            topic_guideline = (
+                f"- User's previously stated topic/meeting goal: \"{prior_topic}\".\n"
+                "- Distinguish a broad aspiration or goal (e.g., wanting to discuss integrating AI into a department, digital transformation) from a specific, confirmed operational business problem or bottleneck.\n"
+                "- When the user asks what business problem, issue, or topic they mentioned earlier or are talking about:\n"
+                f"  1. Clarify collaboratively and accurately recall their stated topic/goal (e.g. wanting to discuss {prior_topic}), "
+                "acknowledging relevant context or constraints they raised in the conversation (such as a limited budget) if discussed.\n"
+                "  2. Clarify that while they identified that goal/topic, they have not yet pinpointed a specific operational bottleneck or day-to-day business problem, "
+                "so that would be a valuable area to explore together or with Nav.\n"
+                "  3. NEVER claim the user never provided a reason or that their statement was missing.\n"
+                "  4. NEVER invent or assume operational bottlenecks (like customer churn, high ticket volume, slow response times, or support costs) that the user did not state.\n"
+                "  5. Do NOT repeat contact details or offer booking in this response unless explicitly requested."
+            )
+        else:
+            topic_guideline = (
+                "- Distinguish a broad aspiration or goal (e.g., 'how I can integrate ai in business operation', 'digital transformation') from a specific, confirmed business problem or operational bottleneck.\n"
+                "- When the user asks what problem they are facing (or asks for help identifying their problem/issue), and only a broad goal was previously mentioned:\n"
+                "  1. Clarify collaboratively that while they mentioned wanting to integrate AI (or their broad topic), the specific operational problem or bottleneck has not been identified yet.\n"
+                "  2. Ask ONE focused, practical diagnostic question about their day-to-day operations (e.g., what takes the most time in daily operations, or what tasks they would most like to improve) to uncover their actual problem together.\n"
+                "  3. Do NOT assume their broad goal is already an established problem, and do NOT repeat contact details or offer booking."
+            )
+
+        parts.append(
             "BUSINESS PROBLEM DISCOVERY VS. BROAD GOAL GUIDELINE:\n"
-            "- Distinguish a broad aspiration or goal (e.g., 'how I can integrate ai in business operation', 'digital transformation') from a specific, confirmed business problem or operational bottleneck.\n"
-            "- When the user asks what problem they are facing (or asks for help identifying their problem/issue), and only a broad goal was previously mentioned:\n"
-            "  1. Clarify collaboratively that while they mentioned wanting to integrate AI (or their broad topic), the specific operational problem or bottleneck has not been identified yet.\n"
-            "  2. Ask ONE focused, practical diagnostic question about their day-to-day operations (e.g., what takes the most time in daily operations, or what tasks they would most like to improve) to uncover their actual problem together.\n"
-            "  3. Do NOT assume their broad goal is already an established problem, and do NOT repeat contact details or offer booking."
+            f"{topic_guideline}"
         )
 
         user_content = "\n\n".join(parts)

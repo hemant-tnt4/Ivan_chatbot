@@ -92,7 +92,11 @@ class ConversationQAOrchestrator:
         r"\b(?:(?:i|we)\s+(?:want|need)|(?:i'd|i\s+would)\s+like)\s+to\s+(?:book|schedule|set\s+up)\s+(?:(?:me|us)\s+)?(?:an?\s+)?(?:appointment|meeting|call|session|consultation)\s+with\s+(?:the\s+)?(?:nav|him)\b|"
         r"\b(?:(?:i|we)\s+(?:want|need)|(?:i'd|i\s+would)\s+like)\s+to\s+(?:book|schedule|set\s+up)\s+(?:(?:me|us)\s+)?(?:an?\s+)?(?:appointment|meeting|call|session|consultation)?\s*(?:with\s+(?:the\s+)?(?:nav|him)\s*)?(?:to\s+(?:discuss|talk\s+about)|discussing|regarding|about|on)\b|"
         r"\b(?:can|could|may)\s+(?:i|we)\s+(?:book|schedule|set\s+up)\s+(?:(?:me|us)\s+)?(?:an?\s+)?(?:appointment|meeting|call|session|consultation)?\s*(?:with\s+(?:the\s+)?(?:nav|him)\s*)?(?:to\s+(?:discuss|talk\s+about)|discussing|regarding|about|on)\b|"
-        r"\b(?:i|we)\s+need\s+(?:an?\s+)?(?:appointment|meeting|call|session)\s*(?:with\s+(?:the\s+)?(?:nav|him)\s*)?(?:to\s+(?:discuss|talk\s+about)|discussing|regarding|about|on)\b"
+        r"\b(?:i|we)\s+need\s+(?:an?\s+)?(?:appointment|meeting|call|session)\s*(?:with\s+(?:the\s+)?(?:nav|him)\s*)?(?:to\s+(?:discuss|talk\s+about)|discussing|regarding|about|on)\b|"
+        r"\b(?:let's|lets)\s+(?:arrange|schedule|book|set\s+up)\s+(?:that|the|an?)\s+(?:meeting|appointment|call|session|time)\b|"
+        r"\bnow\s+(?:i|we)\s+want\s+to\s+(?:connect|speak|talk|meet)\s+with\s+(?:the\s+)?(?:nav|him)\b|"
+        r"\b(?:i|we)\s+(?:changed\s+my\s+mind|want\s+to\s+book\s+now|want\s+to\s+schedule\s+now)\b|"
+        r"\b(?:let's\s+go\s+ahead\s+and\s+schedule\s+it|get\s+a\s+meeting\s+on\s+the\s+calendar|can\s+nav\s+call\s+me)\b"
         r")",
         re.IGNORECASE
     )
@@ -510,17 +514,22 @@ class ConversationQAOrchestrator:
                 .order_by(AppointmentModel.created_at.desc())
             )
             existing_booking = booking_res.scalars().first()
-            if existing_booking and (not user_memory or not user_memory.get("name")):
+            if existing_booking and (not user_memory or not user_memory.get("name") or not user_memory.get("issue")):
                 booking_facts = {}
-                if existing_booking.name:
+                if existing_booking.name and (not user_memory or not user_memory.get("name")):
                     booking_facts["name"] = existing_booking.name
-                if existing_booking.email:
+                if existing_booking.email and (not user_memory or not user_memory.get("email")):
                     booking_facts["email"] = existing_booking.email
-                if existing_booking.phone:
+                if existing_booking.phone and (not user_memory or not user_memory.get("phone")):
                     booking_facts["phone"] = existing_booking.phone
-                if existing_booking.company_name:
+                if existing_booking.company_name and (not user_memory or not user_memory.get("company_name")):
                     booking_facts["company"] = existing_booking.company_name
                     booking_facts["company_name"] = existing_booking.company_name
+                if existing_booking.status != BookingStatus.CONFIRMED.value and existing_booking.issue and (not user_memory or not user_memory.get("issue")):
+                    norm_issue = AppointmentBookingService.normalize_meeting_reason(existing_booking.issue)
+                    if norm_issue:
+                        booking_facts["issue"] = norm_issue
+                        booking_facts["normalized_meeting_reason"] = norm_issue
                 if booking_facts:
                     user_memory = await self.user_memory_service.remember_facts(
                         guest_session.token_hash,
@@ -529,13 +538,33 @@ class ConversationQAOrchestrator:
                     )
 
             conv_metadata = dict(conversation_context.metadata or {})
+            if not conv_metadata.get("normalized_meeting_reason"):
+                prior_topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory)
+                if not prior_topic and existing_booking and existing_booking.status != BookingStatus.CONFIRMED.value and existing_booking.issue:
+                    prior_topic = AppointmentBookingService.normalize_meeting_reason(existing_booking.issue)
+                if prior_topic:
+                    conv_metadata["normalized_meeting_reason"] = prior_topic
             is_early_objection = bool(self.lead_classifier.is_objection(request.question))
 
             # Guardrail: If user previously declined booking, cancel any lingering unconfirmed pending booking in DB
             is_previously_declined = conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
+            is_current_declination_or_cancel = bool(
+                self.CONFIRMATION_DECLINATION_PATTERN.search(request.question)
+                or AppointmentBookingService.CANCEL_PATTERN.search(request.question)
+                or AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question)
+            )
+            is_renewed_intent = (
+                is_previously_declined
+                and not is_current_declination_or_cancel
+                and (
+                    bool(AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question))
+                    or bool(AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(request.question))
+                    or bool(AppointmentBookingService.RESUME_BOOKING_PATTERN.search(request.question))
+                )
+            )
             is_explicit_consent = (
                 bool(self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question))
-                or (is_previously_declined and bool(AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question)))
+                or is_renewed_intent
             )
 
             if existing_booking and existing_booking.status == BookingStatus.PENDING.value:
@@ -621,6 +650,7 @@ class ConversationQAOrchestrator:
                         topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory) or ""
                     if topic:
                         topic = AppointmentBookingService.normalize_meeting_reason(topic) or ""
+                        conv_metadata["normalized_meeting_reason"] = topic
                     conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
                     conv_metadata["contact_info_provided"] = True
                     if active_booking is not None:
@@ -1057,7 +1087,7 @@ class ConversationQAOrchestrator:
                     return qa_response
 
             # Case E: Explicit booking request with clear consent:
-            if (self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question) or (is_previously_declined and AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question))) and not is_early_objection:
+            if (is_explicit_consent or is_renewed_intent) and not is_early_objection:
                 conv_metadata.pop("booking_confirmation_state", None)
                 conv_metadata.pop("pending_appointment_offer", None)
                 conv_metadata["booking_confirmation_state"] = None
@@ -1121,7 +1151,7 @@ class ConversationQAOrchestrator:
                 or is_early_objection
                 or AppointmentBookingService.CANCELLATION_STATUS_PATTERN.search(request.question)
                 or AppointmentBookingService.EXPLICIT_CONTACT_REQUEST_PATTERN.search(request.question)
-                or conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
+                or (conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value and not is_renewed_intent)
                 or active_booking is not None
             )
             implicit_match = None if is_blocked_from_booking else AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(request.question)
@@ -1316,7 +1346,7 @@ class ConversationQAOrchestrator:
             if intent_result.intent_type == IntentType.APPOINTMENT_BOOKING:
                 if (
                     is_objection
-                    or new_lead_state == LeadIntentState.NOT_INTERESTED
+                    or (new_lead_state == LeadIntentState.NOT_INTERESTED and not is_renewed_intent)
                     or AppointmentBookingService.CANCELLATION_STATUS_PATTERN.search(request.question)
                     or AppointmentBookingService.EXPLICIT_CONTACT_REQUEST_PATTERN.search(request.question)
                 ):
@@ -1363,8 +1393,7 @@ class ConversationQAOrchestrator:
                         )
                         return qa_response
                 else:
-                    is_explicit_consent = bool(self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question))
-                    if is_explicit_consent:
+                    if is_explicit_consent or is_renewed_intent:
                         initial_details = {}
                         prior_problem = self._extract_prior_problem_from_conversation(
                             conversation_context, conv_metadata, user_memory
@@ -2210,17 +2239,22 @@ class ConversationQAOrchestrator:
                 .order_by(AppointmentModel.created_at.desc())
             )
             existing_booking = booking_res.scalars().first()
-            if existing_booking and (not user_memory or not user_memory.get("name")):
+            if existing_booking and (not user_memory or not user_memory.get("name") or not user_memory.get("issue")):
                 booking_facts = {}
-                if existing_booking.name:
+                if existing_booking.name and (not user_memory or not user_memory.get("name")):
                     booking_facts["name"] = existing_booking.name
-                if existing_booking.email:
+                if existing_booking.email and (not user_memory or not user_memory.get("email")):
                     booking_facts["email"] = existing_booking.email
-                if existing_booking.phone:
+                if existing_booking.phone and (not user_memory or not user_memory.get("phone")):
                     booking_facts["phone"] = existing_booking.phone
-                if existing_booking.company_name:
+                if existing_booking.company_name and (not user_memory or not user_memory.get("company_name")):
                     booking_facts["company"] = existing_booking.company_name
                     booking_facts["company_name"] = existing_booking.company_name
+                if existing_booking.status != BookingStatus.CONFIRMED.value and existing_booking.issue and (not user_memory or not user_memory.get("issue")):
+                    norm_issue = AppointmentBookingService.normalize_meeting_reason(existing_booking.issue)
+                    if norm_issue:
+                        booking_facts["issue"] = norm_issue
+                        booking_facts["normalized_meeting_reason"] = norm_issue
                 if booking_facts:
                     user_memory = await self.user_memory_service.remember_facts(
                         guest_session.token_hash,
@@ -2229,12 +2263,32 @@ class ConversationQAOrchestrator:
                     )
 
             conv_metadata = dict(conversation_context.metadata or {})
+            if not conv_metadata.get("normalized_meeting_reason"):
+                prior_topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory)
+                if not prior_topic and existing_booking and existing_booking.status != BookingStatus.CONFIRMED.value and existing_booking.issue:
+                    prior_topic = AppointmentBookingService.normalize_meeting_reason(existing_booking.issue)
+                if prior_topic:
+                    conv_metadata["normalized_meeting_reason"] = prior_topic
             is_early_objection = bool(self.lead_classifier.is_objection(request.question))
 
             is_previously_declined = conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
+            is_current_declination_or_cancel = bool(
+                self.CONFIRMATION_DECLINATION_PATTERN.search(request.question)
+                or AppointmentBookingService.CANCEL_PATTERN.search(request.question)
+                or AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question)
+            )
+            is_renewed_intent = (
+                is_previously_declined
+                and not is_current_declination_or_cancel
+                and (
+                    bool(AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question))
+                    or bool(AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(request.question))
+                    or bool(AppointmentBookingService.RESUME_BOOKING_PATTERN.search(request.question))
+                )
+            )
             is_explicit_consent = (
                 bool(self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question))
-                or (is_previously_declined and bool(AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question)))
+                or is_renewed_intent
             )
 
             if existing_booking and existing_booking.status == BookingStatus.PENDING.value:
@@ -2319,6 +2373,7 @@ class ConversationQAOrchestrator:
                             topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory) or ""
                         if topic:
                             topic = AppointmentBookingService.normalize_meeting_reason(topic) or ""
+                            conv_metadata["normalized_meeting_reason"] = topic
                         conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
                         conv_metadata["contact_info_provided"] = True
                         if active_booking is not None:
@@ -2689,7 +2744,7 @@ class ConversationQAOrchestrator:
                     return
 
             # Explicit booking request with clear consent:
-            if (self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question) or (is_previously_declined and AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question))) and not is_early_objection:
+            if (is_explicit_consent or is_renewed_intent) and not is_early_objection:
                 conv_metadata.pop("booking_confirmation_state", None)
                 conv_metadata.pop("pending_appointment_offer", None)
                 conv_metadata["booking_confirmation_state"] = None
@@ -2752,7 +2807,7 @@ class ConversationQAOrchestrator:
                 or is_early_objection
                 or AppointmentBookingService.CANCELLATION_STATUS_PATTERN.search(request.question)
                 or AppointmentBookingService.EXPLICIT_CONTACT_REQUEST_PATTERN.search(request.question)
-                or conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
+                or (conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value and not is_renewed_intent)
                 or active_booking is not None
             )
             implicit_match = None if is_blocked_from_booking else AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(request.question)
@@ -2916,7 +2971,7 @@ class ConversationQAOrchestrator:
             if intent_result.intent_type == IntentType.APPOINTMENT_BOOKING:
                 if (
                     is_objection
-                    or new_lead_state == LeadIntentState.NOT_INTERESTED
+                    or (new_lead_state == LeadIntentState.NOT_INTERESTED and not is_renewed_intent)
                     or AppointmentBookingService.CANCELLATION_STATUS_PATTERN.search(request.question)
                     or AppointmentBookingService.EXPLICIT_CONTACT_REQUEST_PATTERN.search(request.question)
                 ):
@@ -2959,8 +3014,7 @@ class ConversationQAOrchestrator:
                         }
                         return
                 else:
-                    is_explicit_consent = bool(self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question))
-                    if is_explicit_consent:
+                    if is_explicit_consent or is_renewed_intent:
                         conv_metadata.pop("booking_confirmation_state", None)
                         conv_metadata.pop("pending_appointment_offer", None)
                         conv_metadata["booking_confirmation_state"] = None

@@ -7,7 +7,7 @@ def test_loader_scans_canonical_files():
     """Verify KBLoader discovers all 12 canonical Markdown files in knowledge_base/."""
     loader = KBLoader(kb_dir="knowledge_base")
     specs = loader.scan_files()
-    assert len(specs) == 12
+    assert len(specs) == len(KB_CLASSIFICATION_MAP)
     file_names = {s.file_name for s in specs}
     assert "Global Guardrails & Evidence Rules.md" in file_names
     assert "SMAF 5x5 With Piller.md" in file_names

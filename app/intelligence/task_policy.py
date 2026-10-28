@@ -264,9 +264,9 @@ class TaskExecutionPolicy:
         ),
         "execution_completion_claim": re.compile(
             r"\b(?:"
-            r"here\s+is\s+(?:the\s+)?(?:drafted\s+)?(?:email|proposal|report|code|script|message|plan|presentation|title|summary)|"
-            r"i\s+(?:have\s+)?(?:written|drafted|coded|debugged|sent|dispatched|executed)\s+(?:the|this)\s+(?:email|code|proposal|report|message|command|summary)|"
-            r"i've\s+(?:written|drafted|coded|debugged|sent|dispatched|executed)\s+(?:the|this)\s+(?:email|code|proposal|report|message|command|summary)"
+            r"here\s+is\s+(?:the\s+)?(?:drafted\s+)?(?:email|proposal|report|code|script|message|plan|presentation|title|executive\s+summary)|"
+            r"i\s+(?:have\s+)?(?:written|drafted|coded|debugged|sent|dispatched|executed)\s+(?:the|this)\s+(?:email|code|proposal|report|message|command|executive\s+summary)|"
+            r"i've\s+(?:written|drafted|coded|debugged|sent|dispatched|executed)\s+(?:the|this)\s+(?:email|code|proposal|report|message|command|executive\s+summary)"
             r")\b",
             re.IGNORECASE
         )

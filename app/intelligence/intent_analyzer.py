@@ -187,9 +187,9 @@ class IntentAnalyzer:
     )
     _BUSINESS_PROBLEM_INQUIRY_PATTERN = re.compile(
         r"^\s*(?:"
-        r"what\s+(?:business\s+)?(?:problem|issue|challenge|bottleneck)\s+(?:am\s+i|i\s+am|are\s+we|we\s+are)\s+(?:facing|solving|tackling)|"
-        r"what\s+(?:business\s+)?(?:problem|issue|challenge|bottleneck)\s+(?:did\s+)?(?:i|we)\s+(?:mention|state|bring\s+up|discuss|say|tell\s+you)|"
-        r"what\s+was\s+(?:the\s+)?(?:business\s+)?(?:problem|issue|challenge|bottleneck)(?:\s+(?:did\s+)?(?:i|we)\s+(?:mention|state|bring\s+up|discuss|say|tell\s+you))?|"
+        r"what\s+(?:business\s+)?(?:problem|issue|challenge|bottleneck)\s+(?:am\s+i|i\s+am|was\s+i|i\s+was|are\s+we|we\s+are)\s+(?:facing|solving|tackling|talking\s+about|discussing|referring\s+to)(?:\s+(?:earlier|previously|before))?|"
+        r"what\s+(?:business\s+)?(?:problem|issue|challenge|bottleneck)\s+(?:did\s+)?(?:i|we)\s+(?:mention|state|bring\s+up|discuss|talk\s+about|say|tell\s+you)(?:\s+(?:earlier|previously|before))?|"
+        r"what\s+was\s+(?:the\s+)?(?:business\s+)?(?:problem|issue|challenge|bottleneck)(?:\s+(?:did\s+)?(?:i|we)\s+(?:mention|state|bring\s+up|discuss|talk\s+about|say|tell\s+you))?(?:\s+(?:earlier|previously|before))?|"
         r"what\s+is\s+(?:my|our|the)\s+(?:business\s+)?(?:problem|issue|challenge|bottleneck)|"
         r"what\s+(?:business\s+)?(?:problem|issue|challenge|bottleneck)\s+do\s+(?:i|we)\s+have"
         r")[.?!]?\s*$",
@@ -280,7 +280,17 @@ class IntentAnalyzer:
         re.IGNORECASE
     )
     _EXPLICIT_BOOKING_PATTERN = re.compile(
-        r"\b(?:book\s+(?:an?\s+)?appointment|schedule\s+(?:an?\s+)?appointment|book\s+(?:a\s+)?meeting|schedule\s+(?:a\s+)?meeting|set\s+up\s+(?:an?\s+)?appointment|set\s+up\s+(?:a\s+)?meeting|book\s+(?:a\s+)?consultation|schedule\s+(?:a\s+)?consultation)\b",
+        r"\b(?:"
+        r"book\s+(?:an?\s+)?appointment|schedule\s+(?:an?\s+)?appointment|"
+        r"book\s+(?:a\s+)?meeting|schedule\s+(?:a\s+)?meeting|"
+        r"set\s+up\s+(?:an?\s+)?appointment|set\s+up\s+(?:a\s+)?meeting|"
+        r"book\s+(?:a\s+)?consultation|schedule\s+(?:a\s+)?consultation|"
+        r"arrange\s+(?:that\s+|a\s+)?(?:meeting|appointment|call|time)|"
+        r"connect\s+with\s+(?:the\s+)?nav|"
+        r"speak\s+with\s+(?:the\s+)?nav|"
+        r"book\s+now|schedule\s+now|"
+        r"schedule\s+it|book\s+it"
+        r")\b",
         re.IGNORECASE
     )
     _PODCAST_QUERY_PATTERN = re.compile(

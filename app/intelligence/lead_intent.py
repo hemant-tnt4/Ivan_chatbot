@@ -111,6 +111,22 @@ class LeadIntentClassifier:
             return False
         return bool(self._OBJECTION_PATTERNS.search(message))
 
+    @classmethod
+    def _is_booking_request(cls, text: str) -> bool:
+        if not text:
+            return False
+        try:
+            from app.booking.service import AppointmentBookingService
+            if AppointmentBookingService.EXPLICIT_CONTACT_REQUEST_PATTERN.search(text):
+                return False
+            return bool(
+                AppointmentBookingService.BOOKING_INTENT_PATTERN.search(text)
+                or AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(text)
+                or AppointmentBookingService.RESUME_BOOKING_PATTERN.search(text)
+            )
+        except Exception:
+            return False
+
     def evaluate(
         self,
         current_message: str,
@@ -160,16 +176,16 @@ class LeadIntentClassifier:
         if self._DECLINATION_PATTERNS.search(clean_msg):
             return LeadIntentState.NOT_INTERESTED
 
-        # If already NOT_INTERESTED, do not transition out unless explicit request to hire/engage
+        # If already NOT_INTERESTED, do not transition out unless explicit request to hire/engage or book/meet with Nav
         if resolved_lead_state == LeadIntentState.NOT_INTERESTED:
-            if self._HIGH_INTENT_EXPLICIT_PATTERNS.search(clean_msg):
+            if self._HIGH_INTENT_EXPLICIT_PATTERNS.search(clean_msg) or self._is_booking_request(clean_msg):
                 return LeadIntentState.HIGH_INTENT
             return LeadIntentState.NOT_INTERESTED
 
         # 2. Check for explicit HIGH_INTENT
-        # Must have an explicit desire to engage/hire/retain Nav.
+        # Must have an explicit desire to engage/hire/retain Nav or book a meeting with Nav.
         # Budget alone or business frustration alone MUST NOT trigger HIGH_INTENT.
-        if self._HIGH_INTENT_EXPLICIT_PATTERNS.search(clean_msg):
+        if self._HIGH_INTENT_EXPLICIT_PATTERNS.search(clean_msg) or self._is_booking_request(clean_msg):
             return LeadIntentState.HIGH_INTENT
 
         # Check history for explicit engagement requests if user is following up
