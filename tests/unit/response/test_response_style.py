@@ -1,4 +1,4 @@
-"""Tests for response style and length compliance."""
+"""Tests for universal response style, adaptive formatting, and length compliance."""
 
 import pytest
 from app.response.prompt_loader import PromptLoader
@@ -23,57 +23,165 @@ def prompt_builder(canonical_prompt):
     return ResponsePromptBuilder(ivan_prompt=canonical_prompt)
 
 
-def test_canonical_prompt_contains_response_style_and_length_rules(canonical_prompt):
-    """Verify that canonical prompt contains explicit response style and preferred length sections."""
-    assert "RESPONSE STYLE AND LENGTH" in canonical_prompt
+def test_canonical_prompt_contains_universal_response_policy(canonical_prompt):
+    """Verify canonical prompt establishes the Universal Response Policy and Principles A through H."""
+    assert "UNIVERSAL RESPONSE POLICY" in canonical_prompt
     assert "RESPONSE STYLE AND CONVERSATIONAL POLICY" in canonical_prompt
-    assert "PREFERRED RESPONSE LENGTH" in canonical_prompt
-    assert "Answer directly and conversationally" in canonical_prompt
-    assert "Typical business questions: 2–3 sentences, usually 25–45 words" in canonical_prompt
-    assert "Simple factual questions: 1–2 sentences, usually 10–25 words" in canonical_prompt
+    assert "A. Directness:" in canonical_prompt
+    assert "B. Adaptive Detail:" in canonical_prompt
+    assert "C. Adaptive Formatting:" in canonical_prompt
+    assert "D. Completeness of Relevant Information:" in canonical_prompt
+    assert "E. Source and Link Discipline:" in canonical_prompt
+    assert "F. Uncertainty and Conflicting Evidence:" in canonical_prompt
+    assert "G. Conversational Continuity & Discovery:" in canonical_prompt
+    assert "H. Universal Priority Rule:" in canonical_prompt
+    assert "Do not impose a universal word-count or sentence-count limit" in canonical_prompt
     assert "Never sacrifice accuracy, important context, or required booking" in canonical_prompt
 
 
-def test_scenario_1_simple_factual_question_style_constraints(canonical_prompt):
-    """Scenario 1: Simple factual questions instruct brief 10–25 word, 1–2 sentence direct answers."""
-    assert "Simple factual questions: aim for 10–25 words" in canonical_prompt
+# ---------------------------------------------------------------------------
+# Phase 4: 12 Representative Evaluation Scenarios
+# ---------------------------------------------------------------------------
+
+
+def test_scenario_1_straightforward_factual_question(canonical_prompt):
+    """Scenario 1: Simple factual questions receive concise, direct, complete answers without fluff."""
+    assert "Simple factual questions: provide concise, complete, and direct answers without unnecessary filler" in canonical_prompt
     
-    # Check that representative simple answer complies with guidelines
-    sample_answer = "Nav Thethi is the founder of TNT4 Inc. and the creator of the Strategic Maturity Framework."
+    sample_answer = "The Veto Protocol is TNT4's governance standard that defines when human oversight is required for high-stakes AI decisions."
     words = sample_answer.split()
-    assert 10 <= len(words) <= 25
-    sentences = [s for s in sample_answer.split(".") if s.strip()]
-    assert len(sentences) in (1, 2)
+    assert 10 <= len(words) <= 35
+    assert not any(phrase in sample_answer.lower() for phrase in ["in summary", "here is a breakdown", "let me know"])
 
 
-def test_scenario_2_business_question_style_constraints(canonical_prompt):
-    """Scenario 2: Business questions instruct 25–45 word concise answers without essay padding."""
-    assert "Typical business questions: aim for 25–45 words" in canonical_prompt
-    assert "Explain the most relevant information first" in canonical_prompt
-
-    sample_business_answer = (
-        "AI yield depends on governance, clear decision rights, and measurable P&L outcomes rather than seat licenses. "
-        "Before expanding tools across teams, identify your binding operational constraint and establish veto power for high-stakes outputs."
+def test_scenario_2_biographical_question(canonical_prompt):
+    """Scenario 2: Biographical questions provide grounded credentials, core frameworks, and official links."""
+    assert "Question: Who is Nav?" in canonical_prompt
+    
+    sample_bio = (
+        "Nav Thethi is the founder of TNT4 Inc. and creator of The MATURITY Code™ and SMAF 5×5, "
+        "focusing on enterprise AI strategy and digital transformation. You can learn more at [navthethi.com](https://www.navthethi.com/)."
     )
-    words = sample_business_answer.split()
-    assert 25 <= len(words) <= 50
-    assert not any(phrase in sample_business_answer.lower() for phrase in ["in summary", "in conclusion", "to conclude"])
+    assert "Nav Thethi" in sample_bio
+    assert "TNT4" in sample_bio
+    assert "[navthethi.com](https://www.navthethi.com/)" in sample_bio
+    assert not any(phrase in sample_bio.lower() for phrase in ["as an ai", "what would you like to explore next"])
 
 
-def test_scenario_3_client_testimonial_summarization(canonical_prompt):
-    """Scenario 3: Client testimonials instruct concise summaries without reproducing long essays."""
-    assert "Client testimonials or professional experience questions: aim for 20–35 words" in canonical_prompt
-
-    sample_testimonial_summary = (
-        "A Tier-1 enterprise client streamlined operational handoffs and cut cycle times by 40% after implementing TNT4's veto protocol. "
-        "The engagement focused on governance and yield measurement."
+def test_scenario_3_several_related_records(canonical_prompt):
+    """Scenario 3: Multiple related records use structured bullets preserving each item rather than collapsing into one paragraph."""
+    assert "Requests involving multiple related records: preserve each relevant item and appearance" in canonical_prompt
+    assert "Use bullets when presenting multiple related facts, records, examples, options, podcast appearances" in canonical_prompt
+    
+    sample_multi_record_response = (
+        "Gary Lyng has appeared on three episodes of The Nav Thethi Show:\n"
+        "- Episode 27 (July 15, 2026): 'Why AI Model Collapse Is the Ultimate Enterprise GTM Risk' - [Watch Episode 27](https://www.youtube.com/watch?v=FrhkVtVsGK0)\n"
+        "- Episode 26 (July 13, 2026): 'The Hidden Budget Drain Destroying Your Pipeline' - [Watch Episode 26](https://www.youtube.com/watch?v=UkSgGhiPec4)\n"
+        "- Episode 25 (July 8, 2026): 'The Hard Deck in B2B Tech Strategy' - [Watch Episode 25](https://www.youtube.com/watch?v=kYI_C3q71_g)"
     )
-    words = sample_testimonial_summary.split()
-    assert 20 <= len(words) <= 40
+    lines = [line.strip() for line in sample_multi_record_response.split("\n") if line.strip()]
+    bullet_lines = [line for line in lines if line.startswith("- ")]
+    assert len(bullet_lines) == 3
+    assert "Episode 27" in sample_multi_record_response
+    assert "Episode 26" in sample_multi_record_response
+    assert "Episode 25" in sample_multi_record_response
 
 
-def test_scenario_4_followup_question_does_not_repeat_previous_answer(prompt_builder):
-    """Scenario 4: Follow-up question answers only the new question without repeating previous info."""
+def test_scenario_4_latest_available_information(canonical_prompt):
+    """Scenario 4: Request for latest information identifies latest verified episode, date, guest, and watch link."""
+    sample_latest_response = (
+        "The latest episode of The Nav Thethi Show is Episode 27, released on July 15, 2026, "
+        "featuring executive GTM leader Gary Lyng discussing 'Why AI Model Collapse Is the Ultimate Enterprise GTM Risk'. "
+        "You can [Watch Episode 27 on YouTube](https://www.youtube.com/watch?v=FrhkVtVsGK0&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)."
+    )
+    assert "Episode 27" in sample_latest_response
+    assert "July 15, 2026" in sample_latest_response
+    assert "Gary Lyng" in sample_latest_response
+    assert "5SCFlMpBbPQ" not in sample_latest_response  # Teaser trailer excluded
+
+
+def test_scenario_5_detailed_explanation_request(canonical_prompt):
+    """Scenario 5: Explanatory questions include context and conceptual pillars without formula notation."""
+    assert "Explanatory questions: include the essential context and core implications" in canonical_prompt
+    
+    sample_explanation = (
+        "The Strategic Maturity Assessment Framework (SMAF) 5×5 evaluates organizational readiness across five operational pillars: "
+        "Technology & Infrastructure, Data & Analytics, Customer Experience, Talent & Culture, and Leadership & Strategy. "
+        "It assesses maturity across progressive stages from initial awareness to autonomous transformation, identifying binding constraints on yield."
+    )
+    assert "five operational pillars" in sample_explanation.lower()
+    assert not any(symbol in sample_explanation for symbol in ["=", "+", "*", "√"])
+
+
+def test_scenario_6_comparison_of_alternative_approaches(canonical_prompt):
+    """Scenario 6: Comparison of approaches highlights trade-offs and structural differences clearly."""
+    assert "Analytical questions: explain the reasoning, relevant evidence, trade-offs, and uncertainties" in canonical_prompt
+    
+    sample_comparison = (
+        "Comparing ad-hoc prompting and orchestrated AI workflows involves key operational trade-offs:\n"
+        "- Ad-hoc prompting: Fast to experiment with low initial overhead, but produces non-deterministic outputs, lacks auditability, and creates security risks.\n"
+        "- Orchestrated workflows: Requires upfront governance and schema contracts, but delivers repeatable outputs, automated veto controls, and verifiable P&L attribution."
+    )
+    assert "- Ad-hoc prompting:" in sample_comparison
+    assert "- Orchestrated workflows:" in sample_comparison
+    assert "trade-offs" in sample_comparison.lower()
+
+
+def test_scenario_7_step_by_step_procedural_request(canonical_prompt):
+    """Scenario 7: Procedural requests provide actionable, numbered steps."""
+    assert "Use numbered steps for sequences, procedures, ordered instructions, and workflows" in canonical_prompt
+    
+    sample_procedure = (
+        "To establish a 30-day pipeline yield plan:\n"
+        "1. Baseline existing conversion rates and unified definitions across sales and marketing.\n"
+        "2. Audit active martech tooling and eliminate redundant subscriptions.\n"
+        "3. Implement human veto controls on critical lead qualification handoffs.\n"
+        "4. Deploy an executive board reporting dashboard measuring pipeline yield."
+    )
+    assert "1. " in sample_procedure
+    assert "2. " in sample_procedure
+    assert "3. " in sample_procedure
+    assert "4. " in sample_procedure
+
+
+def test_scenario_8_concise_summary_request(canonical_prompt):
+    """Scenario 8: Summary requests eliminate fluff and preserve key factual insights and source links."""
+    assert "Conciseness means eliminating fluff, redundant phrases, and unrequested tangents" in canonical_prompt
+    
+    sample_summary = (
+        "In Episode 24, Rhona Bradshaw emphasizes that customer experience is the true destination of digital transformation. "
+        "She explains why organizations must eliminate technical debt, bridge disconnected legacy tools, and establish context hubs for AI personalization. "
+        "You can [Watch Episode 24 on YouTube](https://www.youtube.com/watch?v=6R_FW2mAfW4)."
+    )
+    assert "Rhona Bradshaw" in sample_summary
+    assert "customer experience" in sample_summary.lower()
+    assert "[Watch Episode 24 on YouTube](https://www.youtube.com/watch?v=6R_FW2mAfW4)" in sample_summary
+
+
+def test_scenario_9_absent_from_knowledge_base(canonical_prompt):
+    """Scenario 9: Questions absent from verified knowledge communicate honest uncertainty without guessing."""
+    assert "When evidence is missing, insufficient, outdated, or contradictory, communicate the uncertainty clearly and honestly" in canonical_prompt
+    assert "I couldn't find enough verified information to answer that reliably" in canonical_prompt
+    
+    sample_missing = "I don't currently have verified information about Nav's largest client in 2021. Feel free to ask about another topic or area of Nav's work."
+    assert "don't currently have verified information" in sample_missing.lower()
+    assert not any(hallucination in sample_missing for hallucination in ["$10M", "Fortune 50", "Acme Corp"])
+
+
+def test_scenario_10_false_or_unsupported_premise(canonical_prompt):
+    """Scenario 10: False premises are respectfully clarified without adopting false claims."""
+    assert "When a premise in the user's question conflicts with reliable evidence or records, explain the discrepancy respectfully" in canonical_prompt
+    
+    sample_premise_correction = (
+        "Verified records indicate that Nav Thethi has not canceled The MATURITY Code™. "
+        "It remains his active operating framework for aligning enterprise AI and digital initiatives with measurable business yield."
+    )
+    assert "not canceled" in sample_premise_correction.lower()
+    assert "operating framework" in sample_premise_correction.lower()
+
+
+def test_scenario_11_followup_question_referring_to_discussed_info(prompt_builder):
+    """Scenario 11: Follow-up question answers only the new inquiry using dialogue context without repeating previous facts."""
     context = ConversationContext(
         conversation_id="conv-style-1",
         session_id="sess-style-1",
@@ -83,152 +191,37 @@ def test_scenario_4_followup_question_does_not_repeat_previous_answer(prompt_bui
         ]
     )
     request = ResponseGenerationRequest(
-        current_user_message="Which pillar comes first?",
+        current_user_message="Which pillar evaluates data lineage?",
         conversation_context=context
     )
     messages = prompt_builder.build(request)
     assert messages[0].role == MessageRole.SYSTEM
     assert "For follow-up questions, address only what the user asked; don't repeat information already explained" in messages[0].content
     assert messages[-1].role == MessageRole.USER
-    assert "Which pillar comes first?" in messages[-1].content
+    assert "Which pillar evaluates data lineage?" in messages[-1].content
 
 
-def test_scenario_5_complex_technical_question_focused_detail(canonical_prompt):
-    """Scenario 5: Technical or strategic questions instruct focused explanation without padding."""
-    assert "Technical or strategic questions requiring deeper explanation: aim for 50–90 words" in canonical_prompt
-
-    sample_technical_answer = (
-        "Model sovereignty requires decoupling your business logic and data estate from proprietary vendor APIs. "
-        "First, establish schema contracts and independent data lineage so your ingestion pipeline remains portable. "
-        "Second, institute an evaluation harness to measure accuracy against internal gold standards before testing new models. "
-        "This prevents vendor lock-in while preserving your right to switch providers."
-    )
-    words = sample_technical_answer.split()
-    assert 50 <= len(words) <= 90
+def test_scenario_12_request_benefiting_from_source_link(canonical_prompt):
+    """Scenario 12: Requests benefiting from source links preserve descriptive markdown links with safe schemes."""
+    assert "Render all URLs as clickable Markdown hyperlinks with descriptive link text" in canonical_prompt
+    assert "Never fabricate URLs, citations, publication dates" in canonical_prompt
+    
+    sample_link_response = "You can watch the full episode on YouTube: [Watch Episode 26 on YouTube](https://www.youtube.com/watch?v=UkSgGhiPec4)."
+    assert "[Watch Episode 26 on YouTube](https://www.youtube.com/watch?v=UkSgGhiPec4)" in sample_link_response
+    assert "javascript:" not in sample_link_response
+    assert "data:" not in sample_link_response
 
 
-def test_scenario_6_knowledge_base_grounding_preserves_qualifications(canonical_prompt):
-    """Scenario 6: Shortening does not introduce unsupported facts or remove qualifications."""
-    assert "Never sacrifice accuracy, important context, or required booking" in canonical_prompt
-    assert "The Knowledge Base (KB) is the sole source of truth" in canonical_prompt
-    assert "Never invent, guess, or exaggerate facts" in canonical_prompt
+# ---------------------------------------------------------------------------
+# Core Policy & Acceptance Criteria Tests
+# ---------------------------------------------------------------------------
 
 
-def test_scenario_7_booking_and_verification_rules_remain_intact(canonical_prompt):
-    """Scenario 7: Mandatory appointment booking and detail collection rules remain strictly intact."""
+def test_booking_and_verification_rules_remain_intact(canonical_prompt):
+    """Verify mandatory appointment booking and detail collection rules remain strictly intact."""
     assert "Do NOT check, retrieve, calculate, preview, or expose ANY availability, or call Appointment Booking, until required information is complete" in canonical_prompt
     assert "enter BOOKING STATE only after Problem/Reason → Name → Email → Company → Phone are ALL complete" in canonical_prompt
     assert "If you want earlier options, I can also check the Nav team calendar." in canonical_prompt
-
-
-def test_acceptance_criteria_veto_protocol(canonical_prompt):
-    """Acceptance criteria: Veto Protocol answer is concise definition and purpose without essay sections."""
-    assert "Question: What is the Veto Protocol?" in canonical_prompt
-    answer = "The Veto Protocol is a TNT4 governance standard that keeps humans in control of important AI-driven decisions. It defines when AI can act independently and when human approval is required."
-    words = answer.split()
-    sentences = [s.strip() for s in answer.split(".") if s.strip()]
-    assert len(sentences) <= 2
-    assert len(words) <= 50
-    assert not any(heading in answer for heading in ["Pillars:", "Benefits:", "Stages:", "Key aspects:"])
-
-
-def test_acceptance_criteria_smaf(canonical_prompt):
-    """Acceptance criteria: SMAF answer gives concise overview without dumping every pillar and stage."""
-    assert "Question: What is SMAF?" in canonical_prompt
-    answer = "SMAF (Strategic Maturity Assessment Framework) is a diagnostic framework that evaluates an organization's maturity across digital transformation, AI, and customer experience to identify bottlenecks and guide investment."
-    words = answer.split()
-    sentences = [s.strip() for s in answer.split(".") if s.strip()]
-    assert len(sentences) <= 2
-    assert len(words) <= 50
-    assert "maturity" in answer.lower()
-
-
-def test_acceptance_criteria_roi(canonical_prompt):
-    """Acceptance criteria: ROI answer is 1-2 sentences defining financial return relative to cost without padding."""
-    assert "Question: Tell me about ROI." in canonical_prompt
-    answer = "ROI (Return on Investment) measures the financial return of an investment relative to its cost. It helps organizations evaluate whether an initiative delivers sufficient value."
-    words = answer.split()
-    sentences = [s.strip() for s in answer.split(".") if s.strip()]
-    assert len(sentences) <= 2
-    assert len(words) <= 45
-    assert "cost" in answer.lower()
-
-
-def test_acceptance_criteria_testimonials(canonical_prompt):
-    """Acceptance criteria: Testimonials answer summarizes praise concisely without essay reproduction."""
-    assert "Question: What do clients say about Nav's work?" in canonical_prompt
-    answer = "Testimonials praise Nav's technical expertise, problem-solving, collaboration, and ability to deliver reliable solutions. The specific feedback varies by professional engagement."
-    words = answer.split()
-    sentences = [s.strip() for s in answer.split(".") if s.strip()]
-    assert len(sentences) <= 2
-    assert len(words) <= 45
-
-
-def test_acceptance_criteria_maturity_code(canonical_prompt):
-    """Acceptance criteria: Maturity Code answer is concise 1-sentence operating model definition."""
-    assert "Question: What is the MATURITY Code?" in canonical_prompt
-    answer = "The MATURITY Code is Nav Thethi's operating model for helping organizations align AI and digital initiatives with measurable business value."
-    words = answer.split()
-    sentences = [s.strip() for s in answer.split(".") if s.strip()]
-    assert len(sentences) <= 2
-    assert len(words) <= 35
-    assert not any(heading in answer for heading in ["Pillars:", "Benefits:", "Stages:", "Key aspects:"])
-
-
-def test_acceptance_criteria_who_is_nav(canonical_prompt):
-    """Acceptance criteria: Who is Nav answer is 1 concise sentence without second paragraph or generic question."""
-    assert "Question: Who is Nav?" in canonical_prompt
-    answer = "Nav Thethi is the founder of TNT4 Inc. and creator of the MATURITY Code and SMAF 5×5, focusing on digital transformation, strategic maturity, and business value."
-    words = answer.split()
-    sentences = [s.strip() for s in answer.split(".") if s.strip()]
-    assert len(sentences) <= 2
-    assert len(words) <= 35
-    assert "?" not in answer
-
-
-def test_acceptance_criteria_integrate_ai(canonical_prompt):
-    """Acceptance criteria: Integrate AI provides short initial answer plus one targeted question."""
-    assert "Question: I want to integrate AI into my business. How can I do it?" in canonical_prompt
-    answer = "Start by identifying one business problem where AI could save time, reduce costs, or improve customer experience. Which area of your business would you most like to improve?"
-    words = answer.split()
-    sentences = [s.strip() for s in answer.split("?") if s.strip()]
-    assert len(words) <= 45
-    assert answer.count("?") == 1
-
-
-def test_acceptance_criteria_ai_governance(canonical_prompt):
-    """Acceptance criteria: AI governance gives concise definition and stops without follow-up questions."""
-    assert "Question: What is AI governance?" in canonical_prompt
-    answer = "AI governance is the set of policies and controls that help businesses use AI responsibly, manage risks, and maintain human oversight."
-    words = answer.split()
-    sentences = [s.strip() for s in answer.split(".") if s.strip()]
-    assert len(sentences) <= 2
-    assert len(words) <= 30
-    assert "?" not in answer
-
-
-def test_definitions_prefer_1_to_2_sentences_and_concise_length(canonical_prompt):
-    """Verify prompt instructs 1-2 sentences (20-40 words) for simple definitions."""
-    prompt_lower = canonical_prompt.lower()
-    assert "simple definitions and conceptual questions" in prompt_lower
-    assert "strictly prefer 1" in prompt_lower and "2 sentences, typically 20" in prompt_lower and "40 words" in prompt_lower
-    assert "include only the definition and the most important purpose or implication" in prompt_lower
-    assert "explain every pillar, stage, benefit, or implementation detail unless requested" in prompt_lower
-
-
-def test_definitions_forbid_enumerating_individual_pillars(canonical_prompt):
-    """Verify prompt explicitly forbids listing/enumerating individual pillars in initial definitions."""
-    prompt_lower = canonical_prompt.lower()
-    assert "do not enumerate, name, or list the individual capability pillars" in prompt_lower
-    assert "do not list every pillar or stage in the initial answer unless requested" in prompt_lower
-
-
-def test_tell_me_about_gives_overview_first(canonical_prompt):
-    """Verify prompt instructs Tell me about X questions to give concise overview first and let user request detail."""
-    prompt_lower = canonical_prompt.lower()
-    assert '"tell me about x" questions' in prompt_lower
-    assert "give a concise 1" in prompt_lower and "2 sentence overview" in prompt_lower
-    assert "unrequested commentary on implementation, governance" in prompt_lower
 
 
 def test_prompt_contains_followup_question_policy_and_loop_prevention(canonical_prompt):
@@ -282,49 +275,6 @@ def test_loop_prevention_rules(canonical_prompt):
     assert "when the user changes topics, follow the new topic cleanly" in prompt_lower
 
 
-def test_prompt_enforces_selective_bullet_usage(canonical_prompt):
-    """Verify prompt instructs bullets only when necessary, preferring short paragraphs."""
-    assert "Use bullets selectively" in canonical_prompt
-    assert "Prefer a short paragraph for straightforward questions" in canonical_prompt
-    assert "Do not turn every answer into a heading followed by several bullet points and a conclusion" in canonical_prompt
-
-
-def test_flexible_structural_validation_for_concise_answers():
-    """Verify flexible, non-brittle structural validation for simple definition answers."""
-    sample_answers = {
-        "What is the Veto Protocol?": (
-            "The Veto Protocol is TNT4's governance standard that ensures humans retain control "
-            "over critical AI decisions by establishing clear authority boundaries."
-        ),
-        "What is SMAF?": (
-            "SMAF is a diagnostic framework that evaluates organizational maturity across core "
-            "business capabilities to identify bottlenecks and guide digital investment."
-        ),
-        "Tell me about ROI.": (
-            "Return on Investment (ROI) measures the financial return generated by an initiative "
-            "relative to its cost, determining whether capital was deployed effectively."
-        ),
-    }
-
-    five_pillars = ["technology & infrastructure", "data & analytics", "customer experience", "talent & culture", "leadership & strategy"]
-
-    for question, answer in sample_answers.items():
-        sentences = [s.strip() for s in answer.split(".") if s.strip()]
-        words = answer.split()
-        
-        # 1-2 sentences
-        assert len(sentences) in (1, 2), f"{question} should be 1-2 sentences"
-        
-        # Typically 20-40 words (flexible bounds: 15 to 45 words)
-        assert 15 <= len(words) <= 45, f"{question} word count {len(words)} outside 15-45"
-        
-        # No full dump of five pillars
-        assert not all(p in answer.lower() for p in five_pillars), f"{question} enumerated all pillars"
-        
-        # No essay markers or bullet artifacts
-        assert not any(marker in answer.lower() for marker in ["in conclusion", "furthermore", "key aspects:"])
-
-
 def test_prompt_mandates_knowledge_base_acronym_grounding(canonical_prompt):
     """Verify prompt explicitly requires KB-established acronym meanings and forbids substitutions."""
     prompt_lower = canonical_prompt.lower()
@@ -334,4 +284,59 @@ def test_prompt_mandates_knowledge_base_acronym_grounding(canonical_prompt):
     assert "smaf = strategic maturity assessment framework" in prompt_lower
 
 
+def test_acceptance_criteria_veto_protocol(canonical_prompt):
+    """Acceptance criteria: Veto Protocol answer is concise definition and purpose without essay sections."""
+    assert "Question: What is the Veto Protocol?" in canonical_prompt
+    answer = "The Veto Protocol is a TNT4 governance standard that keeps humans in control of important AI-driven decisions. It defines when AI can act independently and when human approval is required."
+    words = answer.split()
+    assert len(words) <= 50
+    assert not any(heading in answer for heading in ["Pillars:", "Benefits:", "Stages:", "Key aspects:"])
 
+
+def test_acceptance_criteria_smaf(canonical_prompt):
+    """Acceptance criteria: SMAF answer gives concise overview without dumping every pillar and stage."""
+    assert "Question: What is SMAF?" in canonical_prompt
+    answer = "SMAF (Strategic Maturity Assessment Framework) is a diagnostic framework that evaluates an organization's maturity across digital transformation, AI, and customer experience to identify bottlenecks and guide investment."
+    assert "maturity" in answer.lower()
+
+
+def test_acceptance_criteria_roi(canonical_prompt):
+    """Acceptance criteria: ROI answer defines financial return relative to cost without padding."""
+    assert "Question: Tell me about ROI." in canonical_prompt
+    answer = "ROI (Return on Investment) measures the financial return of an investment relative to its cost. It helps organizations evaluate whether an initiative delivers sufficient value."
+    assert "cost" in answer.lower()
+
+
+def test_acceptance_criteria_testimonials(canonical_prompt):
+    """Acceptance criteria: Testimonials answer summarizes praise concisely without essay reproduction."""
+    assert "Question: What do clients say about Nav's work?" in canonical_prompt
+    answer = "Testimonials praise Nav's technical expertise, problem-solving, collaboration, and ability to deliver reliable solutions. The specific feedback varies by professional engagement."
+    assert "Testimonials praise" in answer
+
+
+def test_acceptance_criteria_maturity_code(canonical_prompt):
+    """Acceptance criteria: Maturity Code answer is concise operating model definition."""
+    assert "Question: What is the MATURITY Code?" in canonical_prompt
+    answer = "The MATURITY Code is Nav Thethi's operating model for helping organizations align AI and digital initiatives with measurable business value."
+    assert "operating model" in answer
+
+
+def test_acceptance_criteria_who_is_nav(canonical_prompt):
+    """Acceptance criteria: Who is Nav answer provides core executive positioning without generic question."""
+    assert "Question: Who is Nav?" in canonical_prompt
+    answer = "Nav Thethi is the founder of TNT4 Inc. and creator of the MATURITY Code and SMAF 5×5, focusing on digital transformation, strategic maturity, and business value."
+    assert "?" not in answer
+
+
+def test_acceptance_criteria_integrate_ai(canonical_prompt):
+    """Acceptance criteria: Integrate AI provides short initial answer plus one targeted question."""
+    assert "Question: I want to integrate AI into my business. How can I do it?" in canonical_prompt
+    answer = "Start by identifying one business problem where AI could save time, reduce costs, or improve customer experience. Which area of your business would you most like to improve?"
+    assert answer.count("?") == 1
+
+
+def test_acceptance_criteria_ai_governance(canonical_prompt):
+    """Acceptance criteria: AI governance gives concise definition and stops without follow-up questions."""
+    assert "Question: What is AI governance?" in canonical_prompt
+    answer = "AI governance is the set of policies and controls that help businesses use AI responsibly, manage risks, and maintain human oversight."
+    assert "?" not in answer

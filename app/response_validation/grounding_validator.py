@@ -753,7 +753,13 @@ class GroundingValidator(BaseValidator):
                     return False
 
         if request.routing_decision:
-            if request.routing_decision.knowledge_base_filters:
+            filters = set(request.routing_decision.knowledge_base_filters or [])
+            # Generic default fallback filters alone do not prove that a question requires proprietary knowledge
+            default_filters = {"Podcasts", "Website Export", "Company"}
+            non_default_filters = filters - default_filters
+            if non_default_filters:
+                return True
+            if filters and not getattr(request.routing_decision, "fallback_used", False) and filters != default_filters:
                 return True
             if request.routing_decision.persona_id and request.routing_decision.persona_id != "nav":
                 return True
@@ -1433,6 +1439,11 @@ class GroundingValidator(BaseValidator):
                     ),
                     severity=ValidationSeverity.ERROR
                 ))
+
+            # Exempt verified assessment tool / report URLs from event registration and recording link rules
+            is_assessment_url = any(a_slug in url_clean for a_slug in ("nav.ac/dma7t", "nav.ac/dmars", "dma7t", "dmars"))
+            if is_assessment_url:
+                continue
 
             is_reg_context = any(kw in text_context for kw in ("register", "registration", "sign up", "reserve your spot"))
             is_rec_context = any(kw in text_context for kw in ("recording", "recorded webinar", "watch the webinar", "webinar recording", "watch the recording", "recording of the webinar", "youtube", "channel"))

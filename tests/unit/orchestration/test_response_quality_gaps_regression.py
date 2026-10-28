@@ -261,7 +261,7 @@ async def test_contact_info_not_repeated_after_privacy_refusal(db_session):
 
         mock_gen.return_value = MagicMock(
             response="A practical starting point for cloud migration is assessing workload dependencies.",
-            model="poolside/laguna-s-2.1",
+            model="google/gemini-2.5-flash-lite",
             total_tokens=40
         )
         mock_val.return_value = MagicMock(status=ValidationStatus.PASS, violations=[], warnings=[])
@@ -370,7 +370,7 @@ async def test_unsupported_nav_attribution_sanitized(db_session):
 
         mock_gen.return_value = MagicMock(
             response="Based on Nav's insights, a practical starting point is assessing workflow bottlenecks.",
-            model="poolside/laguna-s-2.1",
+            model="google/gemini-2.5-flash-lite",
             total_tokens=40
         )
         mock_val.return_value = MagicMock(status=ValidationStatus.PASS, violations=[], warnings=[])
@@ -399,7 +399,7 @@ async def test_unsupported_personal_experience_states_unverified(db_session):
 
         mock_gen.return_value = MagicMock(
             response="I don't have verified details on Nav's personal ROI figures for that specific engagement.",
-            model="poolside/laguna-s-2.1",
+            model="google/gemini-2.5-flash-lite",
             total_tokens=30
         )
         mock_val.return_value = MagicMock(status=ValidationStatus.PASS, violations=[], warnings=[])

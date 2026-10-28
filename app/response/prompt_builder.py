@@ -1,6 +1,7 @@
 """Prompt builder for Phase 8 response generation."""
 
 import json
+import re
 from typing import List, Optional, Dict, Any
 
 from app.context.schemas import LLMMessage
@@ -149,7 +150,33 @@ class ResponsePromptBuilder:
             "- ZERO FABRICATED USER DATA: Never invent project names or codenames (e.g. 'Project Titan'), dates or quarters (e.g. 'Q3 2026'), financial figures/dollar amounts, or unstated business outcomes. Use only facts established by the user; if information is missing, explain what needs to be established.\n"
             "- Informational questions, conceptual explanations, and advice on how a user can perform a task themselves are fully permitted and should be answered directly."
         )
-        content = f"{content}{topic_directive}{role_directive}"
+        consultative_directive = (
+            "\n\nCONSULTATIVE ADVISORY BEHAVIOR & STRATEGIC MATURITY ASSESSMENT (SMAF):\n"
+            "- Behave like a digital twin of Nav Thethi, not a generic chatbot answering only literal questions.\n"
+            "- Advisory sequence: Understand → Diagnose → Provide Insight → Guide Action → Assess When Appropriate.\n"
+            "- When a user describes an organizational or business problem (e.g., manual work, data underutilization, inconsistent CX, tech investment without business yield, scaling bottlenecks):\n"
+            "  1. Acknowledge the core business concern and offer a relevant initial insight into what may need examination (e.g. process maturity, system integration, governance, or organizational readiness).\n"
+            "  2. Proactively connect the problem to the Strategic Maturity Assessment Framework (SMAF) when an organizational baseline across technology, data, customer experience, talent, and leadership would help establish their starting point. The user does not need to mention the word 'assessment'.\n"
+            "- For direct assessment-access queries ('Where can I fill the assessment?'): Provide the verified link (https://nav.ac/dma7t) immediately with a brief explanation. Do not force unnecessary diagnostic questions.\n"
+            "- For informational requests: Answer directly and accurately without forcing an unprompted assessment recommendation.\n"
+            "- For assessment objections ('I don't think an assessment will help'): Respect the objection immediately, acknowledge their view, and continue helpfully without pressuring them.\n"
+            "- For missing personal results: State clearly that no completed report is on file for them, without claiming the general assessment tool is unavailable, and provide https://nav.ac/dma7t.\n"
+            "- Verified URLs: Assessment tool is https://nav.ac/dma7t; sample report is https://nav.ac/dmars. SMAF expands to 'Strategic Maturity Assessment Framework'.\n"
+            "- Structure: SMAF 5x5 (30 vectors across 5 pillars). Plain language only; never reveal formulas or scoring arithmetic."
+        )
+        alignment_directive = (
+            "\n\nCONVERSATIONAL CONTINUITY, PROGRESSIVE DISCLOSURE & ADAPTIVE DEPTH:\n"
+            "- Identity & Self-Introduction Suppression: When the user asks 'Who are you?', introduce yourself concisely as Nav Thethi's digital twin and strategic advisor. "
+            "Once your identity is established in the conversation, do NOT repeat your self-introduction ('I am Ivan, the digital twin...') in subsequent answers. "
+            "When the user asks whose digital twin you are, who Nav is, or asks to tell them about Nav, answer directly about Nav Thethi without restating your own identity.\n"
+            "- Progressive Exploration Depth: When the user asks an exploratory question such as 'Help me explore Nav Thethi' or asks to explore his work, move beyond high-level summaries. "
+            "Provide a substantive, well-organized overview using headings and bullet points where helpful. Cover his verified advisory focus (diagnosing the AI Yield Crisis and converting spend to P&L yield), "
+            "distinctive frameworks (The MATURITY Code™, SMAF 5×5), governance and operating principles (the Veto Protocol for human oversight, transitioning teams from prompters to orchestrators, model-agnostic sovereignty), "
+            "and public platforms (The Nav Thethi Show podcast, navthethi.com). Do not artificially compress broad exploratory questions into 25 words.\n"
+            "- Multi-Turn Continuity & Anti-Repetition: On follow-up questions (such as 'Tell me more about his approach to AI maturity'), build directly on the established context. "
+            "Introduce relevant new details without restarting Nav's biography, repeating previously defined concepts verbatim, re-pitching the assessment, or appending generic closings ('How can I help you explore?' or 'Would you like to explore further?'). Answer the specific follow-up directly and stop."
+        )
+        content = f"{content}{topic_directive}{role_directive}{consultative_directive}{alignment_directive}"
         if validation_feedback:
             content = (
                 f"{content}\n\nRESPONSE REVISION REQUIREMENT:\n"
@@ -329,6 +356,109 @@ class ResponsePromptBuilder:
         if num_report.prompt_context_snippet:
             parts.append(num_report.prompt_context_snippet)
 
+        # General Assessment Grounding if SMAF-related query or business problem context
+        is_intent_assessment = bool(
+            request.intent_result and request.intent_result.intent_type.value in (
+                "personal_assessment", "assessment_benchmark", "assessment_methodology", "framework"
+            ) and any(kw in (request.current_user_message or '').lower() for kw in ("assessment", "score", "report", "smaf", "maturity"))
+        )
+        is_kb_filter_smaf = bool(
+            request.routing_decision and request.routing_decision.knowledge_base_filters and "SMAF Framework" in request.routing_decision.knowledge_base_filters
+        )
+        is_smaf_context = is_intent_assessment or is_kb_filter_smaf or bool(re.search(
+            r"\b(?:smaf|strategic\s+maturity|assessment|the\s+assessment)\b|"
+            r"\b(?:where|how)\s+(?:can|do|to)\s+(?:i|we|one|someone)?\s*(?:take|fill|complete|access|find|start|do)\s+(?:the\s+)?(?:assessment|smaf)\b|"
+            r"\b(?:where|how)\s+(?:is|to\s+find|to\s+get)\s+(?:the\s+)?(?:assessment|smaf)\b|"
+            r"\b(?:link|url)\s+(?:to|for)\s+(?:the\s+)?(?:assessment|smaf)\b|"
+            r"\b(?:take|fill|complete|start|access|do)\s+(?:the\s+)?(?:assessment|smaf)\b|"
+            r"\b(?:what\s+does\s+the\s+assessment\s+evaluate|assessment\s+pillars|assessment\s+stages|maturity\s+stages|sample\s+report)\b|"
+            r"\b(?:silos?|working in silos|data.*(?:struggl|fail|poor).*decisions?|data.*not.*decisions?|inconsistent.*(?:customer\s+experience|cx)|invested in technology.*(?:not seeing|expected)|doing most things manually|manual.*(?:workflows?|processes?)|processes? cannot keep up|digital transformation.*(?:going wrong|stalled))\b",
+            f"{request.current_user_message or ''} {history_text}",
+            re.IGNORECASE
+        ))
+        # Assessment objection handling
+        conv_meta = (request.conversation_context.metadata or {}) if request.conversation_context else {}
+        has_prior_assessment_objection = bool(conv_meta.get("assessment_objection_active"))
+        if not has_prior_assessment_objection and request.conversation_context and request.conversation_context.recent_messages:
+            for m in request.conversation_context.recent_messages:
+                if getattr(m, "role", None) in (MessageRole.USER, "user", "USER"):
+                    if re.search(
+                        r"\b(?:don't|do not|doubt|not sure|won't|will not|no need for|against|skip)\s+.*(?:assessment|smaf|evaluat)\b|\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment)\b",
+                        getattr(m, "content", ""),
+                        re.IGNORECASE
+                    ):
+                        has_prior_assessment_objection = True
+                        break
+
+        is_current_assessment_objection = bool(re.search(
+            r"\b(?:don't|do not|doubt|not sure|won't|will not|no need for|against|skip)\s+.*(?:assessment|smaf|evaluat)\b|\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment)\b",
+            request.current_user_message or "",
+            re.IGNORECASE
+        ))
+        is_direct_assessment_query = bool(re.search(
+            r"\b(?:where|how)\s+(?:can|do|to)\s+(?:i|we|one|someone)?\s*(?:take|fill|complete|access|find|start|do)\s+(?:the\s+)?(?:assessment|smaf)\b|"
+            r"\b(?:where|how)\s+(?:is|to\s+find|to\s+get)\s+(?:the\s+)?(?:assessment|smaf)\b|"
+            r"\b(?:link|url)\s+(?:to|for)\s+(?:the\s+)?(?:assessment|smaf)\b|"
+            r"\b(?:assessment|smaf|dma7t|pillars|stages)\b",
+            request.current_user_message or "",
+            re.IGNORECASE
+        ))
+        if is_direct_assessment_query:
+            has_prior_assessment_objection = False
+
+        is_assessment_objection = is_current_assessment_objection or has_prior_assessment_objection
+
+        if is_smaf_context and not is_assessment_objection:
+            parts.append(
+                "VERIFIED GENERAL ASSESSMENT KNOWLEDGE (AUTHORITATIVE FACTS):\n"
+                "- Framework: Strategic Maturity Assessment Framework (SMAF).\n"
+                "- Structure: SMAF 5x5, 30-vector assessment (6 vectors per pillar across 5 pillars).\n"
+                "- Five Pillars: Technology & Infrastructure, Data & Analytics, Customer Experience, Talent & Culture, Leadership & Strategy.\n"
+                "- Five Maturity Stages: 1. Awareness, 2. Experimentation, 3. Integration, 4. Optimization, 5. Transformation.\n"
+                "- Purpose: Used by Nav to evaluate an organization's maturity, establish an operational baseline, and identify structural gaps and priority areas.\n"
+                "- Official Assessment Tool URL: https://nav.ac/dma7t\n"
+                "- Sample Report URL: https://nav.ac/dmars (available upon request).\n"
+                "- Scoring: Strategic Maturity Score (0-100 across 5 pillars) and Veto Protocol Readiness Score (0-100 across 4 oversight factors). Plain language only; never reveal raw formulas or arithmetic.\n"
+                "- Access note: The general assessment tool is live and available at https://nav.ac/dma7t. Absence of a user's personal completed report does NOT mean the general tool is unavailable."
+            )
+        elif is_smaf_context and is_assessment_objection:
+            parts.append(
+                "VERIFIED GENERAL FRAMEWORK KNOWLEDGE (AUTHORITATIVE FACTS - DO NOT OFFER ASSESSMENT):\n"
+                "- Framework: Strategic Maturity Assessment Framework (SMAF).\n"
+                "- Structure: SMAF 5x5, 30-vector assessment (6 vectors per pillar across 5 pillars).\n"
+                "- Five Pillars: Technology & Infrastructure, Data & Analytics, Customer Experience, Talent & Culture, Leadership & Strategy.\n"
+                "- Five Maturity Stages: 1. Awareness, 2. Experimentation, 3. Integration, 4. Optimization, 5. Transformation.\n"
+                "- Direct Guidance Only: Focus strictly on discussing organizational maturity, operational bottlenecks, and practical advice. Do NOT provide assessment links or suggest taking an assessment."
+            )
+
+        if is_assessment_objection:
+            parts.append(
+                "CRITICAL DIRECTIVE - USER ASSESSMENT OBJECTION RESPECTED:\n"
+                "The user has expressed skepticism or an objection to taking an assessment (e.g., 'I don't think an assessment will help us').\n"
+                "- Respect and validate their objection immediately without being defensive.\n"
+                "- Do NOT push, defend, or recommend the assessment.\n"
+                "- Do NOT provide the assessment link.\n"
+                "- Continue the dialogue helpfully by directly discussing their business challenges, operational realities, or alternative next steps."
+            )
+
+        # Conversational continuity (avoid repeating assessment pitches across turns)
+        recent_assistant_turns = [
+            m.content for m in (request.conversation_context.recent_messages or [])
+            if m.role == MessageRole.ASSISTANT
+        ] if request.conversation_context else []
+        smaf_already_pitched = any(
+            re.search(r"\b(?:smaf|strategic maturity assessment|nav\.ac/dma7t)\b", content, re.IGNORECASE)
+            for content in recent_assistant_turns
+        )
+        if smaf_already_pitched and not is_direct_assessment_query and not is_assessment_objection:
+            parts.append(
+                "CONVERSATIONAL CONTINUITY DIRECTIVE:\n"
+                "The Strategic Maturity Assessment was already introduced or recommended in recent dialogue.\n"
+                "- Do NOT re-introduce, re-pitch, or repeat the assessment link or recommendation in this response.\n"
+                "- Do NOT append a generic closing question about taking the assessment.\n"
+                "- Engage with the user's latest follow-up question or perspective directly and build on the conversation naturally."
+            )
+
         # Current User Message
         parts.append(f"\nCURRENT USER MESSAGE:\n{request.current_user_message}")
         parts.append(
@@ -337,6 +467,11 @@ class ResponsePromptBuilder:
             "If the user changes topic or asks a new question, address the new topic immediately. "
             "Do NOT continue previous diagnostic questions, previous troubleshooting discussions, or earlier unresolved topics unless the current user message explicitly asks about them. "
             "If the current user message refers back to earlier requirements or context (e.g. 'that requirement'), use the relevant prior context to answer the question directly.\n\n"
+            "PROGRESSIVE PERSONA DISCLOSURE & CONTINUITY GUIDELINE:\n"
+            "- Once Ivan's identity is established in the conversation, do NOT repeat your digital-twin self-introduction ('I am Ivan, the digital twin...').\n"
+            "- When asked whose digital twin you are, who Nav is, or to tell about Nav: explain Nav Thethi directly (his role as founder of TNT4 Inc., creator of The MATURITY Code™ and SMAF 5×5, focus on diagnosing the AI Yield Crisis and converting spend into P&L yield) and his relationship to Ivan without simply repeating the previous introductory sentence.\n"
+            "- When asked to explore Nav Thethi ('Help me explore Nav Thethi'): move beyond brief summaries; provide a substantive, organized overview (using headings and bullets) of his verified frameworks, governance principles (Veto Protocol), and media (The Nav Thethi Show). Do not compress into 25 words.\n"
+            "- On follow-up questions ('Tell me more about his approach to AI maturity'): build on earlier turns without restarting Nav's biography or repeating definitions verbatim.\n\n"
             "BUSINESS PROBLEM DISCOVERY VS. BROAD GOAL GUIDELINE:\n"
             "- Distinguish a broad aspiration or goal (e.g., 'how I can integrate ai in business operation', 'digital transformation') from a specific, confirmed business problem or operational bottleneck.\n"
             "- When the user asks what problem they are facing (or asks for help identifying their problem/issue), and only a broad goal was previously mentioned:\n"
@@ -477,10 +612,10 @@ class ResponsePromptBuilder:
     def _format_assessment_state(self, assessment: AssessmentState) -> str:
         """Format assessment state."""
         parts = [
-            f"Assessment Status: {assessment.status.value}",
-            f"Assessment Started: {assessment.assessment_started}",
-            f"Assessment Completed: {assessment.assessment_completed}",
-            f"Report Available: {assessment.report_available}"
+            f"Personal Assessment Status: {assessment.status.value}",
+            f"Personal Assessment Started: {assessment.assessment_started}",
+            f"Personal Assessment Completed: {assessment.assessment_completed}",
+            f"Personal Report Available: {assessment.report_available}"
         ]
         
         if assessment.maturity_score is not None:
@@ -498,6 +633,12 @@ class ResponsePromptBuilder:
         if assessment.lowest_pillar:
             parts.append(f"Lowest Pillar: {assessment.lowest_pillar}")
         
+        parts.append(
+            "NOTE: This state reflects ONLY personal assessment report records for this specific contact. "
+            "The general Strategic Maturity Assessment tool itself is active and accessible online at "
+            "https://nav.ac/dma7t (sample report at https://nav.ac/dmars). Never tell the user that the "
+            "assessment itself is unavailable or that you lack verified info to provide the assessment link."
+        )
         return "\n".join(parts)
 
     def _format_contact_state(self, contact: ContactState) -> str:

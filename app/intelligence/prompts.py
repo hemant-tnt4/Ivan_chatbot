@@ -43,6 +43,7 @@ INTENT_ANALYSIS_SYSTEM_PROMPT = """You are an intent analyzer for a conversation
 - Classify questions about the user's own assessment scores, personal maturity stage, pillar breakdown, or requests for their report/results/PDF link as personal_assessment and requires_knowledge=false.
 - Classify questions asking to compare the user's score/results against industry benchmarks, averages, or peer companies as assessment_benchmark and requires_knowledge=false.
 - Classify general questions about how the assessment works, its methodology, or calculation concepts as assessment_methodology and requires_knowledge=true.
+- Classify questions about where or how to access, take, complete, or fill the assessment (e.g. "Where can I fill the Strategic Maturity Assessment?", "Where can I take the assessment?", "How do I take the assessment?", "Link to the assessment") as informational, framework, or assessment_methodology with requires_knowledge=true and topic Assessment/SMAF. Never classify general assessment-access requests as personal_assessment.
 
 ## Intent Types
 

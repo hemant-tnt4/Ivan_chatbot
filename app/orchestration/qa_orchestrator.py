@@ -44,7 +44,7 @@ from app.response_validation.orchestrator import ResponseValidationOrchestrator
 from app.response_validation.schemas import ValidationRequest, ValidationStatus
 from app.retrieval.embeddings import get_embedding_service
 from app.retrieval.retriever import Retriever
-from app.retrieval.schemas import RetrievalResult
+from app.retrieval.schemas import RetrievalResult, RetrievedEvidence
 from app.llm.pricing import calculate_embedding_cost
 from app.core.token_counter import get_token_counter
 
@@ -1471,7 +1471,20 @@ class ConversationQAOrchestrator:
 
             # Stage 3.5: Handle Assessment State
             external_state: Optional[ExternalState] = None
-            if intent_result.intent_type.value in ("personal_assessment", "assessment_benchmark"):
+            is_general_access_query, has_assessment_objection, is_org_business_problem = self._evaluate_org_context(
+                request.question,
+                conversation_context,
+                conv_metadata
+            )
+            if (is_general_access_query or is_org_business_problem) and not has_assessment_objection:
+                intent_result.requires_knowledge = True
+                if routing_decision and routing_decision.knowledge_base_filters is not None:
+                    if "SMAF Framework" not in routing_decision.knowledge_base_filters:
+                        routing_decision.knowledge_base_filters.append("SMAF Framework")
+            elif is_org_business_problem and has_assessment_objection:
+                intent_result.requires_knowledge = False
+
+            if intent_result.intent_type.value in ("personal_assessment", "assessment_benchmark") and not is_general_access_query:
                 logger.info(f"Stage: Handling assessment state for request_id={request_id}")
                 contact_id = request.contact_id
                 if not contact_id and conversation_context:
@@ -1558,6 +1571,89 @@ class ConversationQAOrchestrator:
                     conversation_context=conversation_context
                 )
             pipeline_metadata.retrieval_metadata = retrieval_result.retrieval_metadata
+
+            if (is_general_access_query or (is_org_business_problem and not has_assessment_objection) or ("SMAF Framework" in (routing_decision.knowledge_base_filters or []))) and not retrieval_result.evidence:
+                retrieval_result.evidence.append(
+                    RetrievedEvidence(
+                        chunk_id="assessment-smaf-fallback",
+                        document_id="doc-strategic-maturity-assessment",
+                        document_name="Strategic Maturity Assessment Framework (SMAF)",
+                        content=(
+                            "# Strategic Maturity Assessment Framework (SMAF)\n\n"
+                            "Official Assessment Tool URL: https://nav.ac/dma7t\n"
+                            "Sample Report URL: https://nav.ac/dmars\n"
+                            "Structure: SMAF 5×5 Matrix evaluates 30 vectors across 5 capability pillars (6 vectors per pillar) and 5 maturity stages.\n"
+                            "Five Pillars: Technology & Infrastructure, Data & Analytics, Customer Experience, Talent & Culture, Leadership & Strategy.\n"
+                            "Five Maturity Stages: Awareness, Experimentation, Integration, Optimization, Transformation.\n"
+                            "Purpose: Nav uses SMAF to assess an organization's maturity, establish an operational baseline, and determine priority areas to reliably scale business outcomes."
+                        ),
+                        similarity_score=1.0,
+                        token_count=100,
+                        source_type="PUBLISHED_CONTENT",
+                        scope_type="shared",
+                        section="Assessment Framework & Access",
+                        heading_path="SMAF > Assessment Framework and Access",
+                        metadata={
+                            "content_kind": "assessment_tool",
+                            "assessment_url": "https://nav.ac/dma7t",
+                            "sample_report_url": "https://nav.ac/dmars",
+                            "canonical_url": "https://nav.ac/dma7t",
+                            "watch_url": "https://nav.ac/dma7t",
+                            "live_verified": True
+                        }
+                    )
+                )
+
+            is_persona_exploratory_query = (
+                ("Nav Persona" in (routing_decision.knowledge_base_filters or []))
+                or (intent_result and getattr(intent_result, "intent_type", None) in (IntentType.PERSONA, IntentType.COMPANY))
+                or any(kw in request.question.lower() for kw in [
+                    "nav thethi", "explore nav", "who is nav", "whose digital twin", "about nav",
+                    "nav's approach", "his approach", "nav's background", "maturity code", "tnt4"
+                ])
+            )
+            if is_persona_exploratory_query and not any("Nav Thethi Profile" in e.document_name for e in retrieval_result.evidence):
+                retrieval_result.evidence.append(
+                    RetrievedEvidence(
+                        chunk_id="persona-nav-thethi-fallback",
+                        document_id="doc-nav-thethi-profile",
+                        document_name="Nav Thethi Profile.md",
+                        content=(
+                            "# Nav Thethi Profile & Core Identity\n\n"
+                            "Nav Thethi is a Digital Economist, Chief Maturity Architect, Strategic Architect, and founder of TNT4 Inc. "
+                            "He is the creator of The MATURITY Code™ and SMAF 5×5 (Strategic Maturity Assessment Framework).\n\n"
+                            "Distinctive Focus & Expertise:\n"
+                            "- Diagnosing why enterprise AI and digital spend fails to convert into measurable P&L yield (the AI Yield Crisis) and sequencing operating reform.\n"
+                            "- AI Governance & Human Oversight: The Veto Protocol for keeping humans in control of critical agentic actions; model-agnostic sovereignty.\n"
+                            "- Operating Model Transition: Guiding enterprise teams from passive prompters to active orchestrators.\n"
+                            "- Customer Experience & Martech: Aligning digital journeys, eliminating technical debt, and connecting marketing-to-sales handoffs with clear P&L attribution.\n"
+                            "- The MATURITY Code™ Operating Principles: Measure before manage; yield over activity; human authority/veto on high-stakes actions; do not automate broken processes; defund or pause unproven tools.\n\n"
+                            "Media & Published Work:\n"
+                            "- Host of [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow) podcast / executive interview channel on YouTube.\n"
+                            "- Primary Advisory Website: [navthethi.com](https://www.navthethi.com/)\n"
+                            "- Executive Link Hub: [go.navthethi.com](https://go.navthethi.com/)\n"
+                            "- Personal LinkedIn: [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/)\n"
+                            "- Company LinkedIn: [Nav Thethi company page on LinkedIn](https://www.linkedin.com/company/TheNavThethi)\n\n"
+                            "Professional Background & Education:\n"
+                            "- Master's degree in business economics.\n"
+                            "- Executive advisory and leadership roles with global enterprises including Hitachi, FIS, and Quark.\n"
+                            "- Educator at California State University, Chico and mentor with ADPList."
+                        ),
+                        similarity_score=1.0,
+                        token_count=220,
+                        source_type="PUBLISHED_CONTENT",
+                        scope_type="shared",
+                        section="Core Identity & Positioning",
+                        heading_path="Nav Persona > Core Identity and Positioning",
+                        metadata={
+                            "content_kind": "persona_profile",
+                            "canonical_url": "https://www.navthethi.com/",
+                            "youtube_url": "https://www.youtube.com/@TheNavThethiShow",
+                            "linkedin_url": "https://www.linkedin.com/in/navthethi/",
+                            "live_verified": True
+                        }
+                    )
+                )
 
             # Include detailed evidence in metadata for debugging (development only)
             if settings.DEBUG_RETRIEVAL_EVIDENCE:
@@ -2949,7 +3045,20 @@ class ConversationQAOrchestrator:
 
             # Stage 3.5: Handle Assessment State
             external_state: Optional[ExternalState] = None
-            if intent_result.intent_type.value in ("personal_assessment", "assessment_benchmark"):
+            is_general_access_query, has_assessment_objection, is_org_business_problem = self._evaluate_org_context(
+                request.question,
+                conversation_context,
+                conv_metadata
+            )
+            if (is_general_access_query or is_org_business_problem) and not has_assessment_objection:
+                intent_result.requires_knowledge = True
+                if routing_decision and routing_decision.knowledge_base_filters is not None:
+                    if "SMAF Framework" not in routing_decision.knowledge_base_filters:
+                        routing_decision.knowledge_base_filters.append("SMAF Framework")
+            elif is_org_business_problem and has_assessment_objection:
+                intent_result.requires_knowledge = False
+
+            if intent_result.intent_type.value in ("personal_assessment", "assessment_benchmark") and not is_general_access_query:
                 contact_id = request.contact_id
                 if not contact_id and conversation_context:
                     contact_id = conversation_context.contact_id
@@ -3021,6 +3130,89 @@ class ConversationQAOrchestrator:
                     conversation_context=conversation_context
                 )
             pipeline_metadata.retrieval_metadata = retrieval_result.retrieval_metadata
+
+            if (is_general_access_query or (is_org_business_problem and not has_assessment_objection) or ("SMAF Framework" in (routing_decision.knowledge_base_filters or []))) and not retrieval_result.evidence:
+                retrieval_result.evidence.append(
+                    RetrievedEvidence(
+                        chunk_id="assessment-smaf-fallback",
+                        document_id="doc-strategic-maturity-assessment",
+                        document_name="Strategic Maturity Assessment Framework (SMAF)",
+                        content=(
+                            "# Strategic Maturity Assessment Framework (SMAF)\n\n"
+                            "Official Assessment Tool URL: https://nav.ac/dma7t\n"
+                            "Sample Report URL: https://nav.ac/dmars\n"
+                            "Structure: SMAF 5×5 Matrix evaluates 30 vectors across 5 capability pillars (6 vectors per pillar) and 5 maturity stages.\n"
+                            "Five Pillars: Technology & Infrastructure, Data & Analytics, Customer Experience, Talent & Culture, Leadership & Strategy.\n"
+                            "Five Maturity Stages: Awareness, Experimentation, Integration, Optimization, Transformation.\n"
+                            "Purpose: Nav uses SMAF to assess an organization's maturity, establish an operational baseline, and determine priority areas to reliably scale business outcomes."
+                        ),
+                        similarity_score=1.0,
+                        token_count=100,
+                        source_type="PUBLISHED_CONTENT",
+                        scope_type="shared",
+                        section="Assessment Framework & Access",
+                        heading_path="SMAF > Assessment Framework and Access",
+                        metadata={
+                            "content_kind": "assessment_tool",
+                            "assessment_url": "https://nav.ac/dma7t",
+                            "sample_report_url": "https://nav.ac/dmars",
+                            "canonical_url": "https://nav.ac/dma7t",
+                            "watch_url": "https://nav.ac/dma7t",
+                            "live_verified": True
+                        }
+                    )
+                )
+
+            is_persona_exploratory_query = (
+                ("Nav Persona" in (routing_decision.knowledge_base_filters or []))
+                or (intent_result and getattr(intent_result, "intent_type", None) in (IntentType.PERSONA, IntentType.COMPANY))
+                or any(kw in request.question.lower() for kw in [
+                    "nav thethi", "explore nav", "who is nav", "whose digital twin", "about nav",
+                    "nav's approach", "his approach", "nav's background", "maturity code", "tnt4"
+                ])
+            )
+            if is_persona_exploratory_query and not any("Nav Thethi Profile" in e.document_name for e in retrieval_result.evidence):
+                retrieval_result.evidence.append(
+                    RetrievedEvidence(
+                        chunk_id="persona-nav-thethi-fallback",
+                        document_id="doc-nav-thethi-profile",
+                        document_name="Nav Thethi Profile.md",
+                        content=(
+                            "# Nav Thethi Profile & Core Identity\n\n"
+                            "Nav Thethi is a Digital Economist, Chief Maturity Architect, Strategic Architect, and founder of TNT4 Inc. "
+                            "He is the creator of The MATURITY Code™ and SMAF 5×5 (Strategic Maturity Assessment Framework).\n\n"
+                            "Distinctive Focus & Expertise:\n"
+                            "- Diagnosing why enterprise AI and digital spend fails to convert into measurable P&L yield (the AI Yield Crisis) and sequencing operating reform.\n"
+                            "- AI Governance & Human Oversight: The Veto Protocol for keeping humans in control of critical agentic actions; model-agnostic sovereignty.\n"
+                            "- Operating Model Transition: Guiding enterprise teams from passive prompters to active orchestrators.\n"
+                            "- Customer Experience & Martech: Aligning digital journeys, eliminating technical debt, and connecting marketing-to-sales handoffs with clear P&L attribution.\n"
+                            "- The MATURITY Code™ Operating Principles: Measure before manage; yield over activity; human authority/veto on high-stakes actions; do not automate broken processes; defund or pause unproven tools.\n\n"
+                            "Media & Published Work:\n"
+                            "- Host of [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow) podcast / executive interview channel on YouTube.\n"
+                            "- Primary Advisory Website: [navthethi.com](https://www.navthethi.com/)\n"
+                            "- Executive Link Hub: [go.navthethi.com](https://go.navthethi.com/)\n"
+                            "- Personal LinkedIn: [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/)\n"
+                            "- Company LinkedIn: [Nav Thethi company page on LinkedIn](https://www.linkedin.com/company/TheNavThethi)\n\n"
+                            "Professional Background & Education:\n"
+                            "- Master's degree in business economics.\n"
+                            "- Executive advisory and leadership roles with global enterprises including Hitachi, FIS, and Quark.\n"
+                            "- Educator at California State University, Chico and mentor with ADPList."
+                        ),
+                        similarity_score=1.0,
+                        token_count=220,
+                        source_type="PUBLISHED_CONTENT",
+                        scope_type="shared",
+                        section="Core Identity & Positioning",
+                        heading_path="Nav Persona > Core Identity and Positioning",
+                        metadata={
+                            "content_kind": "persona_profile",
+                            "canonical_url": "https://www.navthethi.com/",
+                            "youtube_url": "https://www.youtube.com/@TheNavThethiShow",
+                            "linkedin_url": "https://www.linkedin.com/in/navthethi/",
+                            "live_verified": True
+                        }
+                    )
+                )
 
             # Stage 5: Context assembly
             logger.info(f"Stage: Context assembly for streaming request_id={request_id}")
@@ -3224,6 +3416,90 @@ class ConversationQAOrchestrator:
                 "message": "An error occurred while processing your question"
             }
 
+    def _evaluate_org_context(
+        self,
+        question: str,
+        conversation_context,
+        conv_metadata: dict,
+    ) -> tuple[bool, bool, bool]:
+        """
+        Evaluate assessment access, assessment objection, and organizational problem continuity.
+        Returns:
+            (is_general_access_query, has_assessment_objection, is_org_business_problem)
+        """
+        is_general_access_query = bool(re.search(
+            r"\b(?:where|how)\s+(?:can|do|to)\s+(?:i|we|one|someone)?\s*(?:take|fill|complete|access|find|start|do)\s+(?:the\s+)?(?:assessment|smaf|strategic maturity)\b|"
+            r"\b(?:where|how)\s+(?:is|to\s+find|to\s+get)\s+(?:the\s+)?(?:assessment|smaf|strategic maturity)\b|"
+            r"\b(?:link|url)\s+(?:to|for)\s+(?:the\s+)?(?:assessment|smaf|strategic maturity)\b|"
+            r"\b(?:take|fill|complete|start|access|do)\s+(?:the\s+)?(?:assessment|smaf)\b|"
+            r"\b(?:what\s+does\s+the\s+assessment\s+evaluate|assessment\s+pillars|assessment\s+stages|maturity\s+stages|sample\s+report)\b",
+            question,
+            re.IGNORECASE
+        ))
+
+        is_current_assessment_objection = bool(re.search(
+            r"\b(?:don't|do not|doubt|not sure|won't|will not|no need for|against|skip)\s+.*(?:assessment|smaf|evaluat)\b|\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment)\b",
+            question,
+            re.IGNORECASE
+        ))
+        if is_current_assessment_objection:
+            conv_metadata["assessment_objection_active"] = True
+        elif is_general_access_query:
+            conv_metadata["assessment_objection_active"] = False
+
+        has_assessment_objection = bool(conv_metadata.get("assessment_objection_active"))
+        if not has_assessment_objection and conversation_context and conversation_context.recent_messages:
+            for m in conversation_context.recent_messages:
+                if getattr(m, "role", None) in (MessageRole.USER, "user", "USER"):
+                    if re.search(
+                        r"\b(?:don't|do not|doubt|not sure|won't|will not|no need for|against|skip)\s+.*(?:assessment|smaf|evaluat)\b|\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment)\b",
+                        getattr(m, "content", ""),
+                        re.IGNORECASE
+                    ):
+                        has_assessment_objection = True
+                        conv_metadata["assessment_objection_active"] = True
+                        break
+
+        is_direct_org_problem = bool(re.search(
+            r"\b(?:silos?|teams?.*silos?|working in silos|data.*(?:struggl|fail|poor).*decisions?|data.*not.*decisions?|inconsistent.*(?:customer\s+experience|cx)|invested in technology.*(?:not seeing|expected|results|outcomes)|doing most things manually|processes? cannot keep up|digital transformation.*going wrong)\b",
+            question,
+            re.IGNORECASE
+        ))
+
+        has_prior_org_problem = bool(conv_metadata.get("org_problem_active"))
+        if not has_prior_org_problem and conversation_context and conversation_context.recent_messages:
+            for m in conversation_context.recent_messages:
+                if getattr(m, "role", None) in (MessageRole.USER, "user", "USER"):
+                    if re.search(
+                        r"\b(?:silos?|working in silos|data.*(?:struggl|fail|poor).*decisions?|data.*not.*decisions?|inconsistent.*(?:customer\s+experience|cx)|invested in technology.*(?:not seeing|expected|results|outcomes)|doing most things manually|processes? cannot keep up|digital transformation.*(?:going wrong|stalled))\b",
+                        getattr(m, "content", ""),
+                        re.IGNORECASE
+                    ):
+                        has_prior_org_problem = True
+                        break
+
+        is_unrelated_definition = bool(re.search(
+            r"^\s*(?:what\s+(?:is|are)\s+(?:the\s+)?(?:difference\s+between|definition\s+of|meaning\s+of)|define\b)",
+            question,
+            re.IGNORECASE
+        )) and not any(re.search(rf"\b{kw}\b", question, re.IGNORECASE) for kw in ("our", "we", "my", "us", "this", "that", "the problem", "the issue"))
+
+        is_followup_org_problem = False
+        if has_prior_org_problem and not is_unrelated_definition and not is_general_access_query:
+            is_followup_org_problem = bool(re.search(
+                r"\b(?:of\s+this|about\s+this|of\s+that|about\s+that|the\s+problem|the\s+issue|that\s+issue|these\s+issues|the\s+gap|this\s+gap|where\s+(?:is\s+)?the\s+problem|where\s+to\s+start|how\s+to\s+fix|what\s+to\s+improve|leadership|strategy|talent|culture|teams?|governance|process(?:es)?|readiness|alignment|operational|customer\s+experience|data)\b",
+                question,
+                re.IGNORECASE
+            ))
+
+        is_org_business_problem = is_direct_org_problem or is_followup_org_problem
+        if is_org_business_problem:
+            conv_metadata["org_problem_active"] = True
+        elif is_unrelated_definition:
+            conv_metadata["org_problem_active"] = False
+
+        return is_general_access_query, has_assessment_objection, is_org_business_problem
+
     async def _load_conversation_context(
         self,
         conversation_id: Optional[str],
@@ -3356,6 +3632,34 @@ class ConversationQAOrchestrator:
                         for tkb in ["Nav Persona", "Company", "Website Export", "SMAF Framework", "Governance Framework"]:
                             if tkb not in routing_decision.knowledge_base_filters:
                                 routing_decision.knowledge_base_filters.append(tkb)
+
+            # Check for SMAF multi-turn follow-up (e.g., "Explain the second dimension", "Tell me about the third pillar", "What about the 5th stage?")
+            has_smaf_context = any(
+                kw in context_text.lower()
+                for kw in ["smaf", "strategic maturity", "maturity assessment", "assessment framework"]
+            )
+            is_smaf_followup = bool(re.search(
+                r"\b(?:"
+                r"(?:explain|tell\s+me\s+about|what\s+about|how\s+about|what\s+is)\s+(?:the\s+)?(?:first|second|third|fourth|fifth|\d+(?:st|nd|rd|th)?)\s+(?:dimension|pillar|stage|vector)|"
+                r"(?:first|second|third|fourth|fifth|\d+(?:st|nd|rd|th)?)\s+(?:dimension|pillar|stage|vector)|"
+                r"cross-pillar\s+insights?|program\s+library|veto\s+protocol\s+readiness"
+                r")\b",
+                effective_query,
+                re.IGNORECASE
+            ))
+            if has_smaf_context and is_smaf_followup:
+                if not any(term in effective_query.lower() for term in ["smaf", "strategic maturity"]):
+                    effective_query = f"{effective_query} Strategic Maturity Assessment SMAF"
+                if routing_decision:
+                    if routing_decision.knowledge_base_filters is None:
+                        routing_decision.knowledge_base_filters = ["SMAF Framework"]
+                    elif "SMAF Framework" not in routing_decision.knowledge_base_filters:
+                        routing_decision.knowledge_base_filters.append("SMAF Framework")
+                    if routing_decision.source_types is not None and "FRAMEWORK" not in routing_decision.source_types:
+                        routing_decision.source_types.append("FRAMEWORK")
+                    if routing_decision.metadata and "scopes" in routing_decision.metadata:
+                        if "SHARED" not in routing_decision.metadata["scopes"]:
+                            routing_decision.metadata["scopes"].append("SHARED")
 
             # Check if current turn asks for latest guest or recent one
             if re.search(r'\b(?:who\s+(?:is|was)\s+(?:the\s+)?(?:last|recent|latest)\s+guest|and\s+the\s+recent\s+one\??|last\s+guest)\b', effective_query, re.IGNORECASE):

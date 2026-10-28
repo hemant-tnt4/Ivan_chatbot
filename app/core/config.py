@@ -44,8 +44,8 @@ class Settings(BaseSettings):
     # LLM Gateway
     OPENROUTER_API_KEY: SecretStr = SecretStr("")
     OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
-    DEFAULT_LLM_MODEL: str = "openai/gpt-4o-mini"
-    INTENT_ANALYZER_MODEL: str = "openai/gpt-4o-mini"
+    DEFAULT_LLM_MODEL: str = "google/gemini-2.5-flash-lite"
+    INTENT_ANALYZER_MODEL: str = "google/gemini-2.5-flash-lite"
 
     @field_validator('DEFAULT_LLM_MODEL', 'INTENT_ANALYZER_MODEL')
     @classmethod

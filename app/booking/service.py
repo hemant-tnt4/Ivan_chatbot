@@ -349,9 +349,11 @@ class AppointmentBookingService:
             return ""
         clean = norm.strip().rstrip(".?!")
         if re.match(r"^(?:to\s+discuss|discussing)\b", clean, re.IGNORECASE):
-            return f" to discuss {re.sub(r'^(?:to\s+discuss|discussing)\s+', '', clean, flags=re.IGNORECASE)}"
+            topic = re.sub(r'^(?:to\s+discuss|discussing)\s+', '', clean, flags=re.IGNORECASE)
+            return f" to discuss {topic}"
         elif re.match(r"^discuss\b", clean, re.IGNORECASE):
-            return f" to discuss {re.sub(r'^discuss\s+', '', clean, flags=re.IGNORECASE)}"
+            topic = re.sub(r'^discuss\s+', '', clean, flags=re.IGNORECASE)
+            return f" to discuss {topic}"
         return f" regarding {clean}"
 
     @classmethod

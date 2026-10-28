@@ -38,7 +38,7 @@ async def test_a_crm_topic_switch_non_streaming(db_session):
 
         mock_gen.return_value = MagicMock(
             response="Webhook retries should implement exponential backoff and idempotency keys.",
-            model="poolside/laguna-s-2.1",
+            model="google/gemini-2.5-flash-lite",
             total_tokens=50
         )
         mock_val.return_value = MagicMock(status=ValidationStatus.PASS, violations=[], warnings=[])
@@ -105,7 +105,7 @@ async def test_b_marketing_topic_switch_non_streaming(db_session):
 
         mock_gen.return_value = MagicMock(
             response="The technical architecture consists of a modular orchestrator, vector database, and retrieval pipelines.",
-            model="poolside/laguna-s-2.1",
+            model="google/gemini-2.5-flash-lite",
             total_tokens=60
         )
         mock_val.return_value = MagicMock(status=ValidationStatus.PASS, violations=[], warnings=[])

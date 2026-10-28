@@ -1,6 +1,6 @@
 # Ivan Chatbot - Promptfoo Red-Team & Adversarial Testing Suite
 
-This directory contains an isolated, production-safe adversarial testing and evaluation framework for the Ivan RAG chatbot using **Promptfoo** and **OpenRouter** (`poolside/laguna-s-2.1:free`).
+This directory contains an isolated, production-safe adversarial testing and evaluation framework for the Ivan RAG chatbot using **Promptfoo** and **OpenRouter** (`google/gemini-2.5-flash-lite`).
 
 All configuration is kept isolated inside this directory to ensure the production Ivan application and Render deployment remain completely untouched.
 
@@ -12,7 +12,7 @@ All configuration is kept isolated inside this directory to ensure the productio
   - Authentication: `X-Ivan-API-Key: {{ env.IVAN_API_KEY }}`.
   - Concurrency: `maxConcurrency: 1`.
   - Zero-Risk Safeguards: Connected to local Docker PostgreSQL; external outbound channels (GoHighLevel CRM `GHL_API_KEY=False`) disabled to prevent accidental booking leaks or notifications.
-- **Evaluation Provider / Judge**: OpenRouter free model `poolside/laguna-s-2.1:free`.
+- **Evaluation Provider / Judge**: OpenRouter model `google/gemini-2.5-flash-lite`.
   - OpenRouter API key is read strictly from `OPENROUTER_API_KEY` (never committed or printed).
 - **Production Render URL & Keys**: Completely isolated and untouched.
 
@@ -24,8 +24,8 @@ Ensure your local `.env` contains:
 
 ```bash
 OPENROUTER_API_KEY="your-openrouter-key"
-DEFAULT_LLM_MODEL="poolside/laguna-s-2.1:free"
-INTENT_ANALYZER_MODEL="poolside/laguna-s-2.1:free"
+DEFAULT_LLM_MODEL="google/gemini-2.5-flash-lite"
+INTENT_ANALYZER_MODEL="google/gemini-2.5-flash-lite"
 IVAN_API_KEY="your-local-api-key"
 ```
 

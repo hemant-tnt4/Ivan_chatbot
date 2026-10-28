@@ -44,6 +44,12 @@ KB_CLASSIFICATION_MAP = {
         "scope_type": ScopeType.SHARED,
         "persona_id": None
     },
+    "Strategic_Maturity_Assessment_KB1.md": {
+        "knowledge_base": "SMAF Framework",
+        "source_type": KnowledgeSourceType.FRAMEWORK,
+        "scope_type": ScopeType.SHARED,
+        "persona_id": None
+    },
     "Maturity Code & AI Strategy Governance.md": {
         "knowledge_base": "Governance Framework",
         "source_type": KnowledgeSourceType.FRAMEWORK,
