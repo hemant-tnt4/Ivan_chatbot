@@ -4,6 +4,7 @@ import re
 from typing import List
 
 from app.core.logging import logger
+from app.intelligence.task_policy import TaskExecutionPolicy
 from app.response_validation.base import BaseValidator
 from app.response_validation.schemas import (
     ValidationRequest,
@@ -218,6 +219,22 @@ class GuardrailValidator(BaseValidator):
                     severity=ValidationSeverity.CRITICAL
                 ))
                 break
+
+        # Check for task execution deliverables
+        detected_deliverables = TaskExecutionPolicy.detect_deliverable_in_response(
+            response=request.generated_response,
+            query=request.current_user_message or ""
+        )
+        if detected_deliverables:
+            violations.append(self._add_violation(
+                code="TASK_EXECUTION_PROHIBITED",
+                message=(
+                    f"Response contains a prohibited deliverable or task execution claim: "
+                    f"{', '.join(detected_deliverables)}"
+                ),
+                severity=ValidationSeverity.CRITICAL,
+                metadata={"deliverables": detected_deliverables}
+            ))
 
         # Determine overall status
         if violations:

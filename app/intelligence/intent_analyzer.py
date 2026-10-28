@@ -11,6 +11,7 @@ from app.intelligence.prompts import (
     INTENT_ANALYSIS_USER_PROMPT_TEMPLATE,
 )
 from app.intelligence.schemas import IntentAnalysisInput, IntentResult, IntentType
+from app.intelligence.task_policy import TaskExecutionPolicy
 from app.llm.gateway import LLMGateway
 
 
@@ -375,6 +376,24 @@ class IntentAnalyzer:
                 requires_knowledge=False,
                 requires_conversation_context=False,
                 metadata={"classification": "sensitive_safety", "sensitive": True}
+            )
+
+        if TaskExecutionPolicy.is_task_execution_request(input_data.current_message, input_data.recent_context):
+            obj = TaskExecutionPolicy.extract_execution_objective(input_data.current_message)
+            return IntentResult(
+                intent_type=IntentType.TASK_EXECUTION,
+                query=input_data.current_message,
+                confidence=1.0,
+                requires_knowledge=False,
+                requires_conversation_context=bool(input_data.recent_context),
+                topics=["task_execution", obj.get("category", "general")],
+                metadata={
+                    "classification": "task_execution_request",
+                    "task_execution": True,
+                    "execution_category": obj.get("category"),
+                    "target_audience": obj.get("target_audience"),
+                    "execution_topic": obj.get("topic")
+                }
             )
 
         if self._KNOWLEDGE_COVERAGE_PATTERN.search(input_data.current_message):

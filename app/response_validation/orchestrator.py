@@ -11,6 +11,7 @@ from app.response_validation.schemas import (
 )
 from app.response_validation.structural_validator import StructuralValidator
 from app.response_validation.guardrail_validator import GuardrailValidator
+from app.response_validation.role_policy_validator import RolePolicyValidator
 from app.response_validation.grounding_validator import GroundingValidator
 from app.response_validation.numerical_validator import NumericalGroundingValidator
 from app.response_validation.action_validator import ActionStateValidator

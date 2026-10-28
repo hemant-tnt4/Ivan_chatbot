@@ -29,6 +29,7 @@ from app.intelligence.intent_analyzer import IntentAnalysisInput, IntentAnalyzer
 from app.intelligence.kb_router import KBRouter
 from app.intelligence.lead_intent import LeadIntentClassifier
 from app.intelligence.schemas import IntentResult, IntentType, LeadIntentState
+from app.intelligence.task_policy import TaskExecutionPolicy
 from app.orchestration.schemas import QAPipelineMetadata, QARequest, QAResponse, QAStatus
 from app.response.generator import ResponseGenerator
 from app.response.schemas import (
@@ -1636,6 +1637,44 @@ class ConversationQAOrchestrator:
             )
             generation_retries = 0
             if any(
+                violation.code == "TASK_EXECUTION_PROHIBITED"
+                for violation in validation_result.violations
+            ):
+                logger.info(
+                    f"Retrying response with task execution role policy for request_id={request_id}"
+                )
+                generation_result = await self._generate_response(
+                    request.question,
+                    intent_result,
+                    routing_decision,
+                    assembled_context.retrieved_evidence,
+                    conversation_context,
+                    external_state=external_state,
+                    user_memory=user_memory,
+                    validation_feedback=(
+                        "The previous draft contained a deliverable or attempted to execute a task. "
+                        "Ivan does NOT execute tasks, write code, or produce deliverables on behalf of users. "
+                        "Follow the universal redirection response strategy: "
+                        "1. State that you help users understand and reason through challenges rather than executing tasks on their behalf. "
+                        "2. Redirect toward relevant strategic guidance, conceptual considerations, trade-offs, or discovery. "
+                        "3. Ask a focused follow-up question to advance the strategic discussion. "
+                        "STRICT PROHIBITION: Do NOT output any drafted email, subject line, template, code block, or completed deliverable."
+                    )
+                )
+                generation_retries = 1
+                pipeline_metadata.generation_model = str(generation_result.model) if getattr(generation_result, "model", None) and isinstance(generation_result.model, str) else None
+                pipeline_metadata.generation_tokens += _safe_int(getattr(generation_result, "total_tokens", 0))
+                validation_result = await self._validate_response(
+                    generation_result,
+                    request.question,
+                    intent_result,
+                    routing_decision,
+                    assembled_context.retrieved_evidence,
+                    conversation_context,
+                    external_state=external_state,
+                    user_memory=user_memory
+                )
+            elif any(
                 violation.code == "FORMULA_DISCLOSURE"
                 for violation in validation_result.violations
             ):
@@ -3013,6 +3052,64 @@ class ConversationQAOrchestrator:
                 }
                 return
 
+            # Check universal no-task-execution policy for streaming parity
+            is_task_exec = (
+                TaskExecutionPolicy.is_task_execution_request(
+                    request.question,
+                    getattr(conversation_context, "recent_messages", None) if conversation_context else None
+                )
+                or (intent_result and intent_result.intent_type == IntentType.TASK_EXECUTION)
+            )
+            if is_task_exec:
+                gen_res = await self._generate_response(
+                    request.question,
+                    intent_result,
+                    routing_decision,
+                    assembled_context.retrieved_evidence,
+                    conversation_context,
+                    external_state=external_state,
+                    user_memory=user_memory
+                )
+                val_res = await self._validate_response(
+                    gen_res,
+                    request.question,
+                    intent_result,
+                    routing_decision,
+                    assembled_context.retrieved_evidence,
+                    conversation_context,
+                    external_state=external_state,
+                    user_memory=user_memory
+                )
+                if any(v.code == "TASK_EXECUTION_PROHIBITED" for v in getattr(val_res, "violations", [])):
+                    exec_ans = TaskExecutionPolicy.generate_execution_redirection(
+                        request.question,
+                        getattr(conversation_context, "recent_messages", None) if conversation_context else None
+                    )
+                else:
+                    exec_ans = gen_res.response
+
+                yield {"type": "token", "token": exec_ans}
+                conv_metadata["unresolved_topic_state"] = {}
+                await self._persist_conversation(
+                    conversation_id,
+                    request.question,
+                    exec_ans,
+                    metadata=conv_metadata
+                )
+                yield {
+                    "type": "done",
+                    "answer": exec_ans,
+                    "status": QAStatus.SUCCESS.value,
+                    "conversation_id": conversation_id,
+                    "session_id": guest_session.session_id,
+                    "request_id": request_id,
+                    "metadata": {
+                        "pipeline_metadata": pipeline_metadata.model_dump(),
+                        "task_execution": {"policy_enforced": True}
+                    }
+                }
+                return
+
             generation_request = ResponseGenerationRequest(
                 current_user_message=request.question,
                 conversation_context=conversation_context,
@@ -3438,6 +3535,21 @@ class ConversationQAOrchestrator:
                 finish_reason="stop"
             )
 
+        # Check universal no-task-execution policy
+        recent_msgs = getattr(conversation_context, "recent_messages", None) if conversation_context else None
+        if (
+            intent_result and intent_result.intent_type == IntentType.TASK_EXECUTION
+        ) or TaskExecutionPolicy.is_task_execution_request(question, recent_msgs):
+            redirect_response = TaskExecutionPolicy.generate_execution_redirection(
+                question,
+                recent_msgs
+            )
+            return ResponseGenerationResult(
+                response=redirect_response,
+                model="deterministic-role-policy",
+                finish_reason="stop"
+            )
+
         generation_request = ResponseGenerationRequest(
             current_user_message=question,
             conversation_context=conversation_context,
@@ -3644,6 +3756,12 @@ class ConversationQAOrchestrator:
                         "Rather than assuming the cause without looking at the data, what specific aspect of your "
                         "operational challenge or implementation should we focus on first?"
                     )
+            elif any(v.code == "TASK_EXECUTION_PROHIBITED" for v in getattr(validation_result, "violations", [])):
+                recent_msgs = getattr(conversation_context, "recent_messages", None) if conversation_context else None
+                final_answer = TaskExecutionPolicy.generate_execution_redirection(
+                    question,
+                    recent_msgs
+                )
             elif any(v.code in ("UNVERIFIED_UPCOMING_EVENT", "OUTDATED_EVENT_AS_UPCOMING") for v in getattr(validation_result, "violations", [])):
                 final_answer = (
                     "There are currently no verified upcoming webinars or live sessions scheduled in available records. "

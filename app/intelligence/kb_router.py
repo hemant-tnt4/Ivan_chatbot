@@ -75,6 +75,7 @@ class KBRouter:
         IntentType.DIAGNOSTIC: [ScopeType.SHARED, ScopeType.GLOBAL, ScopeType.PERSONA],
         IntentType.CONVERSATIONAL: [],  # No retrieval needed
         IntentType.APPOINTMENT_BOOKING: [],  # Deterministic booking service handles this
+        IntentType.TASK_EXECUTION: [],  # Conversational redirection, no retrieval needed
         IntentType.UNKNOWN: [ScopeType.SHARED, ScopeType.GLOBAL],  # Broad fallback without persona
     }
 

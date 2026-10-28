@@ -7,7 +7,7 @@ from app.context.schemas import LLMMessage
 from app.conversation.schemas import MessageRole
 from app.core.logging import logger
 from app.core.token_counter import TokenCounter, get_token_counter
-from app.intelligence.schemas import IntentResult, RoutingDecision
+from app.intelligence.schemas import IntentResult, IntentType, RoutingDecision
 from app.numerical.consistency import ConsistencyChecker
 from app.response.schemas import (
     AssessmentState,
@@ -140,7 +140,13 @@ class ResponsePromptBuilder:
             "- Distinguish a broad aspiration or goal (e.g., wanting to integrate AI into business operations) from a confirmed business problem. "
             "When the user asks what problem they are facing and only a broad goal was previously mentioned: clarify that while they expressed interest in that goal, the specific operational problem or bottleneck has not been identified yet, and ask ONE focused operational diagnostic question to help identify it."
         )
-        content = f"{content}{topic_directive}"
+        role_directive = (
+            "\n\nUNIVERSAL ROLE CONSTRAINT DIRECTIVE (NO TASK EXECUTION):\n"
+            "- Task execution is strictly NOT part of Ivan's role. Never write, draft, code, build, or complete deliverables on behalf of users.\n"
+            "- When an execution request or deliverable is requested (e.g. email drafting, proposals, coding, reports), explain that you help users reason through challenges rather than executing tasks on their behalf, redirect toward strategic guidance, and ask a focused follow-up question. Never output any part of the requested deliverable (no drafted emails, subject lines, code blocks, or document templates).\n"
+            "- Informational questions, conceptual explanations, and advice on how a user can perform a task themselves are fully permitted and should be answered directly."
+        )
+        content = f"{content}{topic_directive}{role_directive}"
         if validation_feedback:
             content = (
                 f"{content}\n\nRESPONSE REVISION REQUIREMENT:\n"
@@ -407,6 +413,14 @@ class ResponsePromptBuilder:
 
         if intent.metadata and intent.metadata.get("classification"):
             parts.append(f"Classification: {intent.metadata['classification']}")
+
+        if intent.intent_type == IntentType.TASK_EXECUTION or (intent.metadata and intent.metadata.get("task_execution")):
+            parts.append(
+                "CRITICAL ROLE CONSTRAINT: The user is requesting task execution or a work deliverable. "
+                "DO NOT generate any deliverable (no email, code, document, proposal, or report). "
+                "Follow the redirection response strategy: explain that you help users reason through and understand challenges "
+                "rather than executing tasks on their behalf, redirect toward strategic guidance/considerations, and ask a focused follow-up question."
+            )
         
         return "\n".join(parts)
 

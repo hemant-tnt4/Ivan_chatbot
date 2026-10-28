@@ -9,6 +9,7 @@ from app.response_validation.schemas import (
     ValidationRequest
 )
 from app.response_validation.orchestrator import ResponseValidationOrchestrator
+from app.response_validation.role_policy_validator import RolePolicyValidator
 
 __all__ = [
     "ValidationStatus",
@@ -17,5 +18,6 @@ __all__ = [
     "ValidatorResult",
     "ValidationResult",
     "ValidationRequest",
-    "ResponseValidationOrchestrator"
+    "ResponseValidationOrchestrator",
+    "RolePolicyValidator"
 ]

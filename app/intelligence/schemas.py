@@ -19,6 +19,7 @@ class IntentType(str, Enum):
     PERSONAL_ASSESSMENT = "personal_assessment"
     ASSESSMENT_BENCHMARK = "assessment_benchmark"
     ASSESSMENT_METHODOLOGY = "assessment_methodology"
+    TASK_EXECUTION = "task_execution"
     UNKNOWN = "unknown"
 
 

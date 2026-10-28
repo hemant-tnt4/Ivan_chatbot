@@ -38,6 +38,8 @@ INTENT_ANALYSIS_SYSTEM_PROMPT = """You are an intent analyzer for a conversation
 - Do NOT classify general informational questions about Nav (e.g. "Who is Nav?", "What services does Nav provide?", "What is Nav's background?") as appointment_booking; classify them as persona, company, or informational.
 - Classify capability, evaluative, advisory, and feasibility questions about Nav or TNT4 (e.g., "Can Nav work independently and train team for AI tools implementation?", "Can Nav lead our AI transformation?", "Can Nav train our engineers?", "Is Nav able to guide our team?") as knowledge-seeking requests (requires_knowledge=true), with intent_type persona, strategic, or informational, and select relevant knowledge bases from the catalog (Nav Persona, Website Export, and/or Company). Never classify capability inquiries as conversational or off-topic.
 - Do NOT classify ambiguous requests (e.g. "Can someone help me?", "Tell me more") as appointment_booking; classify them as conversational or unknown.
+- Classify requests delegating task execution or requesting completed work deliverables (e.g. writing/drafting/rewriting emails, proposals, reports, code, scripts, dataset analysis reports, building apps, debugging code, executing commands, external actions, or completing tasks on user's behalf) as task_execution and requires_knowledge=false. Set metadata.task_execution=true.
+- Do NOT classify conceptual, analytical, advisory, or informational questions ABOUT those subjects (e.g. "What makes a business email persuasive?", "Explain the architecture of a RAG system", "Why might my CEO need an AI agent?", "What are the risks of automating customer support?", "How should a company evaluate an AI strategy?", "How should I structure an email to my CEO?") as task_execution; classify them as informational, explanatory, strategic, diagnostic, or framework.
 - Classify questions about the user's own assessment scores, personal maturity stage, pillar breakdown, or requests for their report/results/PDF link as personal_assessment and requires_knowledge=false.
 - Classify questions asking to compare the user's score/results against industry benchmarks, averages, or peer companies as assessment_benchmark and requires_knowledge=false.
 - Classify general questions about how the assessment works, its methodology, or calculation concepts as assessment_methodology and requires_knowledge=true.
@@ -57,6 +59,7 @@ INTENT_ANALYSIS_SYSTEM_PROMPT = """You are an intent analyzer for a conversation
 - PERSONAL_ASSESSMENT: Asking about personal assessment report, scores, or results
 - ASSESSMENT_BENCHMARK: Asking for benchmark comparisons with other companies
 - ASSESSMENT_METHODOLOGY: Asking how the assessment works or is calculated
+- TASK_EXECUTION: Delegating work or requesting completion of deliverables (drafting emails, writing proposals, writing/debugging code, building apps, executing commands, creating reports)
 - UNKNOWN: Cannot determine intent (or genuinely vague/ambiguous query)
 
 ## Known Topics
