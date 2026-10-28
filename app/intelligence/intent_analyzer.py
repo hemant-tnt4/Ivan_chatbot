@@ -185,9 +185,13 @@ class IntentAnalyzer:
         re.IGNORECASE
     )
     _BUSINESS_PROBLEM_INQUIRY_PATTERN = re.compile(
-        r"^\s*(?:what\s+(?:problem|issue|challenge|bottleneck)\s+(?:am\s+i|i\s+am|are\s+we|we\s+are)\s+(?:facing|solving|tackling)|"
-        r"what\s+is\s+(?:my|our)\s+(?:problem|issue|challenge|bottleneck)|"
-        r"what\s+problem\s+do\s+(?:i|we)\s+have)[.?!]?\s*$",
+        r"^\s*(?:"
+        r"what\s+(?:business\s+)?(?:problem|issue|challenge|bottleneck)\s+(?:am\s+i|i\s+am|are\s+we|we\s+are)\s+(?:facing|solving|tackling)|"
+        r"what\s+(?:business\s+)?(?:problem|issue|challenge|bottleneck)\s+(?:did\s+)?(?:i|we)\s+(?:mention|state|bring\s+up|discuss|say|tell\s+you)|"
+        r"what\s+was\s+(?:the\s+)?(?:business\s+)?(?:problem|issue|challenge|bottleneck)(?:\s+(?:did\s+)?(?:i|we)\s+(?:mention|state|bring\s+up|discuss|say|tell\s+you))?|"
+        r"what\s+is\s+(?:my|our|the)\s+(?:business\s+)?(?:problem|issue|challenge|bottleneck)|"
+        r"what\s+(?:business\s+)?(?:problem|issue|challenge|bottleneck)\s+do\s+(?:i|we)\s+have"
+        r")[.?!]?\s*$",
         re.IGNORECASE
     )
     _USER_OBJECTION_PATTERN = re.compile(

@@ -80,8 +80,13 @@ class RollingSummaryService:
                     # Objectives
                     if any(kw in lower for kw in ["want to", "aiming to", "priority is", "goal is", "looking to", "need help", "integrate ai"]):
                         clean_obj = content.split(".")[0].strip()
-                        if clean_obj and clean_obj not in objectives:
-                            objectives.append(clean_obj)
+                        if clean_obj:
+                            from app.booking.service import AppointmentBookingService
+                            norm_obj = AppointmentBookingService.normalize_meeting_reason(clean_obj)
+                            if norm_obj:
+                                clean_obj = norm_obj
+                            if clean_obj and clean_obj not in objectives:
+                                objectives.append(clean_obj)
 
                     # Corrections (match genuine correction statements, not incidental words like 'instead of guessing')
                     if re.search(r"^(?:actually[, ]|correction[:\s]|corrected[:\s])|\b(?:correction:|corrected\s+value|not\s+that\s+amount|updated\s+to|revised\s+to)\b|\binstead\s+of\s+(?:\$?\d+|that\b)", lower):

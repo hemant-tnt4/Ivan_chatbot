@@ -248,11 +248,86 @@ class AppointmentBookingService:
         r"(?:1[0-2]|0?[1-9])(?::[0-5]\d)?\s*[ap]m)\b",
         re.IGNORECASE
     )
+    BOOKING_WRAPPER_PATTERN = re.compile(
+        r"^(?:"
+        r"(?:yes\s*,?\s*)?"
+        r"(?:please\s+)?"
+        r"(?:(?:i'd|i\s+would|we'd|we\s+would)\s+(?:like\s+to\s+)?)?"
+        r"(?:(?:i|we)\s+(?:want|need|wish|hope)\s+(?:to\s+)?)?"
+        r"(?:(?:can|could|may)\s+(?:i|we)\s+)?(?:(?:i'm|we're)\s+looking\s+to\s+)?"
+        r"(?:(?:book|schedule|set\s+up|arrange|make|have|request|plan|organize|get)\s+(?:(?:me|us)\s+)?|(?:i|we)\s+need\s+)?"
+        r"(?:an?\s+)?(?:quick\s+)?(?:appointment|meeting|call|session|consultation|sync|time|chat)\s*"
+        r"(?:with\s+(?:the\s+)?(?:nav(?:\s+thethi)?|him)\s*)?"
+        r"(?:to\s+(?:discuss|talk\s+about)|discussing|talking\s+about|regarding|about|on|for)\s+"
+        r")",
+        re.IGNORECASE
+    )
+    INTENT_WRAPPER_PATTERN = re.compile(
+        r"^(?:"
+        r"(?:(?:i|we)\s+(?:want|need|would\s+like)\s+to\s+(?:discuss|talk\s+about)\s+)|"
+        r"(?:(?:can|could|may)\s+(?:i|we)\s+(?:discuss|talk\s+about)\s+)|"
+        r"(?:to\s+(?:discuss|talk\s+about)\s+)|"
+        r"(?:(?:discussing|talking\s+about|regarding|about)\s+)|"
+        r"(?:(?:i\s+want\s+to|we\s+want\s+to|i\s+would\s+like\s+to|we\s+would\s+like\s+to|i'd\s+like\s+to)\s+)"
+        r")",
+        re.IGNORECASE
+    )
+
+    @classmethod
+    def normalize_meeting_reason(cls, text: Optional[str]) -> Optional[str]:
+        """Normalize a meeting reason by stripping booking intent wrappers and conversational prefixes."""
+        if not text or not isinstance(text, str):
+            return None
+        clean = text.strip()
+        if cls.is_pure_contact_request(clean):
+            return None
+        # Strip booking wrapper prefix (e.g. 'I want to book a meeting with Nav to discuss...')
+        clean = cls.BOOKING_WRAPPER_PATTERN.sub("", clean).strip()
+        # Strip intent wrapper prefix (e.g. 'We want to discuss...')
+        clean = cls.INTENT_WRAPPER_PATTERN.sub("", clean).strip()
+        clean = clean.rstrip(".?! \t\n\r")
+        if not clean or cls.is_pure_contact_request(clean) or len(clean) < 3:
+            return None
+        return clean
+
+    @classmethod
+    def _format_meeting_intro(cls, reason: Optional[str]) -> str:
+        """Format the opening booking intro sentence naturally with the normalized meeting reason."""
+        if not reason:
+            return "Of course. To arrange a meeting with Nav, I'll need a few details first: the reason for your meeting, your full name, email address, company name, and mobile number. "
+        norm = cls.normalize_meeting_reason(reason)
+        if not norm:
+            return "Of course. To arrange a meeting with Nav, I'll need a few details first: the reason for your meeting, your full name, email address, company name, and mobile number. "
+        clean = norm.strip().rstrip(".?!")
+        if re.match(r"^(?:to\s+discuss|discussing)\b", clean, re.IGNORECASE):
+            prefix = "to discuss " if re.match(r"^to\s+discuss\b", clean, re.IGNORECASE) else "discussing "
+            body = re.sub(r"^(?:to\s+discuss|discussing)\s+", "", clean, flags=re.IGNORECASE)
+            return f"Of course. To arrange a meeting with Nav {prefix}{body}, I'll need a few details: your full name, email address, company name, and mobile number. "
+        elif re.match(r"^discuss\b", clean, re.IGNORECASE):
+            body = re.sub(r"^discuss\s+", "", clean, flags=re.IGNORECASE)
+            return f"Of course. To arrange a meeting with Nav to discuss {body}, I'll need a few details: your full name, email address, company name, and mobile number. "
+        else:
+            return f"Of course. To arrange a meeting with Nav regarding {clean}, I'll need a few details: your full name, email address, company name, and mobile number. "
+
+    @classmethod
+    def _format_meeting_context(cls, reason: Optional[str]) -> str:
+        """Format the contextual meeting reason for privacy refusal or direct email alternatives."""
+        if not reason:
+            return ""
+        norm = cls.normalize_meeting_reason(reason)
+        if not norm:
+            return ""
+        clean = norm.strip().rstrip(".?!")
+        if re.match(r"^(?:to\s+discuss|discussing)\b", clean, re.IGNORECASE):
+            return f" to discuss {re.sub(r'^(?:to\s+discuss|discussing)\s+', '', clean, flags=re.IGNORECASE)}"
+        elif re.match(r"^discuss\b", clean, re.IGNORECASE):
+            return f" to discuss {re.sub(r'^discuss\s+', '', clean, flags=re.IGNORECASE)}"
+        return f" regarding {clean}"
 
     @classmethod
     def is_pure_contact_request(cls, message: str) -> bool:
         """Check if message is simply a request to contact/call/meet/book with Nav without a substantive topic."""
-        if not message:
+        if not message or not isinstance(message, str):
             return False
         msg_clean = message.strip()
         is_contact = (
@@ -425,10 +500,39 @@ class AppointmentBookingService:
                     {"state": "no_active_booking"}
                 )
             if self.PRIVACY_REFUSAL_PATTERN.search(user_message):
+                is_email_refusal = bool(re.search(r"\b(?:email|mail|e-mail)\b", user_message, re.IGNORECASE))
+                is_phone_refusal = bool(re.search(r"\b(?:phone|mobile|number)\b", user_message, re.IGNORECASE))
+                if is_email_refusal and not is_phone_refusal:
+                    declined_detail = "your email address"
+                elif is_phone_refusal and not is_email_refusal:
+                    declined_detail = "your phone number"
+                else:
+                    declined_detail = "your email or phone number"
+
+                prior_issue = None
+                try:
+                    past_res = await self.session.execute(
+                        select(AppointmentModel.issue)
+                        .where(
+                            AppointmentModel.conversation_id == conversation_id,
+                            AppointmentModel.issue.isnot(None)
+                        )
+                        .order_by(AppointmentModel.created_at.desc())
+                    )
+                    past_item = past_res.scalars().first()
+                    past_issue = getattr(past_item, "issue", past_item) if past_item else None
+                    if past_issue and isinstance(past_issue, str) and not self.is_pure_contact_request(past_issue):
+                        prior_issue = self.normalize_meeting_reason(past_issue)
+                except Exception:
+                    pass
+                if not prior_issue:
+                    prior_issue = await self._get_prior_issue_from_conversation(conversation_id)
+
+                issue_ctx = self._format_meeting_context(prior_issue)
                 return (
-                    f"I completely understand! If you are not comfortable providing your email or phone number, "
-                    f"you can directly email Nav at **{self.NAV_DIRECT_EMAIL}**. "
-                    f"Feel free to email him regarding the issue you are facing, and he will get in touch with you directly.\n\n"
+                    f"I completely understand! If you are not comfortable providing {declined_detail}, "
+                    f"you can directly email Nav at **{self.NAV_DIRECT_EMAIL}**{issue_ctx}. "
+                    f"Feel free to share the details or issues you're facing, and he will get in touch with you directly.\n\n"
                     f"How else can I help you today?",
                     {"state": "direct_email_provided"}
                 )
@@ -532,7 +636,7 @@ class AppointmentBookingService:
             booking.status = BookingStatus.CANCELLED.value
             booking.state = BookingState.CANCELLED.value
             await self.session.commit()
-            issue_ctx = f" regarding {booking.issue}" if booking.issue else ""
+            issue_ctx = self._format_meeting_context(booking.issue)
             return (
                 f"I've cancelled the appointment workflow as requested. "
                 f"If you change your mind or prefer not to provide contact details, you can email Nav directly at **{self.NAV_DIRECT_EMAIL}**{issue_ctx}. "
@@ -544,9 +648,19 @@ class AppointmentBookingService:
             booking.status = BookingStatus.CANCELLED.value
             booking.state = BookingState.CANCELLED.value
             await self.session.commit()
-            issue_ctx = f" regarding {booking.issue}" if booking.issue else ""
+            issue_ctx = self._format_meeting_context(booking.issue)
+
+            is_email_refusal = bool(re.search(r"\b(?:email|mail|e-mail)\b", user_message, re.IGNORECASE))
+            is_phone_refusal = bool(re.search(r"\b(?:phone|mobile|number)\b", user_message, re.IGNORECASE))
+            if is_email_refusal and not is_phone_refusal:
+                declined_detail = "your email address"
+            elif is_phone_refusal and not is_email_refusal:
+                declined_detail = "your phone number"
+            else:
+                declined_detail = "your email or phone number"
+
             return (
-                f"I completely understand! If you are not comfortable providing your email or phone number, "
+                f"I completely understand! If you are not comfortable providing {declined_detail}, "
                 f"you can directly email Nav at **{self.NAV_DIRECT_EMAIL}**{issue_ctx}. "
                 f"Feel free to share the details or issues you're facing, and he will get in touch with you directly.\n\n"
                 f"I've closed the appointment booking request for now. How else can I help you today?",
@@ -620,22 +734,46 @@ class AppointmentBookingService:
             except Exception:
                 logger.exception("Failed to load user memory for booking")
 
-        # If issue is not yet known, extract from conversation history or current message
+        # If issue is not yet known, extract from user message, prior appointment in this conversation, user memory, or conversation history
         if not combined_details.get("issue") and not booking.issue:
             current_issue = self._extract_issue_from_user_message(user_message)
             if current_issue and not self.is_pure_contact_request(current_issue):
                 combined_details["issue"] = current_issue
-            elif (
-                conversation
-                and isinstance(getattr(conversation, "current_topic", None), str)
-                and conversation.current_topic.strip()
-                and not self.is_pure_contact_request(conversation.current_topic.strip())
-            ):
-                combined_details["issue"] = conversation.current_topic.strip()
             else:
-                prior_issue = await self._get_prior_issue_from_conversation(conversation_id)
-                if prior_issue and not self.is_pure_contact_request(prior_issue):
-                    combined_details["issue"] = prior_issue
+                # Check most recent prior appointment in this conversation
+                try:
+                    past_res = await self.session.execute(
+                        select(AppointmentModel.issue)
+                        .where(
+                            AppointmentModel.conversation_id == conversation_id,
+                            AppointmentModel.id != booking.id,
+                            AppointmentModel.issue.isnot(None)
+                        )
+                        .order_by(AppointmentModel.created_at.desc())
+                    )
+                    past_item = past_res.scalars().first()
+                    past_issue = getattr(past_item, "issue", past_item) if past_item else None
+                    if past_issue and isinstance(past_issue, str) and not self.is_pure_contact_request(past_issue):
+                        combined_details["issue"] = self.normalize_meeting_reason(past_issue)
+                except Exception:
+                    pass
+
+            if not combined_details.get("issue"):
+                if (
+                    conversation
+                    and isinstance(getattr(conversation, "current_topic", None), str)
+                    and conversation.current_topic.strip()
+                    and not self.is_pure_contact_request(conversation.current_topic.strip())
+                ):
+                    combined_details["issue"] = self.normalize_meeting_reason(conversation.current_topic.strip())
+                else:
+                    prior_issue = await self._get_prior_issue_from_conversation(conversation_id)
+                    if prior_issue and not self.is_pure_contact_request(prior_issue):
+                        combined_details["issue"] = prior_issue
+
+        if combined_details.get("issue"):
+            combined_details["issue"] = self.normalize_meeting_reason(combined_details["issue"])
+            booking.issue = combined_details["issue"]
 
         self._apply_contact_details(booking, combined_details)
 
@@ -708,10 +846,7 @@ class AppointmentBookingService:
             await self.session.commit()
             first_missing = missing[0]
             if is_new_booking:
-                if booking.issue:
-                    intro = f"Of course. To arrange a meeting with Nav regarding {booking.issue}, I'll need a few details: your full name, email address, company name, and mobile number. "
-                else:
-                    intro = "Of course. To arrange a meeting with Nav, I'll need a few details first: the reason for your meeting, your full name, email address, company name, and mobile number. "
+                intro = self._format_meeting_intro(booking.issue)
                 if first_missing == "issue":
                     prompt_q = f"Let's start with the reason for your meeting. {self.FIELD_QUESTIONS['issue']}"
                 else:
@@ -1396,11 +1531,15 @@ class AppointmentBookingService:
         # 4. Issue extraction
         issue_match = self.ISSUE_PATTERN.search(message)
         if issue_match:
-            booking.issue = issue_match.group(1).strip().rstrip(".,")
+            extracted_issue = self.normalize_meeting_reason(issue_match.group(1).strip().rstrip(".,"))
+            if extracted_issue:
+                booking.issue = extracted_issue
         elif booking.issue is None and "issue" in missing_before:
             alt_match = re.search(r"\b(?:about|regarding)\s+([^.!?]+)", message, re.IGNORECASE)
             if alt_match:
-                booking.issue = alt_match.group(1).strip().rstrip(".,")
+                extracted_issue = self.normalize_meeting_reason(alt_match.group(1).strip().rstrip(".,"))
+                if extracted_issue:
+                    booking.issue = extracted_issue
             elif not is_new_booking and missing_before[0] == "issue" and not is_plain_name:
                 candidate = message.strip().rstrip(".?!")
                 is_pure_booking_request = bool(re.search(
@@ -1424,7 +1563,12 @@ class AppointmentBookingService:
                     and not self.PHONE_PATTERN.search(candidate)
                     and not self.INQUIRY_QUESTION_PATTERN.search(candidate)
                 ):
-                    booking.issue = candidate
+                    extracted_issue = self.normalize_meeting_reason(candidate)
+                    if extracted_issue:
+                        booking.issue = extracted_issue
+
+        if booking.issue:
+            booking.issue = self.normalize_meeting_reason(booking.issue)
 
 
         # 5. Company Name extraction
@@ -1481,6 +1625,11 @@ class AppointmentBookingService:
                 if booking.company_name:
                     facts["company"] = booking.company_name
                     facts["company_name"] = booking.company_name
+                if booking.issue:
+                    norm_issue = self.normalize_meeting_reason(booking.issue)
+                    if norm_issue:
+                        facts["issue"] = norm_issue
+                        facts["normalized_meeting_reason"] = norm_issue
                 if facts:
                     from app.conversation.user_memory import UserMemoryService
                     await UserMemoryService(self.session).remember_facts(
@@ -1614,8 +1763,9 @@ class AppointmentBookingService:
         # Extract from phrases like "I want to discuss ... with Nav"
         discuss_match = re.search(r"\bdiscuss\s+(.+?)\s+with\s+(?:the\s+)?(?:nav|him)\b", msg_clean, re.IGNORECASE)
         if discuss_match:
-            return discuss_match.group(1).strip().rstrip("?.!")
-
+            norm = AppointmentBookingService.normalize_meeting_reason(discuss_match.group(1).strip().rstrip("?.!"))
+            if norm:
+                return norm
 
         # Clean common introductory inquiry wrappers
         cleaned = re.sub(
@@ -1631,27 +1781,16 @@ class AppointmentBookingService:
             flags=re.IGNORECASE
         )
         cleaned = re.sub(
-            r"^(?:(?:i\s+(?:want|need|would\s+like)\s+to\s+(?:discuss|talk\s+about)?|we\s+(?:want|need|would\s+like)\s+to\s+(?:discuss|talk\s+about)?)\s+)",
-            "",
-            cleaned,
-            flags=re.IGNORECASE
-        )
-        cleaned = re.sub(
             r"^(?:(?:tell\s+me\s+about|what\s+is|what\s+are|how\s+to)\s+)",
             "",
             cleaned,
             flags=re.IGNORECASE
         )
-        cleaned = cleaned.strip().rstrip("?.!")
+        norm = AppointmentBookingService.normalize_meeting_reason(cleaned)
+        if norm and not AppointmentBookingService.is_pure_contact_request(norm):
+            return norm
 
-        if len(cleaned) < 5:
-            return None
-
-        # Cap length at around 120 chars to keep the prompt clean and natural
-        if len(cleaned) > 120:
-            cleaned = cleaned[:120].rsplit(" ", 1)[0].rstrip(",;:-")
-
-        return cleaned
+        return None
 
     async def _get_prior_issue_from_conversation(self, conversation_id: uuid.UUID) -> Optional[str]:
         """Look back through recent user messages in the conversation to find a stated issue."""
@@ -1794,9 +1933,13 @@ class AppointmentBookingService:
         missing_fields: Optional[list[str]] = None,
         **extra
     ) -> dict:
-        return {
+        data = {
             "booking_id": str(booking.id),
             "state": state,
             "missing_fields": missing_fields or [],
             **extra
         }
+        if booking.issue:
+            data["issue"] = booking.issue
+            data["normalized_meeting_reason"] = booking.issue
+        return data

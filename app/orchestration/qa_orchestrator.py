@@ -83,13 +83,15 @@ class ConversationQAOrchestrator:
     """
 
     EXPLICIT_CONSENT_BOOKING_PATTERN = re.compile(
-        r"\b(?:"
-        r"(?:yes\s*,?\s*)?(?:please\s+)?(?:book|schedule|set\s+up)\s+(?:me\s+)?(?:an?\s+)?(?:appointment|meeting|call|session|consultation)|"
-        r"(?:yes\s*,?\s*)?(?:i'd|i\s+would)\s+like\s+to\s+(?:book|schedule|set\s+up)(?:\s+(?:an?\s+)?(?:appointment|meeting|call|session|consultation))?|"
-        r"i\s+want\s+to\s+(?:book|schedule|set\s+up)\s+(?:an?\s+)?(?:appointment|meeting|call|session|consultation)|"
-        r"book\s+(?:an?\s+)?(?:appointment|meeting|call|session)\s+with\s+nav|"
-        r"yes\s*,?\s*(?:please\s+)?(?:book|schedule|set\s+up)"
-        r")\b",
+        r"(?:"
+        r"^\s*(?:please\s+)?book\s+(?:an?\s+)?(?:appointment|meeting|call|session)\s+with\s+nav\b|"
+        r"\byes\s*,?\s*(?:please\s+)?(?:book|schedule|set\s+up)\b|"
+        r"\bplease\s+(?:book|schedule|set\s+up)\s+(?:me\s+)?(?:an?\s+)?(?:appointment|meeting|call|session|consultation)\b|"
+        r"\byes\s*,?\s*(?:i'd|i\s+would)\s+like\s+to\s+book\b|"
+        r"\b(?:(?:i|we)\s+(?:want|need)|(?:i'd|i\s+would)\s+like)\s+to\s+(?:book|schedule|set\s+up)\s+(?:(?:me|us)\s+)?(?:an?\s+)?(?:appointment|meeting|call|session|consultation)?\s*(?:with\s+(?:the\s+)?(?:nav|him)\s*)?(?:to\s+(?:discuss|talk\s+about)|discussing|regarding|about|on)\b|"
+        r"\b(?:can|could|may)\s+(?:i|we)\s+(?:book|schedule|set\s+up)\s+(?:(?:me|us)\s+)?(?:an?\s+)?(?:appointment|meeting|call|session|consultation)?\s*(?:with\s+(?:the\s+)?(?:nav|him)\s*)?(?:to\s+(?:discuss|talk\s+about)|discussing|regarding|about|on)\b|"
+        r"\b(?:i|we)\s+need\s+(?:an?\s+)?(?:appointment|meeting|call|session)\s*(?:with\s+(?:the\s+)?(?:nav|him)\s*)?(?:to\s+(?:discuss|talk\s+about)|discussing|regarding|about|on)\b"
+        r")",
         re.IGNORECASE
     )
     CONFIRMATION_AFFIRMATIVE_PATTERN = re.compile(
@@ -261,25 +263,33 @@ class ConversationQAOrchestrator:
         user_memory: Optional[dict] = None
     ) -> Optional[str]:
         """Extract a prior problem or topic mentioned earlier in the conversation or memory."""
-        # 1. Topic from pending appointment offer
+        # 1. Topic from conv_metadata or pending appointment offer
         if conv_metadata:
+            if conv_metadata.get("normalized_meeting_reason"):
+                cand = str(conv_metadata["normalized_meeting_reason"]).strip()
+                norm = AppointmentBookingService.normalize_meeting_reason(cand)
+                if norm and not AppointmentBookingService.is_pure_contact_request(norm):
+                    return norm
             pending_offer = conv_metadata.get("pending_appointment_offer")
             if isinstance(pending_offer, dict) and pending_offer.get("topic"):
                 candidate = str(pending_offer["topic"]).strip()
-                if candidate and not AppointmentBookingService.is_pure_contact_request(candidate):
-                    return candidate
+                norm = AppointmentBookingService.normalize_meeting_reason(candidate)
+                if norm and not AppointmentBookingService.is_pure_contact_request(norm):
+                    return norm
             if conv_metadata.get("current_topic"):
                 candidate = str(conv_metadata["current_topic"]).strip()
-                if candidate and not AppointmentBookingService.is_pure_contact_request(candidate):
-                    return candidate
+                norm = AppointmentBookingService.normalize_meeting_reason(candidate)
+                if norm and not AppointmentBookingService.is_pure_contact_request(norm):
+                    return norm
 
         # 2. Check user memory facts
         if user_memory and isinstance(user_memory, dict):
-            for k in ("issue", "problem", "challenge"):
+            for k in ("normalized_meeting_reason", "issue", "problem", "challenge"):
                 if user_memory.get(k):
                     candidate = str(user_memory[k]).strip()
-                    if candidate and not AppointmentBookingService.is_pure_contact_request(candidate):
-                        return candidate
+                    norm = AppointmentBookingService.normalize_meeting_reason(candidate)
+                    if norm and not AppointmentBookingService.is_pure_contact_request(norm):
+                        return norm
 
         # 3. Look back through recent messages in context
         if conversation_context and getattr(conversation_context, "recent_messages", None):
@@ -287,8 +297,10 @@ class ConversationQAOrchestrator:
                 role = getattr(msg, "role", None)
                 if role in (MessageRole.USER, "user", "User"):
                     issue = AppointmentBookingService.extract_issue_from_user_message(getattr(msg, "content", ""))
-                    if issue and not AppointmentBookingService.is_pure_contact_request(issue):
-                        return issue
+                    if issue:
+                        norm = AppointmentBookingService.normalize_meeting_reason(issue)
+                        if norm and not AppointmentBookingService.is_pure_contact_request(norm):
+                            return norm
 
         return None
 
@@ -519,7 +531,10 @@ class ConversationQAOrchestrator:
 
             # Guardrail: If user previously declined booking, cancel any lingering unconfirmed pending booking in DB
             is_previously_declined = conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
-            is_explicit_consent = bool(self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question))
+            is_explicit_consent = (
+                bool(self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question))
+                or (is_previously_declined and bool(AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question)))
+            )
 
             if existing_booking and existing_booking.status == BookingStatus.PENDING.value:
                 if is_previously_declined and not is_explicit_consent:
@@ -601,6 +616,8 @@ class ConversationQAOrchestrator:
                     topic = pending_offer.get("topic") if isinstance(pending_offer, dict) else ""
                     if not topic:
                         topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory) or ""
+                    if topic:
+                        topic = AppointmentBookingService.normalize_meeting_reason(topic) or ""
                     conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
                     conv_metadata["contact_info_provided"] = True
                     if active_booking is not None:
@@ -608,9 +625,19 @@ class ConversationQAOrchestrator:
                         active_booking.state = BookingWorkflowState.CANCELLED.value
                         await self.session.commit()
                         active_booking = None
-                    issue_ctx = f" regarding {topic}" if topic else ""
+                    issue_ctx = AppointmentBookingService._format_meeting_context(topic)
+
+                    is_email_refusal = bool(re.search(r"\b(?:email|mail|e-mail)\b", request.question, re.IGNORECASE))
+                    is_phone_refusal = bool(re.search(r"\b(?:phone|mobile|number)\b", request.question, re.IGNORECASE))
+                    if is_email_refusal and not is_phone_refusal:
+                        declined_detail = "your email address"
+                    elif is_phone_refusal and not is_email_refusal:
+                        declined_detail = "your phone number"
+                    else:
+                        declined_detail = "your email or phone number"
+
                     answer = (
-                        f"I completely understand! If you are not comfortable providing your email or phone number, "
+                        f"I completely understand! If you are not comfortable providing {declined_detail}, "
                         f"you can directly email Nav at **{AppointmentBookingService.NAV_DIRECT_EMAIL}**{issue_ctx}. "
                         f"Feel free to share the details or issues you're facing, and he will get in touch with you directly.\n\n"
                         f"I've closed the appointment booking request for now. How else can I help you today?"
@@ -654,6 +681,8 @@ class ConversationQAOrchestrator:
                             topic = request.question.strip().rstrip(".?!")
                     if not topic:
                         topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory) or ""
+                    if topic:
+                        topic = AppointmentBookingService.normalize_meeting_reason(topic) or ""
                     if topic and AppointmentBookingService.is_pure_contact_request(topic):
                         topic = ""
                     initial_details = {"issue": topic} if topic else {}
@@ -1025,7 +1054,7 @@ class ConversationQAOrchestrator:
                     return qa_response
 
             # Case E: Explicit booking request with clear consent:
-            if self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question) and not is_early_objection:
+            if (self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question) or (is_previously_declined and AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question))) and not is_early_objection:
                 conv_metadata.pop("booking_confirmation_state", None)
                 conv_metadata.pop("pending_appointment_offer", None)
                 conv_metadata["booking_confirmation_state"] = None
@@ -1037,7 +1066,10 @@ class ConversationQAOrchestrator:
                         conversation_context, conv_metadata, user_memory
                     )
                     if prior_problem and not AppointmentBookingService.is_pure_contact_request(prior_problem):
-                        initial_details["issue"] = prior_problem
+                        initial_details["issue"] = AppointmentBookingService.normalize_meeting_reason(prior_problem)
+                if initial_details.get("issue"):
+                    initial_details["issue"] = AppointmentBookingService.normalize_meeting_reason(initial_details["issue"])
+                    conv_metadata["normalized_meeting_reason"] = initial_details["issue"]
                 booking_turn = await AppointmentBookingService(
                     self.session
                 ).handle_chat_turn(
@@ -1050,6 +1082,8 @@ class ConversationQAOrchestrator:
                 )
                 if booking_turn is not None:
                     answer, appointment_metadata = booking_turn
+                    if appointment_metadata.get("normalized_meeting_reason"):
+                        conv_metadata["normalized_meeting_reason"] = appointment_metadata["normalized_meeting_reason"]
                     if appointment_metadata.get("phone_verified"):
                         conv_metadata["phone_verified"] = True
                     pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
@@ -2021,7 +2055,10 @@ class ConversationQAOrchestrator:
             is_early_objection = bool(self.lead_classifier.is_objection(request.question))
 
             is_previously_declined = conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
-            is_explicit_consent = bool(self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question))
+            is_explicit_consent = (
+                bool(self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question))
+                or (is_previously_declined and bool(AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question)))
+            )
 
             if existing_booking and existing_booking.status == BookingStatus.PENDING.value:
                 if is_previously_declined and not is_explicit_consent:
@@ -2102,6 +2139,8 @@ class ConversationQAOrchestrator:
                         topic = pending_offer.get("topic") if isinstance(pending_offer, dict) else ""
                         if not topic:
                             topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory) or ""
+                        if topic:
+                            topic = AppointmentBookingService.normalize_meeting_reason(topic) or ""
                         conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
                         conv_metadata["contact_info_provided"] = True
                         if active_booking is not None:
@@ -2109,9 +2148,19 @@ class ConversationQAOrchestrator:
                             active_booking.state = BookingWorkflowState.CANCELLED.value
                             await self.session.commit()
                             active_booking = None
-                        issue_ctx = f" regarding {topic}" if topic else ""
+                        issue_ctx = AppointmentBookingService._format_meeting_context(topic)
+
+                        is_email_refusal = bool(re.search(r"\b(?:email|mail|e-mail)\b", request.question, re.IGNORECASE))
+                        is_phone_refusal = bool(re.search(r"\b(?:phone|mobile|number)\b", request.question, re.IGNORECASE))
+                        if is_email_refusal and not is_phone_refusal:
+                            declined_detail = "your email address"
+                        elif is_phone_refusal and not is_email_refusal:
+                            declined_detail = "your phone number"
+                        else:
+                            declined_detail = "your email or phone number"
+
                         answer = (
-                            f"I completely understand! If you are not comfortable providing your email or phone number, "
+                            f"I completely understand! If you are not comfortable providing {declined_detail}, "
                             f"you can directly email Nav at **{AppointmentBookingService.NAV_DIRECT_EMAIL}**{issue_ctx}. "
                             f"Feel free to share the details or issues you're facing, and he will get in touch with you directly.\n\n"
                             f"I have cancelled the booking workflow. How else can I help you today?"
@@ -2151,6 +2200,8 @@ class ConversationQAOrchestrator:
                                 topic = request.question.strip().rstrip(".?!")
                         if not topic:
                             topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory) or ""
+                        if topic:
+                            topic = AppointmentBookingService.normalize_meeting_reason(topic) or ""
                         if topic and AppointmentBookingService.is_pure_contact_request(topic):
                             topic = ""
                         initial_details = {"issue": topic} if topic else {}
@@ -2460,7 +2511,7 @@ class ConversationQAOrchestrator:
                     return
 
             # Explicit booking request with clear consent:
-            if self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question) and not is_early_objection:
+            if (self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question) or (is_previously_declined and AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question))) and not is_early_objection:
                 conv_metadata.pop("booking_confirmation_state", None)
                 conv_metadata.pop("pending_appointment_offer", None)
                 conv_metadata["booking_confirmation_state"] = None
@@ -2469,8 +2520,11 @@ class ConversationQAOrchestrator:
                 conv_metadata["lead_intent_state"] = LeadIntentState.HIGH_INTENT.value
                 if not initial_details.get("issue"):
                     prior_prob = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory)
-                    if prior_prob:
-                        initial_details["issue"] = prior_prob
+                    if prior_prob and not AppointmentBookingService.is_pure_contact_request(prior_prob):
+                        initial_details["issue"] = AppointmentBookingService.normalize_meeting_reason(prior_prob)
+                if initial_details.get("issue"):
+                    initial_details["issue"] = AppointmentBookingService.normalize_meeting_reason(initial_details["issue"])
+                    conv_metadata["normalized_meeting_reason"] = initial_details["issue"]
                 booking_turn = await AppointmentBookingService(
                     self.session
                 ).handle_chat_turn(
@@ -2483,6 +2537,8 @@ class ConversationQAOrchestrator:
                 )
                 if booking_turn is not None:
                     answer, appointment_metadata = booking_turn
+                    if appointment_metadata.get("normalized_meeting_reason"):
+                        conv_metadata["normalized_meeting_reason"] = appointment_metadata["normalized_meeting_reason"]
                     if appointment_metadata.get("phone_verified"):
                         conv_metadata["phone_verified"] = True
                     if appointment_metadata.get("missing_fields"):
