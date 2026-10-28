@@ -1089,7 +1089,7 @@ class ConversationQAOrchestrator:
                         conv_metadata["phone_verified"] = True
                     pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
                     pipeline_metadata.routing_decision = {
-                        "workflow": appointment_metadata.get("state", "appointment_booking"),
+                        "workflow": "appointment_booking",
                         "deterministic": True
                     }
                     qa_response = QAResponse(
@@ -1120,6 +1120,7 @@ class ConversationQAOrchestrator:
                 or AppointmentBookingService.CANCELLATION_STATUS_PATTERN.search(request.question)
                 or AppointmentBookingService.EXPLICIT_CONTACT_REQUEST_PATTERN.search(request.question)
                 or conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
+                or active_booking is not None
             )
             implicit_match = None if is_blocked_from_booking else AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(request.question)
             if implicit_match:
@@ -1314,12 +1315,51 @@ class ConversationQAOrchestrator:
                 if (
                     is_objection
                     or new_lead_state == LeadIntentState.NOT_INTERESTED
-                    or active_booking is not None
                     or AppointmentBookingService.CANCELLATION_STATUS_PATTERN.search(request.question)
                     or AppointmentBookingService.EXPLICIT_CONTACT_REQUEST_PATTERN.search(request.question)
                 ):
                     # User is objecting, previously declined, checking status, or requesting contact - do NOT trigger booking or confirmation prompt
                     pass
+                elif active_booking is not None:
+                    # User has an active pending booking and intent analyzer detected appointment_booking (e.g. resumption)
+                    booking_turn = await AppointmentBookingService(
+                        self.session
+                    ).handle_chat_turn(
+                        uuid.UUID(conversation_context.conversation_id),
+                        conversation_context.contact_id,
+                        request.question,
+                        initial_details=initial_details,
+                        force_booking_intent=True,
+                        phone_verified=conv_metadata.get("phone_verified", False)
+                    )
+                    if booking_turn is not None:
+                        answer, appointment_metadata = booking_turn
+                        if appointment_metadata.get("phone_verified"):
+                            conv_metadata["phone_verified"] = True
+                        pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
+                        pipeline_metadata.routing_decision = {
+                            "workflow": "appointment_booking",
+                            "deterministic": False
+                        }
+                        qa_response = QAResponse(
+                            answer=answer,
+                            status=QAStatus.SUCCESS,
+                            conversation_id=conversation_id,
+                            session_id=guest_session.session_id,
+                            request_id=request_id,
+                            metadata={
+                                "pipeline_metadata": pipeline_metadata.model_dump(),
+                                "appointment_booking": appointment_metadata
+                            }
+                        )
+                        conv_metadata["unresolved_topic_state"] = {}
+                        await self._persist_conversation(
+                            conversation_id,
+                            request.question,
+                            qa_response.answer,
+                            metadata=conv_metadata
+                        )
+                        return qa_response
                 else:
                     is_explicit_consent = bool(self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question))
                     if is_explicit_consent:
@@ -2576,6 +2616,7 @@ class ConversationQAOrchestrator:
                 or AppointmentBookingService.CANCELLATION_STATUS_PATTERN.search(request.question)
                 or AppointmentBookingService.EXPLICIT_CONTACT_REQUEST_PATTERN.search(request.question)
                 or conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
+                or active_booking is not None
             )
             implicit_match = None if is_blocked_from_booking else AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(request.question)
             if implicit_match:
@@ -2739,12 +2780,47 @@ class ConversationQAOrchestrator:
                 if (
                     is_objection
                     or new_lead_state == LeadIntentState.NOT_INTERESTED
-                    or active_booking is not None
                     or AppointmentBookingService.CANCELLATION_STATUS_PATTERN.search(request.question)
                     or AppointmentBookingService.EXPLICIT_CONTACT_REQUEST_PATTERN.search(request.question)
                 ):
                     # User is objecting, previously declined, checking status, or requesting contact - do NOT trigger booking or confirmation prompt
                     pass
+                elif active_booking is not None:
+                    # User has an active pending booking and intent analyzer detected appointment_booking (e.g. resumption)
+                    booking_turn = await AppointmentBookingService(
+                        self.session
+                    ).handle_chat_turn(
+                        uuid.UUID(conversation_context.conversation_id),
+                        conversation_context.contact_id,
+                        request.question,
+                        initial_details=initial_details,
+                        force_booking_intent=True,
+                        phone_verified=conv_metadata.get("phone_verified", False)
+                    )
+                    if booking_turn is not None:
+                        answer, appointment_metadata = booking_turn
+                        if appointment_metadata.get("phone_verified"):
+                            conv_metadata["phone_verified"] = True
+                        conv_metadata["unresolved_topic_state"] = {}
+                        await self._persist_conversation(
+                            conversation_id,
+                            request.question,
+                            answer,
+                            metadata=conv_metadata
+                        )
+                        yield {"type": "token", "token": answer}
+                        yield {
+                            "type": "done",
+                            "answer": answer,
+                            "status": QAStatus.SUCCESS.value,
+                            "conversation_id": conversation_id,
+                            "session_id": guest_session.session_id,
+                            "request_id": request_id,
+                            "metadata": {
+                                "appointment_booking": appointment_metadata
+                            }
+                        }
+                        return
                 else:
                     is_explicit_consent = bool(self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question))
                     if is_explicit_consent:
