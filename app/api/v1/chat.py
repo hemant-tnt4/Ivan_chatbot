@@ -56,7 +56,8 @@ async def chat(
 
         logger.info(f"Chat request completed: status={result.status.value}, request_id={result.request_id}")
 
-        return result
+        # Return sanitized public response, excluding internal execution telemetry
+        return result.to_public_response()
 
     except ConversationAccessError as e:
         raise HTTPException(
@@ -148,7 +149,7 @@ async def chat_stream(
                 yield f"data: {json.dumps(event)}\n\n"
         except Exception as e:
             logger.exception(f"Error in chat_stream event_generator: {e}")
-            yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
+            yield f"data: {json.dumps({'type': 'error', 'message': 'An error occurred while streaming the response.'})}\n\n"
 
     return StreamingResponse(
         event_generator(),

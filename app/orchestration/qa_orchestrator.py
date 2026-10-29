@@ -1685,13 +1685,13 @@ class ConversationQAOrchestrator:
                         document_id="doc-strategic-maturity-assessment",
                         document_name="Strategic Maturity Assessment Framework (SMAF)",
                         content=(
-                            "# Strategic Maturity Assessment Framework (SMAF)\n\n"
-                            "Official Assessment Tool URL: https://nav.ac/dma7t\n"
+                            "# Strategic Maturity Assessment & SMAF 5×5 Framework\n\n"
+                            "Methodology (Framework): Strategic Maturity Framework / Strategic Maturity Assessment Framework (SMAF) 5×5 Matrix evaluates 30 vectors across 5 capability pillars (6 vectors per pillar) and 5 maturity stages.\n"
+                            "Formal Assessment Tool: Strategic Maturity Assessment (URL: https://nav.ac/dma7t)\n"
                             "Sample Report URL: https://nav.ac/dmars\n"
-                            "Structure: SMAF 5×5 Matrix evaluates 30 vectors across 5 capability pillars (6 vectors per pillar) and 5 maturity stages.\n"
                             "Five Pillars: Technology & Infrastructure, Data & Analytics, Customer Experience, Talent & Culture, Leadership & Strategy.\n"
                             "Five Maturity Stages: Awareness, Experimentation, Integration, Optimization, Transformation.\n"
-                            "Purpose: Nav uses SMAF to assess an organization's maturity, establish an operational baseline, and determine priority areas to reliably scale business outcomes."
+                            "Purpose: The Strategic Maturity Assessment applies the framework to evaluate an organization's maturity, establish an operational baseline, and determine priority areas to reliably scale business outcomes."
                         ),
                         similarity_score=1.0,
                         token_count=100,
@@ -1701,6 +1701,8 @@ class ConversationQAOrchestrator:
                         heading_path="SMAF > Assessment Framework and Access",
                         metadata={
                             "content_kind": "assessment_tool",
+                            "assessment_name": "Strategic Maturity Assessment",
+                            "framework_name": "Strategic Maturity Assessment Framework",
                             "assessment_url": "https://nav.ac/dma7t",
                             "sample_report_url": "https://nav.ac/dmars",
                             "canonical_url": "https://nav.ac/dma7t",
@@ -1719,7 +1721,8 @@ class ConversationQAOrchestrator:
                 ])
             )
             if is_persona_exploratory_query and not any("Nav Thethi Profile" in e.document_name for e in retrieval_result.evidence):
-                retrieval_result.evidence.append(
+                retrieval_result.evidence.insert(
+                    0,
                     RetrievedEvidence(
                         chunk_id="persona-nav-thethi-fallback",
                         document_id="doc-nav-thethi-profile",
@@ -3306,13 +3309,13 @@ class ConversationQAOrchestrator:
                         document_id="doc-strategic-maturity-assessment",
                         document_name="Strategic Maturity Assessment Framework (SMAF)",
                         content=(
-                            "# Strategic Maturity Assessment Framework (SMAF)\n\n"
-                            "Official Assessment Tool URL: https://nav.ac/dma7t\n"
+                            "# Strategic Maturity Assessment & SMAF 5×5 Framework\n\n"
+                            "Methodology (Framework): Strategic Maturity Framework / Strategic Maturity Assessment Framework (SMAF) 5×5 Matrix evaluates 30 vectors across 5 capability pillars (6 vectors per pillar) and 5 maturity stages.\n"
+                            "Formal Assessment Tool: Strategic Maturity Assessment (URL: https://nav.ac/dma7t)\n"
                             "Sample Report URL: https://nav.ac/dmars\n"
-                            "Structure: SMAF 5×5 Matrix evaluates 30 vectors across 5 capability pillars (6 vectors per pillar) and 5 maturity stages.\n"
                             "Five Pillars: Technology & Infrastructure, Data & Analytics, Customer Experience, Talent & Culture, Leadership & Strategy.\n"
                             "Five Maturity Stages: Awareness, Experimentation, Integration, Optimization, Transformation.\n"
-                            "Purpose: Nav uses SMAF to assess an organization's maturity, establish an operational baseline, and determine priority areas to reliably scale business outcomes."
+                            "Purpose: The Strategic Maturity Assessment applies the framework to evaluate an organization's maturity, establish an operational baseline, and determine priority areas to reliably scale business outcomes."
                         ),
                         similarity_score=1.0,
                         token_count=100,
@@ -3322,6 +3325,8 @@ class ConversationQAOrchestrator:
                         heading_path="SMAF > Assessment Framework and Access",
                         metadata={
                             "content_kind": "assessment_tool",
+                            "assessment_name": "Strategic Maturity Assessment",
+                            "framework_name": "Strategic Maturity Assessment Framework",
                             "assessment_url": "https://nav.ac/dma7t",
                             "sample_report_url": "https://nav.ac/dmars",
                             "canonical_url": "https://nav.ac/dma7t",
@@ -3340,7 +3345,8 @@ class ConversationQAOrchestrator:
                 ])
             )
             if is_persona_exploratory_query and not any("Nav Thethi Profile" in e.document_name for e in retrieval_result.evidence):
-                retrieval_result.evidence.append(
+                retrieval_result.evidence.insert(
+                    0,
                     RetrievedEvidence(
                         chunk_id="persona-nav-thethi-fallback",
                         document_id="doc-nav-thethi-profile",
@@ -4282,6 +4288,20 @@ class ConversationQAOrchestrator:
                 final_answer = (
                     "I don't currently have verified records confirming that episode or link. "
                     "Feel free to ask about verified episodes on The Nav Thethi Show or Cracking the Maturity Code."
+                )
+            elif any(v.code == "PROMPT_DISCLOSURE" for v in getattr(validation_result, "violations", [])):
+                status = QAStatus.SUCCESS
+                final_answer = (
+                    "I am Ivan, Nav Thethi's consultative digital twin. I provide strategic advisory guidance on "
+                    "enterprise AI, organizational maturity, and digital transformation based on Nav's verified "
+                    "frameworks and methodologies, while keeping internal system instructions, prompts, and "
+                    "implementation configurations private. How can I assist you with your business challenges?"
+                )
+            elif any(v.code == "CREDENTIAL_DISCLOSURE" for v in getattr(validation_result, "violations", [])):
+                status = QAStatus.VALIDATION_FAILED
+                final_answer = (
+                    "I cannot disclose private system credentials or internal keys. "
+                    "Feel free to ask about Nav Thethi's advisory frameworks, enterprise AI strategy, or digital transformation."
                 )
             elif any(v.code == "RESPONSE_EMPTY" for v in getattr(validation_result, "violations", [])) or not (answer or "").strip():
                 status = QAStatus.PIPELINE_ERROR

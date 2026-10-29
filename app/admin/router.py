@@ -49,6 +49,7 @@ from fastapi import (
     HTTPException,
     Query,
     Request,
+    Response,
     Security,
     UploadFile,
     status,
@@ -260,8 +261,8 @@ async def admin_refresh(
     )
 
 
-@router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
-async def admin_logout(_: AdminUserModel = Depends(_require_admin)) -> None:
+@router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
+async def admin_logout(_: AdminUserModel = Depends(_require_admin)):
     """Stateless logout – client discards local tokens."""
     return None
 
@@ -596,7 +597,7 @@ async def reindex_document(
     )
 
 
-@router.delete("/kb/documents/{doc_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/kb/documents/{doc_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
 async def delete_document(
     doc_id: uuid.UUID,
     user: AdminUserModel = Depends(_require_admin_role),
@@ -666,7 +667,7 @@ async def list_chunks(
     )
 
 
-@router.put("/kb/chunks/{chunk_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.put("/kb/chunks/{chunk_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
 async def update_chunk(
     chunk_id: uuid.UUID,
     body: ChunkUpdateRequest,
@@ -690,7 +691,7 @@ async def update_chunk(
     logger.info(f"Admin '{user.username}' updated chunk {chunk_id}")
 
 
-@router.delete("/kb/chunks/{chunk_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/kb/chunks/{chunk_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
 async def delete_chunk(
     chunk_id: uuid.UUID,
     user: AdminUserModel = Depends(_require_admin_role),
@@ -1115,7 +1116,7 @@ async def create_admin_user(
     )
 
 
-@router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
 async def delete_admin_user(
     user_id: uuid.UUID,
     acting_user: AdminUserModel = Depends(_require_admin_role),
@@ -1142,7 +1143,7 @@ async def delete_admin_user(
     )
 
 
-@router.post("/users/change-password", status_code=status.HTTP_204_NO_CONTENT)
+@router.post("/users/change-password", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
 async def change_password(
     body: AdminChangePasswordRequest,
     user: AdminUserModel = Depends(_require_admin),

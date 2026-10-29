@@ -59,19 +59,34 @@ async def chat_with_conversation_ai(
 # Bot Management (Multiple Bots, Tone, Instructions, Modes)
 # ============================================================================
 
-@router.get("/bots", response_model=List[BotConfiguration])
+@router.get(
+    "/bots",
+    response_model=List[BotConfiguration],
+    dependencies=[Security(require_api_key)]
+)
 async def list_bots():
     """Returns all configured AI bots."""
     return bot_manager.list_bots()
 
 
-@router.get("/bots/{bot_id}", response_model=BotConfiguration)
+@router.get(
+    "/bots/{bot_id}",
+    response_model=BotConfiguration,
+    dependencies=[Security(require_api_key)]
+)
 async def get_bot(bot_id: str):
     """Retrieves specific bot settings."""
-    return bot_manager.get_bot(bot_id)
+    bot = bot_manager.get_bot(bot_id)
+    if not bot:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Bot '{bot_id}' not found.")
+    return bot
 
 
-@router.post("/bots", response_model=BotConfiguration)
+@router.post(
+    "/bots",
+    response_model=BotConfiguration,
+    dependencies=[Security(require_api_key)]
+)
 async def save_bot(bot: BotConfiguration):
     """Creates or updates an AI bot configuration."""
     return bot_manager.save_bot(bot)
@@ -81,18 +96,26 @@ async def save_bot(bot: BotConfiguration):
 # Lead Qualification & Custom Fields
 # ============================================================================
 
-@router.get("/leads", response_model=List[LeadProfile])
+@router.get(
+    "/leads",
+    response_model=List[LeadProfile],
+    dependencies=[Security(require_api_key)]
+)
 async def list_leads():
     """Lists all captured leads and qualification metrics."""
     return list(lead_service.list_leads().values())
 
 
-@router.get("/leads/{lead_id}", response_model=LeadProfile)
+@router.get(
+    "/leads/{lead_id}",
+    response_model=LeadProfile,
+    dependencies=[Security(require_api_key)]
+)
 async def get_lead(lead_id: str):
     """Retrieves lead profile by ID."""
     lead = lead_service.get_lead(lead_id)
     if not lead:
-        raise HTTPException(status_code=404, detail=f"Lead '{lead_id}' not found.")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Lead '{lead_id}' not found.")
     return lead
 
 
@@ -100,9 +123,16 @@ class CustomFieldsUpdate(BaseModel):
     fields: Dict[str, Any] = Field(..., description="Key-value custom fields to attach")
 
 
-@router.post("/leads/{lead_id}/custom-fields", response_model=LeadProfile)
+@router.post(
+    "/leads/{lead_id}/custom-fields",
+    response_model=LeadProfile,
+    dependencies=[Security(require_api_key)]
+)
 async def update_lead_custom_fields(lead_id: str, payload: CustomFieldsUpdate):
     """Updates dynamic custom fields for a lead."""
+    lead = lead_service.get_lead(lead_id)
+    if not lead:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Lead '{lead_id}' not found.")
     return lead_service.update_custom_fields(lead_id, payload.fields)
 
 
@@ -164,7 +194,10 @@ class HandoffResumeRequest(BaseModel):
     sender_id: str
 
 
-@router.post("/handoff/resume")
+@router.post(
+    "/handoff/resume",
+    dependencies=[Security(require_api_key)]
+)
 async def resume_ai_after_handoff(req: HandoffResumeRequest):
     """Resumes AI answering after human agent concludes conversation."""
     handoff_service.resume_ai(req.sender_id)
@@ -175,7 +208,10 @@ async def resume_ai_after_handoff(req: HandoffResumeRequest):
 # Conversation Flows & Conditional Logic
 # ============================================================================
 
-@router.get("/flows")
+@router.get(
+    "/flows",
+    dependencies=[Security(require_api_key)]
+)
 async def get_conversation_flows():
     """Returns configured conversation flow builders."""
     return flow_engine.list_flows()
@@ -185,13 +221,19 @@ async def get_conversation_flows():
 # Analytics, Activity Logs & Summaries
 # ============================================================================
 
-@router.get("/analytics")
+@router.get(
+    "/analytics",
+    dependencies=[Security(require_api_key)]
+)
 async def get_ai_analytics():
     """Returns conversation AI metrics, latency, and channel breakdown."""
     return analytics_service.get_analytics()
 
 
-@router.get("/logs")
+@router.get(
+    "/logs",
+    dependencies=[Security(require_api_key)]
+)
 async def get_activity_logs(limit: int = 50):
     """Returns recent AI activity logs."""
     return analytics_service.list_logs(limit=limit)
@@ -235,7 +277,11 @@ class BotTestRequest(BaseModel):
     channel: ChannelType = ChannelType.WEBCHAT
 
 
-@router.post("/test-bot", response_model=GHLMessageResponse)
+@router.post(
+    "/test-bot",
+    response_model=GHLMessageResponse,
+    dependencies=[Security(require_api_key)]
+)
 async def test_bot_sandbox(req: BotTestRequest):
     """
     Interactive testing sandbox allowing bot creators to simulate and verify

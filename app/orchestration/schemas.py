@@ -85,6 +85,28 @@ class QAResponse(BaseModel):
         """Check if validation produced a warning."""
         return self.status == QAStatus.VALIDATION_WARNING
 
+    def to_public_response(self) -> "QAResponse":
+        """
+        Return a safe public projection of the response.
+
+        Strips internal execution telemetry (pipeline_metadata, model names,
+        token economics, routing traces, and validator internals) from public exposure
+        while preserving all user-facing fields and frontend contract properties.
+        """
+        public_meta = {
+            k: v for k, v in (self.metadata or {}).items()
+            if k != "pipeline_metadata"
+        }
+        return QAResponse(
+            answer=self.answer,
+            status=self.status,
+            conversation_id=self.conversation_id,
+            session_id=self.session_id,
+            validation_status=self.validation_status,
+            request_id=self.request_id,
+            metadata=public_meta
+        )
+
 
 class QAPipelineMetadata(BaseModel):
     """

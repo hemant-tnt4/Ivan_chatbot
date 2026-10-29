@@ -70,6 +70,41 @@ class GroundingValidator(BaseValidator):
         "http://youtube.com/@maturitycode",
     }
 
+    # Canonical approved project acronym expansions (verified against knowledge base & prompt)
+    CANONICAL_ACRONYM_EXPANSIONS = {
+        "SMAF": {
+            "strategic maturity assessment framework",
+            "strategic maturity assessment framework 5x5",
+            "strategic maturity assessment framework 5×5",
+            "strategic maturity framework",
+            "strategic maturity framework 5x5",
+            "strategic maturity framework 5×5",
+            "strategic maturity assessment",
+            "strategic maturity assessment 5x5",
+            "strategic maturity assessment 5×5",
+        },
+        "TNT4": {
+            "tnt4 inc",
+            "tnt4",
+            "tnt 4",
+            "tnt 4 inc"
+        },
+        "CX": {
+            "customer experience",
+            "full-stack customer experience"
+        },
+        "ROI": {
+            "return on investment"
+        },
+        "CAC": {
+            "customer acquisition cost"
+        },
+        "LTV": {
+            "lifetime value",
+            "customer lifetime value"
+        }
+    }
+
     def __init__(self):
         """Initialize the grounding validator."""
         super().__init__(name="grounding_validator")
@@ -115,6 +150,14 @@ class GroundingValidator(BaseValidator):
 
             participation_violations = self._validate_event_participation_claims(response)
             violations.extend(participation_violations)
+
+            acronym_violations = self._validate_acronym_expansions(response, evidence)
+            for msg in acronym_violations:
+                violations.append(self._add_violation(
+                    code="UNSUPPORTED_ACRONYM_EXPANSION",
+                    message=msg,
+                    severity=ValidationSeverity.ERROR
+                ))
 
             if is_kb_specific and not is_abstention:
                 violations.append(self._add_violation(
@@ -624,9 +667,6 @@ class GroundingValidator(BaseValidator):
         an unsupported expansion.
         """
         violations = []
-        if not evidence:
-            return violations
-
         response_pairs = []
         # Pattern 1: ACRONYM (Expansion) e.g. "SMAF (Social Media Architecture Framework)"
         for m in re.finditer(r"\b([A-Z]{2,10})\s*\(([A-Za-z\s–—\-]+)\)", response):
@@ -653,10 +693,16 @@ class GroundingValidator(BaseValidator):
 
         for acronym, resp_expansion in response_pairs:
             resp_expansion_clean = re.sub(r"\s+", " ", resp_expansion).strip()
+            clean_expansion = re.sub(r"^(?:the|a|an)\s+", "", resp_expansion_clean, flags=re.IGNORECASE).strip()
             # Check if resp_expansion matches acronym initials
-            words = [w for w in resp_expansion_clean.split() if w and w[0].isalpha()]
+            words = [w for w in clean_expansion.split() if w and w[0].isalpha()]
             initials = "".join(w[0].upper() for w in words)
             if initials != acronym and acronym not in initials:
+                continue
+
+            # Phase 8: Verify against approved canonical project acronym expansions (e.g. SMAF, TNT4, CX)
+            canonical_approved = self.CANONICAL_ACRONYM_EXPANSIONS.get(acronym.upper(), set())
+            if resp_expansion_clean.lower() in canonical_approved or clean_expansion.lower() in canonical_approved:
                 continue
 
             # Does evidence establish an expansion for this acronym?
@@ -664,13 +710,20 @@ class GroundingValidator(BaseValidator):
             ev_pattern2 = re.compile(rf"\b{re.escape(acronym)}\s*\(([A-Za-z\s–—\-]+)\)")
 
             ev_matches = ev_pattern1.findall(evidence_text) + ev_pattern2.findall(evidence_text)
-            if not ev_matches:
+            established_expansions = [re.sub(r"\s+", " ", e).strip() for e in ev_matches]
+            if not established_expansions and canonical_approved:
+                # If no evidence was retrieved, compare against canonical approved definitions
+                established_expansions = [next(iter(canonical_approved)).title()]
+
+            if not established_expansions:
                 continue
 
-            established_expansions = [re.sub(r"\s+", " ", e).strip() for e in ev_matches]
             # Check if resp_expansion matches any established expansion or is present in evidence
             supported = any(
-                resp_expansion_clean.lower() == est.lower() or resp_expansion_clean.lower() in evidence_text.lower()
+                resp_expansion_clean.lower() == est.lower()
+                or clean_expansion.lower() == est.lower()
+                or resp_expansion_clean.lower() in evidence_text.lower()
+                or clean_expansion.lower() in evidence_text.lower()
                 for est in established_expansions
             )
 
