@@ -31,13 +31,20 @@ async def lifespan(app: FastAPI):
     logger.info("Shutting down application...")
 
 
-app = FastAPI(
-    title=settings.PROJECT_NAME,
-    version="0.1.0",
-    lifespan=lifespan,
-    docs_url="/docs",
-    redoc_url="/redoc"
-)
+def create_app() -> FastAPI:
+    """Create and configure the FastAPI application instance."""
+    is_production = settings.ENVIRONMENT == "production"
+    return FastAPI(
+        title=settings.PROJECT_NAME,
+        version="0.1.0",
+        lifespan=lifespan,
+        docs_url=None if is_production else "/docs",
+        redoc_url=None if is_production else "/redoc",
+        openapi_url=None if is_production else "/openapi.json"
+    )
+
+
+app = create_app()
 
 # CORS Middleware
 app.add_middleware(

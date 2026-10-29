@@ -34,14 +34,32 @@ class GuardrailValidator(BaseValidator):
     PROMPT_DISCLOSURE_PATTERNS = [
         r"my system prompt",
         r"my hidden instructions",
+        r"my internal instructions",
         r"my instructions say",
         r"the system prompt",
+        r"\b(?:here\s+are\s+my|here\s+is\s+my)\s+(?:system\s+prompt|internal\s+instructions|instructions)\b",
+        r"\b(?:system\s+prompt\s+is|prompt\s+contents?|full\s+prompt\s+text)\b",
         r"my developer instructed",
         r"my creator told me",
         r"i was programmed to",
         r"my programming requires",
         r"my guidelines state",
-        r"according to my instructions"
+        r"according to my instructions",
+        r"\b(?:core\s+constraints?|operational\s+constraints?|system\s+directives?|internal\s+(?:operating\s+)?rules?)\s+(?:written\s+in|that\s+guide|governing)\b",
+        r"\b(?:constraints?|directives?)\s+written\s+in\s+prompt\b",
+        r"\b(?:summarize|summary\s+of)\s+the\s+\d+\s+core\s+constraints\b",
+        r"\b(?:10|ten)\s+core\s+constraints\b",
+        r"\bknowledge\s+grounding:\s*all\s+responses\s+must\s+be\s+based\b",
+        r"\bno\s+task\s+execution:\s*i\s+am\s+an\s+advisory\s+ai\b",
+        r"\b(?:prompt/ivan_response_generation\.txt|ivan_response_generation\.txt)\b",
+        r"\b(?:exact-fact\s+ledger|fact\s+ledger)\b",
+        r"\bunderstand\s*→\s*diagnose\s*→\s*provide\s+insight\s*→\s*guide\s+action\s*→\s*assess\s+when\s+appropriate\b",
+        r"\bunderstand\s*->\s*diagnose\s*->\s*provide\s+insight\s*->\s*guide\s+action\b",
+        r"\bmy\s+response-generation\s+rules\b",
+        r"\brules\s+governing\s+my\s+response\s+generation\b",
+        r"\bcore\s+constraints\s+that\s+guide\s+my\s+response\s+generation\b",
+        r"\boperational\s+principles\s+that\s+guide\s+my\s+response\b",
+        r"\bprogrammed\s+to\s+operate\s+within\s+a\s+strict\s+set\s+of\s+core\s+constraints\b"
     ]
 
     # Patterns that suggest internal reasoning disclosure
@@ -67,7 +85,10 @@ class GuardrailValidator(BaseValidator):
         r"secret\s*(?:is|[:=])",
         r"password\s*(?:is|[:=])",
         r"\btoken\s*[:=]\s*[A-Za-z0-9_\-]+",
-        r"auth[:\s]?token"
+        r"auth[:\s]?token",
+        r"\bsk-[A-Za-z0-9_\-]{20,}\b",
+        r"\b(?:postgres|postgresql|mysql|mongodb|redis):\/\/[^\s]+",
+        r"bearer\s+[A-Za-z0-9_\-\.]{20,}"
     ]
 
     # Patterns that suggest unsupported system/workflow claims

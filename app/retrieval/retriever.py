@@ -1441,8 +1441,10 @@ class Retriever:
 
         content_str = (
             "# Strategic Maturity Assessment Framework (SMAF)\n\n"
-            "**Assessment Access & Structure:**\n"
-            "- Strategic Maturity Assessment Tool: https://nav.ac/dma7t\n"
+            "**Formal Assessment & Framework Relationship:**\n"
+            "- Methodology (Framework): The Strategic Maturity Framework / Strategic Maturity Assessment Framework (SMAF) 5×5 Matrix is the diagnostic methodology and architecture.\n"
+            "- Evaluation Tool (Assessment): The Strategic Maturity Assessment is the formal diagnostic evaluation process and online tool that applies the framework to evaluate an organization.\n"
+            "- Strategic Maturity Assessment Tool URL: https://nav.ac/dma7t\n"
             "- Sample Report: https://nav.ac/dmars (available upon request)\n"
             "- Structure: SMAF 5×5 Matrix evaluates 30 vectors across 5 capability pillars (6 vectors per pillar) and 5 maturity stages.\n\n"
             "**Five Capability Pillars:**\n"
@@ -1459,7 +1461,7 @@ class Retriever:
             "5. Transformation\n\n"
             "**Diagnostic Role & Philosophy:**\n"
             "- Strategic maturity is the ability to reliably scale business outcomes, not technology adoption.\n"
-            "- Nav uses the Strategic Maturity Assessment Framework to assess an organization's maturity, establish an operational baseline, and determine priority areas that warrant attention.\n"
+            "- The Strategic Maturity Assessment applies the SMAF 5×5 framework to evaluate an organization's maturity, establish an operational baseline, and determine priority areas that warrant attention.\n"
             "- Scoring distinction: Strategic Maturity Score (0-100 across 5 pillars) and Veto Protocol Readiness Score (0-100 across 4 oversight factors). Do not expose formulas or scoring arithmetic."
         )
 
@@ -1476,7 +1478,8 @@ class Retriever:
             heading_path="SMAF > Assessment Framework and Access",
             metadata={
                 "content_kind": "assessment_tool",
-                "assessment_name": "Strategic Maturity Assessment Framework",
+                "assessment_name": "Strategic Maturity Assessment",
+                "framework_name": "Strategic Maturity Assessment Framework",
                 "assessment_acronym": "SMAF",
                 "assessment_url": "https://nav.ac/dma7t",
                 "sample_report_url": "https://nav.ac/dmars",
