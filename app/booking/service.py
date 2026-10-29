@@ -390,6 +390,37 @@ class AppointmentBookingService:
             return None
         return clean
 
+    # Bare action verbs that may appear at the start of an extracted meeting reason
+    _BARE_VERB_PATTERN = re.compile(
+        r"^(integrate|implement|deploy|adopt|use|leverage|explore|build|develop|"
+        r"improve|scale|optimise|optimize|transform|automate|streamline|"
+        r"establish|create|design|migrate|modernise|modernize|restructure|"
+        r"consolidate|align|evaluate|assess|review|reduce|increase|drive)(\b.*)",
+        re.IGNORECASE
+    )
+
+    @classmethod
+    def _as_gerund_phrase(cls, text: str) -> str:
+        """Convert a bare-infinitive verb phrase to its gerund form for natural sentence composition.
+        e.g. 'integrate AI into our CX department' → 'integrating AI into our CX department'
+        If text does not start with a known bare verb, it is returned unchanged.
+        """
+        m = cls._BARE_VERB_PATTERN.match(text)
+        if not m:
+            return text
+        verb = m.group(1)
+        rest = m.group(2)  # everything after the verb (may be empty or start with space)
+        # Build gerund: drop trailing 'e' before adding 'ing' (integrate→integrating, use→using)
+        # but keep 'e' when verb ends in 'ee', 'oe', or 'ye' (none in our list, safe to ignore)
+        if verb.endswith("e") and not verb.endswith("ee"):
+            gerund = verb[:-1] + "ing"
+        else:
+            gerund = verb + "ing"
+        # Preserve original casing of the first letter
+        if verb[0].isupper():
+            gerund = gerund[0].upper() + gerund[1:]
+        return gerund + rest
+
     @classmethod
     def _format_meeting_intro(cls, reason: Optional[str], missing_fields: Optional[list[str]] = None) -> str:
         """Format the opening booking intro sentence naturally with the normalized meeting reason."""
@@ -425,7 +456,8 @@ class AppointmentBookingService:
             body = re.sub(r"^discuss\s+", "", clean, flags=re.IGNORECASE)
             return f"Of course. To arrange a meeting with Nav to discuss {body}, I'll need a few details: {needed_str}. "
         else:
-            return f"Of course. To arrange a meeting with Nav regarding {clean}, I'll need a few details: {needed_str}. "
+            display = cls._as_gerund_phrase(clean)
+            return f"Of course. To arrange a meeting with Nav regarding {display}, I'll need a few details: {needed_str}. "
 
     @classmethod
     def _format_meeting_context(cls, reason: Optional[str]) -> str:
@@ -442,7 +474,8 @@ class AppointmentBookingService:
         elif re.match(r"^discuss\b", clean, re.IGNORECASE):
             topic = re.sub(r'^discuss\s+', '', clean, flags=re.IGNORECASE)
             return f" to discuss {topic}"
-        return f" regarding {clean}"
+        display = cls._as_gerund_phrase(clean)
+        return f" regarding {display}"
 
     @classmethod
     def is_pure_contact_request(cls, message: str) -> bool:
