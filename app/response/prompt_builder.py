@@ -382,8 +382,8 @@ class ResponsePromptBuilder:
             f"- NEVER invent event titles, dates, discussion topics, panelists, registration processes, curated C-suite restrictions, or seat reservations.\n"
             f"- NEVER advise the user to contact Nav on LinkedIn or anywhere else to 'secure a seat' or register for an unverified event.\n"
             f"- NEVER invent phantom or additional episodes for a guest (e.g., claiming a guest appeared in Episode 30 when records only show Episode 28).\n"
-            f"- NEVER duplicate or reuse the same YouTube video URL across different episode numbers or titles. Every URL must strictly match the single exact episode verified in retrieved evidence.\n"
-            f"- NEVER cite the channel teaser/trailer ('https://www.youtube.com/watch?v=5SCFlMpBbPQ') as a watch link for any episode, webinar, or live audit session. For Webinar 1 ('State of Strategic Maturity'), the verified recording URL is strictly 'https://www.youtube.com/watch?v=Q1NoprQy21A'."
+            f"- NEVER cite the channel teaser/trailer ('https://www.youtube.com/watch?v=5SCFlMpBbPQ') as a watch link for any episode, webinar, or webinar session. For Webinar 1 ('State of Strategic Maturity'), the verified recording URL is strictly 'https://www.youtube.com/watch?v=Q1NoprQy21A'.\n"
+            f"- TERMINOLOGY RULE: NEVER use the phrase 'live audit session' or 'live audit sessions'. In place of that, always use 'webinar session' or 'webinar sessions'."
         )
 
         # Retrieved Evidence with security boundary

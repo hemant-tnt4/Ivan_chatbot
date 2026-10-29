@@ -540,3 +540,54 @@ async def test_test_7_streaming_and_non_streaming_consistency(prompt_builder, st
     async for token in generator.stream(request):
         streamed_collected.append(token)
     assert "".join(streamed_collected) == full_response
+
+
+def test_terminology_normalization_live_audit_to_webinar_session():
+    """Verify that 'live audit session(s)' is deterministically replaced with 'webinar session(s)'."""
+    sample_text = (
+        'CTMC refers to "Cracking the MATURITY Code," a podcast series hosted on YouTube. '
+        'This series features deep-dive conversations and executive live audit sessions exploring organizational maturity and AI transformation.\n'
+        'You can find "Cracking the MATURITY Code" on YouTube here: [Maturity Code on YouTube](https://www.youtube.com/@MaturityCode/).'
+    )
+    sanitized = ConversationQAOrchestrator._sanitize_response_text(sample_text)
+    assert "live audit session" not in sanitized.lower()
+    assert "executive webinar sessions" in sanitized
+    assert (
+        sanitized == (
+            'CTMC refers to "Cracking the MATURITY Code," a podcast series hosted on YouTube. '
+            'This series features deep-dive conversations and executive webinar sessions exploring organizational maturity and AI transformation.\n'
+            'You can find "Cracking the MATURITY Code" on YouTube here: [Maturity Code on YouTube](https://www.youtube.com/@MaturityCode/).'
+        )
+    )
+
+    # Singular form
+    single_text = "Nav convened the inaugural live audit session on June 22, 2026."
+    sanitized_single = ConversationQAOrchestrator._sanitize_response_text(single_text)
+    assert "inaugural webinar session" in sanitized_single
+
+    # Title case
+    title_text = "The State of Strategic Maturity was the first Live Audit Session."
+    sanitized_title = ConversationQAOrchestrator._sanitize_response_text(title_text)
+    assert "Webinar Session" in sanitized_title
+
+
+def test_prompt_contains_no_live_audit_session_and_has_terminology_rule(canonical_prompt):
+    """Verify that prompt instructions strictly enforce webinar session terminology and avoid live audit session outside prohibition."""
+    # The only occurrence should be in the strict negative rule prohibiting the phrase
+    assert 'NEVER use the phrase "live audit session"' in canonical_prompt
+    assert "webinar session" in canonical_prompt.lower()
+    # Ensure descriptions of channels and webinars use webinar session
+    assert "dedicated channel for executive webinar sessions" in canonical_prompt
+    assert "Inaugural webinar session" in canonical_prompt
+
+
+def test_prompt_builder_includes_terminology_rule(prompt_builder):
+    """Verify that prompt builder injects the terminology prohibition into runtime LLM prompts."""
+    req = ResponseGenerationRequest(
+        current_user_message="what about CTMC?",
+        intent_result=IntentResult(query="what about CTMC?", intent_type=IntentType.COMPANY, confidence=1.0)
+    )
+    messages = prompt_builder.build(req)
+    combined_content = " ".join(m.content for m in messages)
+    assert "TERMINOLOGY RULE: NEVER use the phrase 'live audit session'" in combined_content
+

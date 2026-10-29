@@ -650,7 +650,7 @@ class Retriever:
             "1. **[The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow)** (@TheNavThethiShow):\n"
             "   - Dedicated to full podcast episodes, executive interviews, and guest discussions exploring C-suite realities and AI transformation.\n\n"
             "2. **[Maturity Code on YouTube](https://www.youtube.com/@MaturityCode/)** (@MaturityCode):\n"
-            "   - Corporate media property of TNT4 dedicated to executive webinars, live audit sessions (*The State of Strategic Maturity*), and the *Cracking the Maturity Code* (CTMC) series.\n"
+            "   - Corporate media property of TNT4 dedicated to executive webinars, webinar sessions (*The State of Strategic Maturity*), and the *Cracking the Maturity Code* (CTMC) series.\n"
         )
 
         return RetrievedEvidence(
@@ -1162,12 +1162,12 @@ class Retriever:
                     "# The Biggest Crack in the AI Business Case Has Finally Arrived | State of Strategic Maturity | W1\n"
                     "Channel: Cracking the Maturity Code with Nav Thethi\n"
                     "Series: Cracking the Maturity Code Webinars\n"
-                    "Webinar: Webinar 1 (Inaugural live audit session: The State of Strategic Maturity)\n"
+                    "Webinar: Webinar 1 (Inaugural webinar session: The State of Strategic Maturity)\n"
                     "Held Date: June 22, 2026 (Upload Date: August 3, 2026)\n"
                     "Host: Nav Thethi\n"
                     "Panelists: Antonio Nieto-Rodriguez (The Executioner), Scott Brinker (The Architect), Bill Schmarzo (The Economist), Nav Thethi\n"
                     "Direct Watch URL: https://www.youtube.com/watch?v=Q1NoprQy21A\n"
-                    "Summary: The inaugural live audit session convened by Nav Thethi evaluating the state of strategic maturity, "
+                    "Summary: The inaugural webinar session convened by Nav Thethi evaluating the state of strategic maturity, "
                     "identifying the biggest cracks in the AI business case, MarTech stack overcomplexity, and project failure rates."
                 )
                 ev.metadata = meta
@@ -1315,7 +1315,7 @@ class Retriever:
                 from app.core.clock import get_current_datetime
                 now = get_current_datetime()
                 if "June 22, 2026" in chunk.content or "State of Strategic Maturity" in chunk.content or "State of Strategic Maturity" in (chunk.heading_path or ""):
-                    meta["event_title"] = meta.get("event_title") or "Collision of Titans for a live audit session: The State of Strategic Maturity"
+                    meta["event_title"] = meta.get("event_title") or "Collision of Titans webinar session: The State of Strategic Maturity"
                     meta["event_date"] = meta.get("event_date") or "2026-06-22"
                     meta["event_date_formatted"] = "June 22, 2026"
                     meta["event_status"] = "past" if now.date() >= datetime(2026, 6, 22, tzinfo=timezone.utc).date() else "upcoming"

@@ -1057,8 +1057,7 @@ class AppointmentBookingService:
             else:
                 declined_detail = "your email or phone number"
 
-            topic_str = booking.issue or ""
-            topic_ctx = f" to discuss {topic_str}" if topic_str else (issue_ctx or "")
+            topic_ctx = issue_ctx  # already formatted by _format_meeting_context above
             return (
                 f"I completely understand. If you'd prefer not to share your personal details here, "
                 f"you can contact Nav directly at **{self.NAV_DIRECT_EMAIL}**{topic_ctx}. "

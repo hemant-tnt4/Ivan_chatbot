@@ -2,7 +2,7 @@
 
 Supports official channels:
 1) The Nav Thethi Show (@TheNavThethiShow) — podcasts, interviews, and episodes.
-2) Maturity Code (@MaturityCode) — executive webinars, live audit sessions, and video discourse.
+2) Maturity Code (@MaturityCode) — executive webinars, webinar sessions, and video discourse.
 """
 
 import asyncio
@@ -1085,7 +1085,7 @@ class YouTubeService:
                 title="Maturity Code",
                 handle=self.secondary_channel_handle,
                 uploads_playlist_id="",
-                description="Corporate media property of TNT4. Host for executive live audit sessions, webinars, and Cracking the Maturity Code."
+                description="Corporate media property of TNT4. Host for executive webinar sessions, webinars, and Cracking the Maturity Code."
             )
         channels.append(c2)
         return channels

@@ -3527,6 +3527,9 @@ class ConversationQAOrchestrator:
                         recent_msgs
                     )
 
+                # Sanitize response text before streaming
+                full_response = self._sanitize_response_text(full_response)
+
                 # Emit validated tokens
                 yield {"type": "token", "token": full_response}
 
@@ -4324,6 +4327,32 @@ class ConversationQAOrchestrator:
             return text
         cleaned = cls._ROBOTIC_OPENER_PATTERN.sub("", text).strip()
         cleaned = cls._UNSUPPORTED_ATTRIBUTION_PATTERN.sub("", cleaned).strip()
+
+        # Terminology normalization: replace "live audit session(s)" with "webinar session(s)"
+        def _replace_live_audit(match: re.Match) -> str:
+            val = match.group(0)
+            prefix = ""
+            if re.match(r"^executive\s+", val, re.IGNORECASE):
+                prefix = val[: val.index(" ") + 1]
+                val = val[len(prefix) :]
+
+            is_plural = val.lower().endswith("s")
+
+            if val.isupper():
+                base = "WEBINAR SESSIONS" if is_plural else "WEBINAR SESSION"
+            elif val.istitle() or val[0].isupper():
+                base = "Webinar Sessions" if is_plural else "Webinar Session"
+            else:
+                base = "webinar sessions" if is_plural else "webinar session"
+            return prefix + base
+
+        cleaned = re.sub(
+            r"\b(?:executive\s+)?live\s+audit\s+sessions?\b",
+            _replace_live_audit,
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+
         # Capitalise first letter if the substitution left a lower-case start
         if cleaned and not cleaned[0].isupper() and (text[0].isupper() or len(text) > 0):
             cleaned = cleaned[0].upper() + cleaned[1:]
