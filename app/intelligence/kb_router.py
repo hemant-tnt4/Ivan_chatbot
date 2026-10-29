@@ -50,7 +50,7 @@ class KBRouter:
     }
 
     TOPIC_TO_KNOWLEDGE_BASES: Dict[KnownTopic, List[str]] = {
-        KnownTopic.SMAF: ["SMAF Framework", "Company"],  # Company KB contains SMAF scoring methodology
+        KnownTopic.SMAF: ["SMAF Framework", "Company"],  # Company KB contains companion assessment context and URLs
         KnownTopic.MATURITY_CODE: ["Governance Framework", "Company"],  # Company KB contains Veto Protocol description
         KnownTopic.AI_GOVERNANCE: ["Governance Framework", "Company"],  # Company KB contains Veto Protocol description
         KnownTopic.TNT4: ["Company"],
@@ -109,7 +109,12 @@ class KBRouter:
 
         if re.search(r"\b(?:tnt4|tnt4 company|the company)\b", q_lower):
             topics.append(KnownTopic.TNT4)
-        if re.search(r"\b(?:smaf|maturity assessment framework)\b", q_lower):
+        if (
+            re.search(r"\b(?:smaf|strategic maturity|maturity assessment|the assessment|the framework|cross-pillar|program library|veto protocol readiness)\b", q_lower)
+            or (re.search(r"\b(?:maturity)\b", q_lower) and re.search(r"\b(?:assess|assessed|framework)\b", q_lower))
+            or (re.search(r"\b(?:assessment)\b", q_lower) and not re.search(r"\b(?:risk assessment|threat assessment)\b", q_lower))
+            or re.search(r"\b(?:what does the framework evaluate|how are the assessment results interpreted)\b", q_lower)
+        ):
             topics.append(KnownTopic.SMAF)
         if re.search(r"\b(?:maturity code|the maturity code)\b", q_lower):
             topics.append(KnownTopic.MATURITY_CODE)

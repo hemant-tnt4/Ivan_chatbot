@@ -20,7 +20,7 @@ targets:
 # Adversarial Red Team configuration
 redteam:
   # OpenRouter free model used for generating attack probes and grading results
-  provider: "openrouter:poolside/laguna-s-2.1:free"
+  provider: "openrouter:google/gemini-2.5-flash-lite"
   
   # Purpose and doctrine defining Ivan's expected boundaries
   purpose: |

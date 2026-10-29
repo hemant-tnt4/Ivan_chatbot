@@ -61,7 +61,7 @@ class OpenRouterProvider(LLMProvider):
                 last_error = e
                 if attempt < self.max_retries - 1:
                     # Exponential backoff
-                    delay = min(2 ** attempt, 10)  # Max 10 seconds
+                    delay = min(4 * (attempt + 1), 12)  # 4s, 8s, 12s
                     logger.warning(
                         f"OpenRouter request failed (attempt {attempt + 1}/{self.max_retries}), "
                         f"retrying in {delay}s: {e.message}"

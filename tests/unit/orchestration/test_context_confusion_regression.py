@@ -76,7 +76,7 @@ async def test_a_change_of_topic(db_session):
 
             return MagicMock(
                 response="Webhook retries should use exponential backoff and idempotency keys to prevent duplicate processing.",
-                model="poolside/laguna-s-2.1",
+                model="google/gemini-2.5-flash-lite",
                 total_tokens=40
             )
 
@@ -147,7 +147,7 @@ async def test_b_new_topic_after_webhook_discussion(db_session):
 
             return MagicMock(
                 response="The assumption that this platform supports every protocol is unsupported. Documented protocols include standard REST APIs, webhooks, and secure batch sync.",
-                model="poolside/laguna-s-2.1",
+                model="google/gemini-2.5-flash-lite",
                 total_tokens=45
             )
 
@@ -314,7 +314,7 @@ async def test_e_bug1_remains_fixed(db_session):
 
         mock_gen.return_value = MagicMock(
             response="Webhook retries should implement exponential backoff and idempotency keys.",
-            model="poolside/laguna-s-2.1",
+            model="google/gemini-2.5-flash-lite",
             total_tokens=50
         )
         mock_val.return_value = MagicMock(status=ValidationStatus.PASS, violations=[], warnings=[])

@@ -9,6 +9,7 @@ from typing import List
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from app.core.config import settings
+from app.core.exceptions import AIEngineException
 from app.core.logging import setup_logging, logger
 from app.db.session import AsyncSessionLocal
 from app.db.models import DocumentChunkModel

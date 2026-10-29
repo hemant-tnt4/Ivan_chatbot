@@ -20,6 +20,11 @@ Unified knowledge for the Strategic Maturity Assessment Framework (SMAF) 5×5, c
 4. Optimization
 5. Transformation
 
+**Assessment access and structure**
+- Strategic Maturity Assessment Tool: https://nav.ac/dma7t
+- Sample Report - Strategic Maturity Assessment: https://nav.ac/dmars
+- Structure: SMAF 5×5 Matrix evaluates 30 vectors across 5 pillars (6 vectors per pillar) and 5 maturity stages.
+
 > **Source boundary:** This file consolidates only the supplied source files. No external facts or new claims have been added. Where a supplied source marks information as `[UNK]`, it remains unknown. The supplied files did not include a separate Customer Experience source in this upload, so no Customer Experience-specific material has been invented or substituted.
 
 ## Pillar: Technology & Infrastructure

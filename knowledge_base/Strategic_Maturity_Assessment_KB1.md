@@ -30,6 +30,11 @@ Assessment interpretation must align with at least one of:
 3. **Operational Efficiency**
 4. **Customer Experience**
 
+### Official Assessment Tool & Verified Links
+- **Strategic Maturity Assessment Tool:** [Strategic Maturity Assessment](https://nav.ac/dma7t)
+- **Sample Report - Strategic Maturity Assessment:** [Sample Report](https://nav.ac/dmars)
+- **Structure:** SMAF 5×5 Matrix evaluates 30 vectors across 5 capability pillars (6 vectors per pillar) and 5 maturity stages.
+
 ### Interpretation discipline
 
 - Scores represent consistency and scalability, not ambition.
@@ -43,7 +48,7 @@ Assessment interpretation must align with at least one of:
 
 ## 2. Assessment Pillars
 
-The assessment contains five pillars.
+The Strategic Maturity Assessment Framework (SMAF) 5×5 contains five pillars and evaluates 30 organizational vectors (6 vectors per pillar) to establish a comprehensive maturity baseline.
 
 ### 2.1 Technology & Infrastructure
 

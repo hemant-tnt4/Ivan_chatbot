@@ -141,6 +141,11 @@ class Retriever:
         if webinar_ev and not any(e.chunk_id == webinar_ev.chunk_id for e in authoritative):
             authoritative.append(webinar_ev)
 
+        # 5b. Authoritative assessment lookup (e.g. SMAF, where to take assessment, assessment link, pillars)
+        assessment_ev = await self._lookup_assessment(query.query_text)
+        if assessment_ev and not any(e.chunk_id == assessment_ev.chunk_id for e in authoritative):
+            authoritative.append(assessment_ev)
+
         # 6. Standard semantic vector search
         stmt = self._build_search_query(query, query_embedding)
         result = await self.session.execute(stmt)
@@ -645,7 +650,7 @@ class Retriever:
             "1. **[The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow)** (@TheNavThethiShow):\n"
             "   - Dedicated to full podcast episodes, executive interviews, and guest discussions exploring C-suite realities and AI transformation.\n\n"
             "2. **[Maturity Code on YouTube](https://www.youtube.com/@MaturityCode/)** (@MaturityCode):\n"
-            "   - Corporate media property of TNT4 dedicated to executive webinars, live audit sessions (*The State of Strategic Maturity*), and the *Cracking the Maturity Code* (CTMC) series.\n"
+            "   - Corporate media property of TNT4 dedicated to executive webinars, webinar sessions (*The State of Strategic Maturity*), and the *Cracking the Maturity Code* (CTMC) series.\n"
         )
 
         return RetrievedEvidence(
@@ -1157,12 +1162,12 @@ class Retriever:
                     "# The Biggest Crack in the AI Business Case Has Finally Arrived | State of Strategic Maturity | W1\n"
                     "Channel: Cracking the Maturity Code with Nav Thethi\n"
                     "Series: Cracking the Maturity Code Webinars\n"
-                    "Webinar: Webinar 1 (Inaugural live audit session: The State of Strategic Maturity)\n"
+                    "Webinar: Webinar 1 (Inaugural webinar session: The State of Strategic Maturity)\n"
                     "Held Date: June 22, 2026 (Upload Date: August 3, 2026)\n"
                     "Host: Nav Thethi\n"
                     "Panelists: Antonio Nieto-Rodriguez (The Executioner), Scott Brinker (The Architect), Bill Schmarzo (The Economist), Nav Thethi\n"
                     "Direct Watch URL: https://www.youtube.com/watch?v=Q1NoprQy21A\n"
-                    "Summary: The inaugural live audit session convened by Nav Thethi evaluating the state of strategic maturity, "
+                    "Summary: The inaugural webinar session convened by Nav Thethi evaluating the state of strategic maturity, "
                     "identifying the biggest cracks in the AI business case, MarTech stack overcomplexity, and project failure rates."
                 )
                 ev.metadata = meta
@@ -1310,7 +1315,7 @@ class Retriever:
                 from app.core.clock import get_current_datetime
                 now = get_current_datetime()
                 if "June 22, 2026" in chunk.content or "State of Strategic Maturity" in chunk.content or "State of Strategic Maturity" in (chunk.heading_path or ""):
-                    meta["event_title"] = meta.get("event_title") or "Collision of Titans for a live audit session: The State of Strategic Maturity"
+                    meta["event_title"] = meta.get("event_title") or "Collision of Titans webinar session: The State of Strategic Maturity"
                     meta["event_date"] = meta.get("event_date") or "2026-06-22"
                     meta["event_date_formatted"] = "June 22, 2026"
                     meta["event_status"] = "past" if now.date() >= datetime(2026, 6, 22, tzinfo=timezone.utc).date() else "upcoming"
@@ -1407,6 +1412,79 @@ class Retriever:
             return await self._lookup_latest_webinar_from_db()
 
         return None
+
+    async def _lookup_assessment(self, query_text: str) -> Optional[RetrievedEvidence]:
+        """
+        Authoritative lookup for Strategic Maturity Assessment Framework (SMAF) knowledge
+        and verified access destinations (https://nav.ac/dma7t, https://nav.ac/dmars).
+        """
+        import re
+        from app.booking.service import AppointmentBookingService
+        q_lower = query_text.lower()
+
+        # Check if query pertains to assessment access, where to take/fill, link, evaluation scope, or business diagnosis
+        is_assessment_query = (
+            AppointmentBookingService.is_assessment_access_request(query_text)
+            or bool(re.search(
+                r"\b(?:where|how)\s+(?:can|do|to)\s+(?:i|we|one|someone)?\s*(?:take|fill|complete|access|find|start|do)\s+(?:the\s+)?(?:strategic\s+maturity\s+)?(?:assessment|smaf|framework)\b|"
+                r"\b(?:where|how)\s+(?:is|to\s+find|to\s+get)\s+(?:the\s+)?(?:strategic\s+maturity\s+)?(?:assessment|smaf)\b|"
+                r"\b(?:link|url)\s+(?:to|for)\s+(?:the\s+)?(?:strategic\s+maturity\s+)?(?:assessment|smaf)\b|"
+                r"\b(?:take|fill|complete|start|access|do)\s+(?:the\s+)?(?:strategic\s+maturity\s+)?(?:assessment|smaf)\b|"
+                r"\b(?:what\s+does\s+the\s+(?:strategic\s+maturity\s+)?assessment\s+evaluate|assessment\s+pillars|assessment\s+stages|maturity\s+stages|sample\s+report)\b|"
+                r"\b(?:silos?|teams?.*silos?|working in silos|data.*(?:struggl|fail|poor).*decisions?|data.*not.*decisions?|inconsistent.*(?:customer\s+experience|cx)|invested in technology.*not seeing.*(?:results|outcomes)|doing most things manually|processes? cannot keep up|digital transformation.*going wrong)\b",
+                q_lower
+            ))
+        )
+
+        if not is_assessment_query:
+            return None
+
+        content_str = (
+            "# Strategic Maturity Assessment Framework (SMAF)\n\n"
+            "**Assessment Access & Structure:**\n"
+            "- Strategic Maturity Assessment Tool: https://nav.ac/dma7t\n"
+            "- Sample Report: https://nav.ac/dmars (available upon request)\n"
+            "- Structure: SMAF 5×5 Matrix evaluates 30 vectors across 5 capability pillars (6 vectors per pillar) and 5 maturity stages.\n\n"
+            "**Five Capability Pillars:**\n"
+            "1. Technology & Infrastructure: System integration, scalability, sustainability alignment, operational readiness. Tool presence without integration does not indicate maturity.\n"
+            "2. Data & Analytics: Data quality, governance, accessibility, decision reliability. Dashboards without trust, ownership, or usage discipline do not indicate maturity.\n"
+            "3. Customer Experience: Journey consistency, intent-based engagement, outcome measurement. Surface personalization without unified customer data signals fragility.\n"
+            "4. Talent & Culture: Digital fluency, cross-functional behavior, change resilience. Isolated innovation pockets do not indicate cultural maturity.\n"
+            "5. Leadership & Strategy: Decision clarity, accountability, execution alignment. Vision without operational follow-through creates false confidence.\n\n"
+            "**Five Maturity Stages:**\n"
+            "1. Awareness\n"
+            "2. Experimentation\n"
+            "3. Integration\n"
+            "4. Optimization\n"
+            "5. Transformation\n\n"
+            "**Diagnostic Role & Philosophy:**\n"
+            "- Strategic maturity is the ability to reliably scale business outcomes, not technology adoption.\n"
+            "- Nav uses the Strategic Maturity Assessment Framework to assess an organization's maturity, establish an operational baseline, and determine priority areas that warrant attention.\n"
+            "- Scoring distinction: Strategic Maturity Score (0-100 across 5 pillars) and Veto Protocol Readiness Score (0-100 across 4 oversight factors). Do not expose formulas or scoring arithmetic."
+        )
+
+        return RetrievedEvidence(
+            chunk_id="assessment-smaf-authoritative",
+            document_id="doc-strategic-maturity-assessment",
+            document_name="Strategic Maturity Assessment Framework (SMAF)",
+            content=content_str,
+            similarity_score=1.0,
+            token_count=len(content_str.split()),
+            source_type="PUBLISHED_CONTENT",
+            scope_type="shared",
+            section="Assessment Framework & Access",
+            heading_path="SMAF > Assessment Framework and Access",
+            metadata={
+                "content_kind": "assessment_tool",
+                "assessment_name": "Strategic Maturity Assessment Framework",
+                "assessment_acronym": "SMAF",
+                "assessment_url": "https://nav.ac/dma7t",
+                "sample_report_url": "https://nav.ac/dmars",
+                "canonical_url": "https://nav.ac/dma7t",
+                "watch_url": "https://nav.ac/dma7t",
+                "live_verified": True
+            }
+        )
 
 
     def _chunk_to_authoritative_evidence(self, chunk: DocumentChunkModel, score: float = 1.0) -> RetrievedEvidence:

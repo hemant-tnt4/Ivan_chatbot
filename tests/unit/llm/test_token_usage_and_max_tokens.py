@@ -41,7 +41,6 @@ def test_gateway_config_propagation():
     """Verify LLMGateway inherits settings.LLM_DEFAULT_MAX_TOKENS when not specified."""
     gateway = LLMGateway()
     assert gateway.default_max_tokens == settings.LLM_DEFAULT_MAX_TOKENS
-    assert gateway.default_max_tokens == 400
 
 
 def test_gateway_custom_override():
@@ -296,8 +295,8 @@ async def test_full_response_generation_path_passes_default_max_tokens_to_openro
         call_kwargs = mock_post.call_args[1]
         payload = call_kwargs["json"]
 
-        # Verify provider received the request with max_tokens=400
-        assert payload.get("max_tokens") == 400
+        # Verify provider received the request with default max_tokens from settings
+        assert payload.get("max_tokens") == settings.LLM_DEFAULT_MAX_TOKENS
         assert payload.get("model") == settings.DEFAULT_LLM_MODEL
         assert result.finish_reason == "stop"
 

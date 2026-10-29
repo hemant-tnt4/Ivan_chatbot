@@ -6,7 +6,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assessment.service import AssessmentService
-from app.booking.schemas import BookingState as BookingWorkflowState, BookingStatus
+from app.booking.schemas import (
+    BookingResponseCategory,
+    BookingState as BookingWorkflowState,
+    BookingStatus,
+)
 from app.booking.service import AppointmentBookingService
 from app.db.models import AppointmentModel
 from app.context.assembler import ContextAssembler
@@ -44,7 +48,7 @@ from app.response_validation.orchestrator import ResponseValidationOrchestrator
 from app.response_validation.schemas import ValidationRequest, ValidationStatus
 from app.retrieval.embeddings import get_embedding_service
 from app.retrieval.retriever import Retriever
-from app.retrieval.schemas import RetrievalResult
+from app.retrieval.schemas import RetrievalResult, RetrievedEvidence
 from app.llm.pricing import calculate_embedding_cost
 from app.core.token_counter import get_token_counter
 
@@ -92,7 +96,11 @@ class ConversationQAOrchestrator:
         r"\b(?:(?:i|we)\s+(?:want|need)|(?:i'd|i\s+would)\s+like)\s+to\s+(?:book|schedule|set\s+up)\s+(?:(?:me|us)\s+)?(?:an?\s+)?(?:appointment|meeting|call|session|consultation)\s+with\s+(?:the\s+)?(?:nav|him)\b|"
         r"\b(?:(?:i|we)\s+(?:want|need)|(?:i'd|i\s+would)\s+like)\s+to\s+(?:book|schedule|set\s+up)\s+(?:(?:me|us)\s+)?(?:an?\s+)?(?:appointment|meeting|call|session|consultation)?\s*(?:with\s+(?:the\s+)?(?:nav|him)\s*)?(?:to\s+(?:discuss|talk\s+about)|discussing|regarding|about|on)\b|"
         r"\b(?:can|could|may)\s+(?:i|we)\s+(?:book|schedule|set\s+up)\s+(?:(?:me|us)\s+)?(?:an?\s+)?(?:appointment|meeting|call|session|consultation)?\s*(?:with\s+(?:the\s+)?(?:nav|him)\s*)?(?:to\s+(?:discuss|talk\s+about)|discussing|regarding|about|on)\b|"
-        r"\b(?:i|we)\s+need\s+(?:an?\s+)?(?:appointment|meeting|call|session)\s*(?:with\s+(?:the\s+)?(?:nav|him)\s*)?(?:to\s+(?:discuss|talk\s+about)|discussing|regarding|about|on)\b"
+        r"\b(?:i|we)\s+need\s+(?:an?\s+)?(?:appointment|meeting|call|session)\s*(?:with\s+(?:the\s+)?(?:nav|him)\s*)?(?:to\s+(?:discuss|talk\s+about)|discussing|regarding|about|on)\b|"
+        r"\b(?:let's|lets)\s+(?:arrange|schedule|book|set\s+up)\s+(?:that|the|an?)\s+(?:meeting|appointment|call|session|time)\b|"
+        r"\bnow\s+(?:i|we)\s+want\s+to\s+(?:connect|speak|talk|meet)\s+with\s+(?:the\s+)?(?:nav|him)\b|"
+        r"\b(?:i|we)\s+(?:changed\s+my\s+mind|want\s+to\s+book\s+now|want\s+to\s+schedule\s+now)\b|"
+        r"\b(?:let's\s+go\s+ahead\s+and\s+schedule\s+it|get\s+a\s+meeting\s+on\s+the\s+calendar|can\s+nav\s+call\s+me)\b"
         r")",
         re.IGNORECASE
     )
@@ -426,6 +434,42 @@ class ConversationQAOrchestrator:
 
         logger.info("ConversationQAOrchestrator initialized")
 
+    BOOKING_CONTEXT_PATTERN = re.compile(
+        r"\b(?:book|booking|schedule|scheduling|arrange|appointment|meeting|call|connect|speak|talk|meet|calendar|slot|availability)\b",
+        re.IGNORECASE,
+    )
+    ASSISTANT_BOOKING_PROMPT_PATTERN = re.compile(
+        r"\b(?:meeting|appointment|book(?:ing)?|schedule|scheduling|availability|time\s+slot|full\s+name|email\s+address|mobile\s+number)\b",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def _is_booking_consent(
+        cls,
+        question: str,
+        recent_assistant_texts: list,
+        is_assessment_access: bool,
+    ) -> bool:
+        """Explicit consent to book, without misreading a bare 'I changed my mind'.
+
+        A message that only matches the weak 'I changed my mind' alternative counts as
+        booking consent only when the conversation is actually about booking: the message
+        itself has booking words, or the last assistant turn was a booking prompt.
+        Anything unclear falls through to intent analysis instead of the booking shortcut.
+        """
+        if is_assessment_access or not question:
+            return False
+        match = cls.EXPLICIT_CONSENT_BOOKING_PATTERN.search(question)
+        if not match:
+            return False
+        is_weak = bool(re.fullmatch(r"(?:i|we)\s+changed\s+my\s+mind", match.group(0).strip(), re.IGNORECASE))
+        if not is_weak:
+            return True
+        if cls.BOOKING_CONTEXT_PATTERN.search(question):
+            return True
+        last_assistant = recent_assistant_texts[-1] if recent_assistant_texts else ""
+        return bool(cls.ASSISTANT_BOOKING_PROMPT_PATTERN.search(last_assistant or ""))
+
     async def answer(self, request: QARequest) -> QAResponse:
         """
         Answer a user question through the complete pipeline.
@@ -510,17 +554,22 @@ class ConversationQAOrchestrator:
                 .order_by(AppointmentModel.created_at.desc())
             )
             existing_booking = booking_res.scalars().first()
-            if existing_booking and (not user_memory or not user_memory.get("name")):
+            if existing_booking and (not user_memory or not user_memory.get("name") or not user_memory.get("issue")):
                 booking_facts = {}
-                if existing_booking.name:
+                if existing_booking.name and (not user_memory or not user_memory.get("name")):
                     booking_facts["name"] = existing_booking.name
-                if existing_booking.email:
+                if existing_booking.email and (not user_memory or not user_memory.get("email")):
                     booking_facts["email"] = existing_booking.email
-                if existing_booking.phone:
+                if existing_booking.phone and (not user_memory or not user_memory.get("phone")):
                     booking_facts["phone"] = existing_booking.phone
-                if existing_booking.company_name:
+                if existing_booking.company_name and (not user_memory or not user_memory.get("company_name")):
                     booking_facts["company"] = existing_booking.company_name
                     booking_facts["company_name"] = existing_booking.company_name
+                if existing_booking.status != BookingStatus.CONFIRMED.value and existing_booking.issue and (not user_memory or not user_memory.get("issue")):
+                    norm_issue = AppointmentBookingService.normalize_meeting_reason(existing_booking.issue)
+                    if norm_issue:
+                        booking_facts["issue"] = norm_issue
+                        booking_facts["normalized_meeting_reason"] = norm_issue
                 if booking_facts:
                     user_memory = await self.user_memory_service.remember_facts(
                         guest_session.token_hash,
@@ -529,13 +578,54 @@ class ConversationQAOrchestrator:
                     )
 
             conv_metadata = dict(conversation_context.metadata or {})
+            if not conv_metadata.get("normalized_meeting_reason"):
+                prior_topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory)
+                if not prior_topic and existing_booking and existing_booking.status != BookingStatus.CONFIRMED.value and existing_booking.issue:
+                    prior_topic = AppointmentBookingService.normalize_meeting_reason(existing_booking.issue)
+                if prior_topic:
+                    conv_metadata["normalized_meeting_reason"] = prior_topic
             is_early_objection = bool(self.lead_classifier.is_objection(request.question))
 
             # Guardrail: If user previously declined booking, cancel any lingering unconfirmed pending booking in DB
             is_previously_declined = conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
+            _recent_assistant_texts = [
+                (getattr(m, "content", "") or "")
+                for m in (getattr(conversation_context, "recent_messages", None) or [])
+                if str(getattr(getattr(m, "role", None), "value", getattr(m, "role", ""))).lower() == "assistant"
+            ]
+            is_assessment_access = (
+                AppointmentBookingService.is_assessment_access_request(request.question)
+                or AppointmentBookingService.is_contextual_assessment_link_request(
+                    request.question, _recent_assistant_texts
+                )
+            )
+            _curr_field = AppointmentBookingService._missing_fields(existing_booking)[0] if (existing_booking and AppointmentBookingService._missing_fields(existing_booking)) else None
+            _booking_resp_cat = AppointmentBookingService.classify_booking_response(
+                request.question,
+                current_field=_curr_field,
+                booking=existing_booking
+            )
+            is_current_declination_or_cancel = (
+                bool(
+                    self.CONFIRMATION_DECLINATION_PATTERN.search(request.question)
+                    or AppointmentBookingService.CANCEL_PATTERN.search(request.question)
+                    or AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question)
+                    or _booking_resp_cat in (BookingResponseCategory.PRIVACY_REFUSAL, BookingResponseCategory.BOOKING_CANCELLATION)
+                )
+                and not is_assessment_access
+            )
+            is_renewed_intent = (
+                is_previously_declined
+                and not is_current_declination_or_cancel
+                and (
+                    bool(AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question))
+                    or bool(AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(request.question))
+                    or bool(AppointmentBookingService.is_resume_booking_request(request.question))
+                )
+            )
             is_explicit_consent = (
-                bool(self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question))
-                or (is_previously_declined and bool(AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question)))
+                self._is_booking_consent(request.question, _recent_assistant_texts, is_assessment_access)
+                or is_renewed_intent
             )
 
             if existing_booking and existing_booking.status == BookingStatus.PENDING.value:
@@ -578,12 +668,21 @@ class ConversationQAOrchestrator:
                         AppointmentBookingService.INQUIRY_QUESTION_PATTERN.search(request.question)
                         or "?" in request.question
                     )
-                    is_privacy_refusal = bool(AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question))
-                    is_cancel_or_mind_change = bool(AppointmentBookingService.CANCEL_PATTERN.search(request.question))
+                    is_privacy_refusal = (
+                        bool(AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question))
+                        or _booking_resp_cat == BookingResponseCategory.PRIVACY_REFUSAL
+                    )
+                    is_cancel_or_mind_change = (
+                        bool(AppointmentBookingService.CANCEL_PATTERN.search(request.question))
+                        and not is_assessment_access
+                    )
                     is_declination = (
-                        is_privacy_refusal
-                        or is_cancel_or_mind_change
-                        or bool(self.CONFIRMATION_DECLINATION_PATTERN.search(q_clean))
+                        (
+                            is_privacy_refusal
+                            or is_cancel_or_mind_change
+                            or bool(self.CONFIRMATION_DECLINATION_PATTERN.search(q_clean))
+                        )
+                        and not is_assessment_access
                     )
                     is_ambiguous = bool(self.CONFIRMATION_AMBIGUOUS_PATTERN.search(q_clean)) and not is_declination
                     is_affirmative = (
@@ -621,6 +720,7 @@ class ConversationQAOrchestrator:
                         topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory) or ""
                     if topic:
                         topic = AppointmentBookingService.normalize_meeting_reason(topic) or ""
+                        conv_metadata["normalized_meeting_reason"] = topic
                     conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
                     conv_metadata["contact_info_provided"] = True
                     if active_booking is not None:
@@ -639,11 +739,11 @@ class ConversationQAOrchestrator:
                     else:
                         declined_detail = "your email or phone number"
 
+                    topic_ctx = f" to discuss {topic}" if topic else (issue_ctx or "")
                     answer = (
-                        f"I completely understand! If you are not comfortable providing {declined_detail}, "
-                        f"you can directly email Nav at **{AppointmentBookingService.NAV_DIRECT_EMAIL}**{issue_ctx}. "
-                        f"Feel free to share the details or issues you're facing, and he will get in touch with you directly.\n\n"
-                        f"I've closed the appointment booking request for now. How else can I help you today?"
+                        f"I completely understand. If you'd prefer not to share your personal details here, "
+                        f"you can contact Nav directly at **{AppointmentBookingService.NAV_DIRECT_EMAIL}**{topic_ctx}. "
+                        f"You can explain your requirements directly to him, and he'll be able to guide you on the next steps."
                     )
                     pipeline_metadata.intent_type = IntentType.CONVERSATIONAL.value
                     pipeline_metadata.routing_decision = {
@@ -756,11 +856,11 @@ class ConversationQAOrchestrator:
                         active_booking = None
                     if not has_inquiry:
                         if conv_metadata.get("contact_info_provided"):
-                            answer = "I've cancelled the appointment workflow as requested. How else can I assist you today?"
+                            answer = "I've cancelled this appointment request as requested. How else can I assist you today?"
                         else:
                             issue_ctx = f" regarding {topic}" if topic else ""
                             answer = (
-                                f"I've cancelled the appointment workflow as requested. "
+                                f"I've cancelled this appointment request as requested. "
                                 f"If you change your mind or prefer not to provide contact details, you can email Nav directly at **{AppointmentBookingService.NAV_DIRECT_EMAIL}**{issue_ctx}. "
                                 f"You can email him regarding the issue you are facing, and he will be happy to connect with you. How else can I assist you today?"
                             )
@@ -937,7 +1037,7 @@ class ConversationQAOrchestrator:
 
             # If confirmed booking and user wants to cancel or reschedule:
             elif existing_booking is not None and existing_booking.status == BookingStatus.CONFIRMED.value:
-                if (
+                if not is_assessment_access and (
                     AppointmentBookingService.CANCEL_PATTERN.search(request.question)
                     or AppointmentBookingService.RESCHEDULE_PATTERN.search(request.question)
                     or AppointmentBookingService.REQUESTED_TIME_TEXT_PATTERN.search(request.question)
@@ -981,8 +1081,14 @@ class ConversationQAOrchestrator:
                         return qa_response
 
             # If user shifts mind to cancel, asks cancellation status, asks for contact info, or asks about requirements:
-            if not is_explicit_consent and (
+            if not is_explicit_consent and not is_assessment_access and (
                 AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question)
+                or _booking_resp_cat in (
+                    BookingResponseCategory.PRIVACY_REFUSAL,
+                    BookingResponseCategory.BOOKING_CANCELLATION,
+                    BookingResponseCategory.SKIP_REQUEST,
+                    BookingResponseCategory.CLARIFICATION_REQUEST,
+                )
                 or (
                     AppointmentBookingService.CANCEL_PATTERN.search(request.question)
                     and re.search(r"\b(?:book|appointment|meeting|call|session|workflow|mind)\b", request.question, re.IGNORECASE)
@@ -1057,7 +1163,7 @@ class ConversationQAOrchestrator:
                     return qa_response
 
             # Case E: Explicit booking request with clear consent:
-            if (self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question) or (is_previously_declined and AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question))) and not is_early_objection:
+            if (is_explicit_consent or is_renewed_intent) and not is_early_objection:
                 conv_metadata.pop("booking_confirmation_state", None)
                 conv_metadata.pop("pending_appointment_offer", None)
                 conv_metadata["booking_confirmation_state"] = None
@@ -1121,7 +1227,7 @@ class ConversationQAOrchestrator:
                 or is_early_objection
                 or AppointmentBookingService.CANCELLATION_STATUS_PATTERN.search(request.question)
                 or AppointmentBookingService.EXPLICIT_CONTACT_REQUEST_PATTERN.search(request.question)
-                or conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
+                or (conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value and not is_renewed_intent)
                 or active_booking is not None
             )
             implicit_match = None if is_blocked_from_booking else AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(request.question)
@@ -1316,7 +1422,8 @@ class ConversationQAOrchestrator:
             if intent_result.intent_type == IntentType.APPOINTMENT_BOOKING:
                 if (
                     is_objection
-                    or new_lead_state == LeadIntentState.NOT_INTERESTED
+                    or (new_lead_state == LeadIntentState.NOT_INTERESTED and not is_renewed_intent)
+                    or is_assessment_access
                     or AppointmentBookingService.CANCELLATION_STATUS_PATTERN.search(request.question)
                     or AppointmentBookingService.EXPLICIT_CONTACT_REQUEST_PATTERN.search(request.question)
                 ):
@@ -1363,8 +1470,7 @@ class ConversationQAOrchestrator:
                         )
                         return qa_response
                 else:
-                    is_explicit_consent = bool(self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question))
-                    if is_explicit_consent:
+                    if is_explicit_consent or is_renewed_intent:
                         initial_details = {}
                         prior_problem = self._extract_prior_problem_from_conversation(
                             conversation_context, conv_metadata, user_memory
@@ -1471,7 +1577,20 @@ class ConversationQAOrchestrator:
 
             # Stage 3.5: Handle Assessment State
             external_state: Optional[ExternalState] = None
-            if intent_result.intent_type.value in ("personal_assessment", "assessment_benchmark"):
+            is_general_access_query, has_assessment_objection, is_org_business_problem = self._evaluate_org_context(
+                request.question,
+                conversation_context,
+                conv_metadata
+            )
+            if (is_general_access_query or is_org_business_problem) and not has_assessment_objection:
+                intent_result.requires_knowledge = True
+                if routing_decision and routing_decision.knowledge_base_filters is not None:
+                    if "SMAF Framework" not in routing_decision.knowledge_base_filters:
+                        routing_decision.knowledge_base_filters.append("SMAF Framework")
+            elif is_org_business_problem and has_assessment_objection:
+                intent_result.requires_knowledge = False
+
+            if intent_result.intent_type.value in ("personal_assessment", "assessment_benchmark") and not is_general_access_query:
                 logger.info(f"Stage: Handling assessment state for request_id={request_id}")
                 contact_id = request.contact_id
                 if not contact_id and conversation_context:
@@ -1558,6 +1677,89 @@ class ConversationQAOrchestrator:
                     conversation_context=conversation_context
                 )
             pipeline_metadata.retrieval_metadata = retrieval_result.retrieval_metadata
+
+            if (is_general_access_query or (is_org_business_problem and not has_assessment_objection) or ("SMAF Framework" in (routing_decision.knowledge_base_filters or []))) and not retrieval_result.evidence:
+                retrieval_result.evidence.append(
+                    RetrievedEvidence(
+                        chunk_id="assessment-smaf-fallback",
+                        document_id="doc-strategic-maturity-assessment",
+                        document_name="Strategic Maturity Assessment Framework (SMAF)",
+                        content=(
+                            "# Strategic Maturity Assessment Framework (SMAF)\n\n"
+                            "Official Assessment Tool URL: https://nav.ac/dma7t\n"
+                            "Sample Report URL: https://nav.ac/dmars\n"
+                            "Structure: SMAF 5×5 Matrix evaluates 30 vectors across 5 capability pillars (6 vectors per pillar) and 5 maturity stages.\n"
+                            "Five Pillars: Technology & Infrastructure, Data & Analytics, Customer Experience, Talent & Culture, Leadership & Strategy.\n"
+                            "Five Maturity Stages: Awareness, Experimentation, Integration, Optimization, Transformation.\n"
+                            "Purpose: Nav uses SMAF to assess an organization's maturity, establish an operational baseline, and determine priority areas to reliably scale business outcomes."
+                        ),
+                        similarity_score=1.0,
+                        token_count=100,
+                        source_type="PUBLISHED_CONTENT",
+                        scope_type="shared",
+                        section="Assessment Framework & Access",
+                        heading_path="SMAF > Assessment Framework and Access",
+                        metadata={
+                            "content_kind": "assessment_tool",
+                            "assessment_url": "https://nav.ac/dma7t",
+                            "sample_report_url": "https://nav.ac/dmars",
+                            "canonical_url": "https://nav.ac/dma7t",
+                            "watch_url": "https://nav.ac/dma7t",
+                            "live_verified": True
+                        }
+                    )
+                )
+
+            is_persona_exploratory_query = (
+                ("Nav Persona" in (routing_decision.knowledge_base_filters or []))
+                or (intent_result and getattr(intent_result, "intent_type", None) in (IntentType.PERSONA, IntentType.COMPANY))
+                or any(kw in request.question.lower() for kw in [
+                    "nav thethi", "explore nav", "who is nav", "whose digital twin", "about nav",
+                    "nav's approach", "his approach", "nav's background", "maturity code", "tnt4"
+                ])
+            )
+            if is_persona_exploratory_query and not any("Nav Thethi Profile" in e.document_name for e in retrieval_result.evidence):
+                retrieval_result.evidence.append(
+                    RetrievedEvidence(
+                        chunk_id="persona-nav-thethi-fallback",
+                        document_id="doc-nav-thethi-profile",
+                        document_name="Nav Thethi Profile.md",
+                        content=(
+                            "# Nav Thethi Profile & Core Identity\n\n"
+                            "Nav Thethi is a Digital Economist, Chief Maturity Architect, Strategic Architect, and founder of TNT4 Inc. "
+                            "He is the creator of The MATURITY Code™ and SMAF 5×5 (Strategic Maturity Assessment Framework).\n\n"
+                            "Distinctive Focus & Expertise:\n"
+                            "- Diagnosing why enterprise AI and digital spend fails to convert into measurable P&L yield (the AI Yield Crisis) and sequencing operating reform.\n"
+                            "- AI Governance & Human Oversight: The Veto Protocol for keeping humans in control of critical agentic actions; model-agnostic sovereignty.\n"
+                            "- Operating Model Transition: Guiding enterprise teams from passive prompters to active orchestrators.\n"
+                            "- Customer Experience & Martech: Aligning digital journeys, eliminating technical debt, and connecting marketing-to-sales handoffs with clear P&L attribution.\n"
+                            "- The MATURITY Code™ Operating Principles: Measure before manage; yield over activity; human authority/veto on high-stakes actions; do not automate broken processes; defund or pause unproven tools.\n\n"
+                            "Media & Published Work:\n"
+                            "- Host of [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow) podcast / executive interview channel on YouTube.\n"
+                            "- Primary Advisory Website: [navthethi.com](https://www.navthethi.com/)\n"
+                            "- Executive Link Hub: [go.navthethi.com](https://go.navthethi.com/)\n"
+                            "- Personal LinkedIn: [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/)\n"
+                            "- Company LinkedIn: [Nav Thethi company page on LinkedIn](https://www.linkedin.com/company/TheNavThethi)\n\n"
+                            "Professional Background & Education:\n"
+                            "- Master's degree in business economics.\n"
+                            "- Executive advisory and leadership roles with global enterprises including Hitachi, FIS, and Quark.\n"
+                            "- Educator at California State University, Chico and mentor with ADPList."
+                        ),
+                        similarity_score=1.0,
+                        token_count=220,
+                        source_type="PUBLISHED_CONTENT",
+                        scope_type="shared",
+                        section="Core Identity & Positioning",
+                        heading_path="Nav Persona > Core Identity and Positioning",
+                        metadata={
+                            "content_kind": "persona_profile",
+                            "canonical_url": "https://www.navthethi.com/",
+                            "youtube_url": "https://www.youtube.com/@TheNavThethiShow",
+                            "linkedin_url": "https://www.linkedin.com/in/navthethi/",
+                            "live_verified": True
+                        }
+                    )
+                )
 
             # Include detailed evidence in metadata for debugging (development only)
             if settings.DEBUG_RETRIEVAL_EVIDENCE:
@@ -1998,7 +2200,7 @@ class ConversationQAOrchestrator:
                 is_objection=is_objection,
                 conversation_context=conversation_context
             )
-            if active_booking and not is_objection:
+            if active_booking and active_booking.status != BookingStatus.CANCELLED.value and not is_objection:
                 missing_fields = AppointmentBookingService._missing_fields(active_booking)
                 qa_response.metadata["appointment_booking"] = {
                     "state": "collecting_details",
@@ -2114,17 +2316,22 @@ class ConversationQAOrchestrator:
                 .order_by(AppointmentModel.created_at.desc())
             )
             existing_booking = booking_res.scalars().first()
-            if existing_booking and (not user_memory or not user_memory.get("name")):
+            if existing_booking and (not user_memory or not user_memory.get("name") or not user_memory.get("issue")):
                 booking_facts = {}
-                if existing_booking.name:
+                if existing_booking.name and (not user_memory or not user_memory.get("name")):
                     booking_facts["name"] = existing_booking.name
-                if existing_booking.email:
+                if existing_booking.email and (not user_memory or not user_memory.get("email")):
                     booking_facts["email"] = existing_booking.email
-                if existing_booking.phone:
+                if existing_booking.phone and (not user_memory or not user_memory.get("phone")):
                     booking_facts["phone"] = existing_booking.phone
-                if existing_booking.company_name:
+                if existing_booking.company_name and (not user_memory or not user_memory.get("company_name")):
                     booking_facts["company"] = existing_booking.company_name
                     booking_facts["company_name"] = existing_booking.company_name
+                if existing_booking.status != BookingStatus.CONFIRMED.value and existing_booking.issue and (not user_memory or not user_memory.get("issue")):
+                    norm_issue = AppointmentBookingService.normalize_meeting_reason(existing_booking.issue)
+                    if norm_issue:
+                        booking_facts["issue"] = norm_issue
+                        booking_facts["normalized_meeting_reason"] = norm_issue
                 if booking_facts:
                     user_memory = await self.user_memory_service.remember_facts(
                         guest_session.token_hash,
@@ -2133,12 +2340,53 @@ class ConversationQAOrchestrator:
                     )
 
             conv_metadata = dict(conversation_context.metadata or {})
+            if not conv_metadata.get("normalized_meeting_reason"):
+                prior_topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory)
+                if not prior_topic and existing_booking and existing_booking.status != BookingStatus.CONFIRMED.value and existing_booking.issue:
+                    prior_topic = AppointmentBookingService.normalize_meeting_reason(existing_booking.issue)
+                if prior_topic:
+                    conv_metadata["normalized_meeting_reason"] = prior_topic
             is_early_objection = bool(self.lead_classifier.is_objection(request.question))
 
             is_previously_declined = conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
+            _recent_assistant_texts = [
+                (getattr(m, "content", "") or "")
+                for m in (getattr(conversation_context, "recent_messages", None) or [])
+                if str(getattr(getattr(m, "role", None), "value", getattr(m, "role", ""))).lower() == "assistant"
+            ]
+            is_assessment_access = (
+                AppointmentBookingService.is_assessment_access_request(request.question)
+                or AppointmentBookingService.is_contextual_assessment_link_request(
+                    request.question, _recent_assistant_texts
+                )
+            )
+            _stream_curr_field = AppointmentBookingService._missing_fields(existing_booking)[0] if (existing_booking and AppointmentBookingService._missing_fields(existing_booking)) else None
+            _stream_booking_resp_cat = AppointmentBookingService.classify_booking_response(
+                request.question,
+                current_field=_stream_curr_field,
+                booking=existing_booking
+            )
+            is_current_declination_or_cancel = (
+                bool(
+                    self.CONFIRMATION_DECLINATION_PATTERN.search(request.question)
+                    or AppointmentBookingService.CANCEL_PATTERN.search(request.question)
+                    or AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question)
+                    or _stream_booking_resp_cat in (BookingResponseCategory.PRIVACY_REFUSAL, BookingResponseCategory.BOOKING_CANCELLATION)
+                )
+                and not is_assessment_access
+            )
+            is_renewed_intent = (
+                is_previously_declined
+                and not is_current_declination_or_cancel
+                and (
+                    bool(AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question))
+                    or bool(AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(request.question))
+                    or bool(AppointmentBookingService.is_resume_booking_request(request.question))
+                )
+            )
             is_explicit_consent = (
-                bool(self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question))
-                or (is_previously_declined and bool(AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question)))
+                self._is_booking_consent(request.question, _recent_assistant_texts, is_assessment_access)
+                or is_renewed_intent
             )
 
             if existing_booking and existing_booking.status == BookingStatus.PENDING.value:
@@ -2180,12 +2428,21 @@ class ConversationQAOrchestrator:
                         AppointmentBookingService.INQUIRY_QUESTION_PATTERN.search(request.question)
                         or "?" in request.question
                     )
-                    is_privacy_refusal = bool(AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question))
-                    is_cancel_or_mind_change = bool(AppointmentBookingService.CANCEL_PATTERN.search(request.question))
+                    is_privacy_refusal = (
+                        bool(AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question))
+                        or _stream_booking_resp_cat == BookingResponseCategory.PRIVACY_REFUSAL
+                    )
+                    is_cancel_or_mind_change = (
+                        bool(AppointmentBookingService.CANCEL_PATTERN.search(request.question))
+                        and not is_assessment_access
+                    )
                     is_declination = (
-                        is_privacy_refusal
-                        or is_cancel_or_mind_change
-                        or bool(self.CONFIRMATION_DECLINATION_PATTERN.search(q_clean))
+                        (
+                            is_privacy_refusal
+                            or is_cancel_or_mind_change
+                            or bool(self.CONFIRMATION_DECLINATION_PATTERN.search(q_clean))
+                        )
+                        and not is_assessment_access
                     )
                     is_ambiguous = bool(self.CONFIRMATION_AMBIGUOUS_PATTERN.search(q_clean)) and not is_declination
                     is_affirmative = (
@@ -2223,6 +2480,7 @@ class ConversationQAOrchestrator:
                             topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory) or ""
                         if topic:
                             topic = AppointmentBookingService.normalize_meeting_reason(topic) or ""
+                            conv_metadata["normalized_meeting_reason"] = topic
                         conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
                         conv_metadata["contact_info_provided"] = True
                         if active_booking is not None:
@@ -2241,11 +2499,11 @@ class ConversationQAOrchestrator:
                         else:
                             declined_detail = "your email or phone number"
 
+                        topic_ctx = f" to discuss {topic}" if topic else (issue_ctx or "")
                         answer = (
-                            f"I completely understand! If you are not comfortable providing {declined_detail}, "
-                            f"you can directly email Nav at **{AppointmentBookingService.NAV_DIRECT_EMAIL}**{issue_ctx}. "
-                            f"Feel free to share the details or issues you're facing, and he will get in touch with you directly.\n\n"
-                            f"I have cancelled the booking workflow. How else can I help you today?"
+                            f"I completely understand. If you'd prefer not to share your personal details here, "
+                            f"you can contact Nav directly at **{AppointmentBookingService.NAV_DIRECT_EMAIL}**{topic_ctx}. "
+                            f"You can explain your requirements directly to him, and he'll be able to guide you on the next steps."
                         )
                         conv_metadata["unresolved_topic_state"] = {}
                         await self._persist_conversation(
@@ -2350,11 +2608,11 @@ class ConversationQAOrchestrator:
                             active_booking = None
                         if not has_inquiry:
                             if conv_metadata.get("contact_info_provided"):
-                                answer = "I've cancelled the appointment workflow as requested. How else can I assist you today?"
+                                answer = "I've cancelled this appointment request as requested. How else can I assist you today?"
                             else:
                                 issue_ctx = f" regarding {topic}" if topic else ""
                                 answer = (
-                                    f"I've cancelled the appointment workflow as requested. "
+                                    f"I've cancelled this appointment request as requested. "
                                     f"If you change your mind or prefer not to provide contact details, you can email Nav directly at **{AppointmentBookingService.NAV_DIRECT_EMAIL}**{issue_ctx}. "
                                     f"You can email him regarding the issue you are facing, and he will be happy to connect with you. How else can I assist you today?"
                                 )
@@ -2501,7 +2759,7 @@ class ConversationQAOrchestrator:
 
             # If confirmed booking and user wants to cancel or reschedule:
             elif existing_booking is not None and existing_booking.status == BookingStatus.CONFIRMED.value:
-                if (
+                if not is_assessment_access and (
                     AppointmentBookingService.CANCEL_PATTERN.search(request.question)
                     or AppointmentBookingService.RESCHEDULE_PATTERN.search(request.question)
                     or AppointmentBookingService.REQUESTED_TIME_TEXT_PATTERN.search(request.question)
@@ -2541,8 +2799,14 @@ class ConversationQAOrchestrator:
                         return
 
             # If user shifts mind to cancel, asks cancellation status, asks for contact info, or asks about requirements:
-            if not is_explicit_consent and (
+            if not is_explicit_consent and not is_assessment_access and (
                 AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question)
+                or _stream_booking_resp_cat in (
+                    BookingResponseCategory.PRIVACY_REFUSAL,
+                    BookingResponseCategory.BOOKING_CANCELLATION,
+                    BookingResponseCategory.SKIP_REQUEST,
+                    BookingResponseCategory.CLARIFICATION_REQUEST,
+                )
                 or (
                     AppointmentBookingService.CANCEL_PATTERN.search(request.question)
                     and re.search(r"\b(?:book|appointment|meeting|call|session|workflow|mind)\b", request.question, re.IGNORECASE)
@@ -2593,7 +2857,7 @@ class ConversationQAOrchestrator:
                     return
 
             # Explicit booking request with clear consent:
-            if (self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question) or (is_previously_declined and AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question))) and not is_early_objection:
+            if (is_explicit_consent or is_renewed_intent) and not is_early_objection:
                 conv_metadata.pop("booking_confirmation_state", None)
                 conv_metadata.pop("pending_appointment_offer", None)
                 conv_metadata["booking_confirmation_state"] = None
@@ -2656,7 +2920,7 @@ class ConversationQAOrchestrator:
                 or is_early_objection
                 or AppointmentBookingService.CANCELLATION_STATUS_PATTERN.search(request.question)
                 or AppointmentBookingService.EXPLICIT_CONTACT_REQUEST_PATTERN.search(request.question)
-                or conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
+                or (conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value and not is_renewed_intent)
                 or active_booking is not None
             )
             implicit_match = None if is_blocked_from_booking else AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(request.question)
@@ -2820,7 +3084,8 @@ class ConversationQAOrchestrator:
             if intent_result.intent_type == IntentType.APPOINTMENT_BOOKING:
                 if (
                     is_objection
-                    or new_lead_state == LeadIntentState.NOT_INTERESTED
+                    or (new_lead_state == LeadIntentState.NOT_INTERESTED and not is_renewed_intent)
+                    or is_assessment_access
                     or AppointmentBookingService.CANCELLATION_STATUS_PATTERN.search(request.question)
                     or AppointmentBookingService.EXPLICIT_CONTACT_REQUEST_PATTERN.search(request.question)
                 ):
@@ -2863,8 +3128,7 @@ class ConversationQAOrchestrator:
                         }
                         return
                 else:
-                    is_explicit_consent = bool(self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question))
-                    if is_explicit_consent:
+                    if is_explicit_consent or is_renewed_intent:
                         conv_metadata.pop("booking_confirmation_state", None)
                         conv_metadata.pop("pending_appointment_offer", None)
                         conv_metadata["booking_confirmation_state"] = None
@@ -2949,7 +3213,20 @@ class ConversationQAOrchestrator:
 
             # Stage 3.5: Handle Assessment State
             external_state: Optional[ExternalState] = None
-            if intent_result.intent_type.value in ("personal_assessment", "assessment_benchmark"):
+            is_general_access_query, has_assessment_objection, is_org_business_problem = self._evaluate_org_context(
+                request.question,
+                conversation_context,
+                conv_metadata
+            )
+            if (is_general_access_query or is_org_business_problem) and not has_assessment_objection:
+                intent_result.requires_knowledge = True
+                if routing_decision and routing_decision.knowledge_base_filters is not None:
+                    if "SMAF Framework" not in routing_decision.knowledge_base_filters:
+                        routing_decision.knowledge_base_filters.append("SMAF Framework")
+            elif is_org_business_problem and has_assessment_objection:
+                intent_result.requires_knowledge = False
+
+            if intent_result.intent_type.value in ("personal_assessment", "assessment_benchmark") and not is_general_access_query:
                 contact_id = request.contact_id
                 if not contact_id and conversation_context:
                     contact_id = conversation_context.contact_id
@@ -3021,6 +3298,89 @@ class ConversationQAOrchestrator:
                     conversation_context=conversation_context
                 )
             pipeline_metadata.retrieval_metadata = retrieval_result.retrieval_metadata
+
+            if (is_general_access_query or (is_org_business_problem and not has_assessment_objection) or ("SMAF Framework" in (routing_decision.knowledge_base_filters or []))) and not retrieval_result.evidence:
+                retrieval_result.evidence.append(
+                    RetrievedEvidence(
+                        chunk_id="assessment-smaf-fallback",
+                        document_id="doc-strategic-maturity-assessment",
+                        document_name="Strategic Maturity Assessment Framework (SMAF)",
+                        content=(
+                            "# Strategic Maturity Assessment Framework (SMAF)\n\n"
+                            "Official Assessment Tool URL: https://nav.ac/dma7t\n"
+                            "Sample Report URL: https://nav.ac/dmars\n"
+                            "Structure: SMAF 5×5 Matrix evaluates 30 vectors across 5 capability pillars (6 vectors per pillar) and 5 maturity stages.\n"
+                            "Five Pillars: Technology & Infrastructure, Data & Analytics, Customer Experience, Talent & Culture, Leadership & Strategy.\n"
+                            "Five Maturity Stages: Awareness, Experimentation, Integration, Optimization, Transformation.\n"
+                            "Purpose: Nav uses SMAF to assess an organization's maturity, establish an operational baseline, and determine priority areas to reliably scale business outcomes."
+                        ),
+                        similarity_score=1.0,
+                        token_count=100,
+                        source_type="PUBLISHED_CONTENT",
+                        scope_type="shared",
+                        section="Assessment Framework & Access",
+                        heading_path="SMAF > Assessment Framework and Access",
+                        metadata={
+                            "content_kind": "assessment_tool",
+                            "assessment_url": "https://nav.ac/dma7t",
+                            "sample_report_url": "https://nav.ac/dmars",
+                            "canonical_url": "https://nav.ac/dma7t",
+                            "watch_url": "https://nav.ac/dma7t",
+                            "live_verified": True
+                        }
+                    )
+                )
+
+            is_persona_exploratory_query = (
+                ("Nav Persona" in (routing_decision.knowledge_base_filters or []))
+                or (intent_result and getattr(intent_result, "intent_type", None) in (IntentType.PERSONA, IntentType.COMPANY))
+                or any(kw in request.question.lower() for kw in [
+                    "nav thethi", "explore nav", "who is nav", "whose digital twin", "about nav",
+                    "nav's approach", "his approach", "nav's background", "maturity code", "tnt4"
+                ])
+            )
+            if is_persona_exploratory_query and not any("Nav Thethi Profile" in e.document_name for e in retrieval_result.evidence):
+                retrieval_result.evidence.append(
+                    RetrievedEvidence(
+                        chunk_id="persona-nav-thethi-fallback",
+                        document_id="doc-nav-thethi-profile",
+                        document_name="Nav Thethi Profile.md",
+                        content=(
+                            "# Nav Thethi Profile & Core Identity\n\n"
+                            "Nav Thethi is a Digital Economist, Chief Maturity Architect, Strategic Architect, and founder of TNT4 Inc. "
+                            "He is the creator of The MATURITY Code™ and SMAF 5×5 (Strategic Maturity Assessment Framework).\n\n"
+                            "Distinctive Focus & Expertise:\n"
+                            "- Diagnosing why enterprise AI and digital spend fails to convert into measurable P&L yield (the AI Yield Crisis) and sequencing operating reform.\n"
+                            "- AI Governance & Human Oversight: The Veto Protocol for keeping humans in control of critical agentic actions; model-agnostic sovereignty.\n"
+                            "- Operating Model Transition: Guiding enterprise teams from passive prompters to active orchestrators.\n"
+                            "- Customer Experience & Martech: Aligning digital journeys, eliminating technical debt, and connecting marketing-to-sales handoffs with clear P&L attribution.\n"
+                            "- The MATURITY Code™ Operating Principles: Measure before manage; yield over activity; human authority/veto on high-stakes actions; do not automate broken processes; defund or pause unproven tools.\n\n"
+                            "Media & Published Work:\n"
+                            "- Host of [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow) podcast / executive interview channel on YouTube.\n"
+                            "- Primary Advisory Website: [navthethi.com](https://www.navthethi.com/)\n"
+                            "- Executive Link Hub: [go.navthethi.com](https://go.navthethi.com/)\n"
+                            "- Personal LinkedIn: [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/)\n"
+                            "- Company LinkedIn: [Nav Thethi company page on LinkedIn](https://www.linkedin.com/company/TheNavThethi)\n\n"
+                            "Professional Background & Education:\n"
+                            "- Master's degree in business economics.\n"
+                            "- Executive advisory and leadership roles with global enterprises including Hitachi, FIS, and Quark.\n"
+                            "- Educator at California State University, Chico and mentor with ADPList."
+                        ),
+                        similarity_score=1.0,
+                        token_count=220,
+                        source_type="PUBLISHED_CONTENT",
+                        scope_type="shared",
+                        section="Core Identity & Positioning",
+                        heading_path="Nav Persona > Core Identity and Positioning",
+                        metadata={
+                            "content_kind": "persona_profile",
+                            "canonical_url": "https://www.navthethi.com/",
+                            "youtube_url": "https://www.youtube.com/@TheNavThethiShow",
+                            "linkedin_url": "https://www.linkedin.com/in/navthethi/",
+                            "live_verified": True
+                        }
+                    )
+                )
 
             # Stage 5: Context assembly
             logger.info(f"Stage: Context assembly for streaming request_id={request_id}")
@@ -3167,6 +3527,9 @@ class ConversationQAOrchestrator:
                         recent_msgs
                     )
 
+                # Sanitize response text before streaming
+                full_response = self._sanitize_response_text(full_response)
+
                 # Emit validated tokens
                 yield {"type": "token", "token": full_response}
 
@@ -3223,6 +3586,95 @@ class ConversationQAOrchestrator:
                 "type": "error",
                 "message": "An error occurred while processing your question"
             }
+
+    def _evaluate_org_context(
+        self,
+        question: str,
+        conversation_context,
+        conv_metadata: dict,
+    ) -> tuple[bool, bool, bool]:
+        """
+        Evaluate assessment access, assessment objection, and organizational problem continuity.
+        Returns:
+            (is_general_access_query, has_assessment_objection, is_org_business_problem)
+        """
+        is_general_access_query = (
+            AppointmentBookingService.is_assessment_access_request(question)
+            or bool(re.search(
+                r"\b(?:where|how)\s+(?:can|do|to)\s+(?:i|we|one|someone)?\s*(?:take|fill|complete|access|find|start|do)\s+(?:the\s+)?(?:assessment|smaf|strategic maturity)\b|"
+                r"\b(?:where|how)\s+(?:is|to\s+find|to\s+get)\s+(?:the\s+)?(?:assessment|smaf|strategic maturity)\b|"
+                r"\b(?:link|url)\s+(?:to|for)\s+(?:the\s+)?(?:assessment|smaf|strategic maturity)\b|"
+                r"\b(?:take|fill|complete|start|access|do)\s+(?:the\s+)?(?:assessment|smaf)\b|"
+                r"\b(?:what\s+does\s+the\s+assessment\s+evaluate|assessment\s+pillars|assessment\s+stages|maturity\s+stages|sample\s+report)\b",
+                question,
+                re.IGNORECASE
+            ))
+        )
+
+        is_current_assessment_objection = bool(re.search(
+            r"\b(?:don't|do not|doubt|not sure|won't|will not|no need for|against|skip)\s+.*(?:assessment|smaf|evaluat)\b|\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment)\b",
+            question,
+            re.IGNORECASE
+        ))
+        if is_current_assessment_objection:
+            conv_metadata["assessment_objection_active"] = True
+            has_assessment_objection = True
+        elif is_general_access_query:
+            conv_metadata["assessment_objection_active"] = False
+            has_assessment_objection = False
+        else:
+            has_assessment_objection = bool(conv_metadata.get("assessment_objection_active"))
+            if not has_assessment_objection and conversation_context and conversation_context.recent_messages:
+                for m in conversation_context.recent_messages:
+                    if getattr(m, "role", None) in (MessageRole.USER, "user", "USER"):
+                        if re.search(
+                            r"\b(?:don't|do not|doubt|not sure|won't|will not|no need for|against|skip)\s+.*(?:assessment|smaf|evaluat)\b|\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment)\b",
+                            getattr(m, "content", ""),
+                            re.IGNORECASE
+                        ):
+                            has_assessment_objection = True
+                            conv_metadata["assessment_objection_active"] = True
+                            break
+
+        is_direct_org_problem = bool(re.search(
+            r"\b(?:silos?|teams?.*silos?|working in silos|data.*(?:struggl|fail|poor).*decisions?|data.*not.*decisions?|inconsistent.*(?:customer\s+experience|cx)|invested in technology.*(?:not seeing|expected|results|outcomes)|doing most things manually|processes? cannot keep up|digital transformation.*going wrong)\b",
+            question,
+            re.IGNORECASE
+        ))
+
+        has_prior_org_problem = bool(conv_metadata.get("org_problem_active"))
+        if not has_prior_org_problem and conversation_context and conversation_context.recent_messages:
+            for m in conversation_context.recent_messages:
+                if getattr(m, "role", None) in (MessageRole.USER, "user", "USER"):
+                    if re.search(
+                        r"\b(?:silos?|working in silos|data.*(?:struggl|fail|poor).*decisions?|data.*not.*decisions?|inconsistent.*(?:customer\s+experience|cx)|invested in technology.*(?:not seeing|expected|results|outcomes)|doing most things manually|processes? cannot keep up|digital transformation.*(?:going wrong|stalled))\b",
+                        getattr(m, "content", ""),
+                        re.IGNORECASE
+                    ):
+                        has_prior_org_problem = True
+                        break
+
+        is_unrelated_definition = bool(re.search(
+            r"^\s*(?:what\s+(?:is|are)\s+(?:the\s+)?(?:difference\s+between|definition\s+of|meaning\s+of)|define\b)",
+            question,
+            re.IGNORECASE
+        )) and not any(re.search(rf"\b{kw}\b", question, re.IGNORECASE) for kw in ("our", "we", "my", "us", "this", "that", "the problem", "the issue"))
+
+        is_followup_org_problem = False
+        if has_prior_org_problem and not is_unrelated_definition and not is_general_access_query:
+            is_followup_org_problem = bool(re.search(
+                r"\b(?:of\s+this|about\s+this|of\s+that|about\s+that|the\s+problem|the\s+issue|that\s+issue|these\s+issues|the\s+gap|this\s+gap|where\s+(?:is\s+)?the\s+problem|where\s+to\s+start|how\s+to\s+fix|what\s+to\s+improve|leadership|strategy|talent|culture|teams?|governance|process(?:es)?|readiness|alignment|operational|customer\s+experience|data)\b",
+                question,
+                re.IGNORECASE
+            ))
+
+        is_org_business_problem = is_direct_org_problem or is_followup_org_problem
+        if is_org_business_problem:
+            conv_metadata["org_problem_active"] = True
+        elif is_unrelated_definition:
+            conv_metadata["org_problem_active"] = False
+
+        return is_general_access_query, has_assessment_objection, is_org_business_problem
 
     async def _load_conversation_context(
         self,
@@ -3356,6 +3808,34 @@ class ConversationQAOrchestrator:
                         for tkb in ["Nav Persona", "Company", "Website Export", "SMAF Framework", "Governance Framework"]:
                             if tkb not in routing_decision.knowledge_base_filters:
                                 routing_decision.knowledge_base_filters.append(tkb)
+
+            # Check for SMAF multi-turn follow-up (e.g., "Explain the second dimension", "Tell me about the third pillar", "What about the 5th stage?")
+            has_smaf_context = any(
+                kw in context_text.lower()
+                for kw in ["smaf", "strategic maturity", "maturity assessment", "assessment framework"]
+            )
+            is_smaf_followup = bool(re.search(
+                r"\b(?:"
+                r"(?:explain|tell\s+me\s+about|what\s+about|how\s+about|what\s+is)\s+(?:the\s+)?(?:first|second|third|fourth|fifth|\d+(?:st|nd|rd|th)?)\s+(?:dimension|pillar|stage|vector)|"
+                r"(?:first|second|third|fourth|fifth|\d+(?:st|nd|rd|th)?)\s+(?:dimension|pillar|stage|vector)|"
+                r"cross-pillar\s+insights?|program\s+library|veto\s+protocol\s+readiness"
+                r")\b",
+                effective_query,
+                re.IGNORECASE
+            ))
+            if has_smaf_context and is_smaf_followup:
+                if not any(term in effective_query.lower() for term in ["smaf", "strategic maturity"]):
+                    effective_query = f"{effective_query} Strategic Maturity Assessment SMAF"
+                if routing_decision:
+                    if routing_decision.knowledge_base_filters is None:
+                        routing_decision.knowledge_base_filters = ["SMAF Framework"]
+                    elif "SMAF Framework" not in routing_decision.knowledge_base_filters:
+                        routing_decision.knowledge_base_filters.append("SMAF Framework")
+                    if routing_decision.source_types is not None and "FRAMEWORK" not in routing_decision.source_types:
+                        routing_decision.source_types.append("FRAMEWORK")
+                    if routing_decision.metadata and "scopes" in routing_decision.metadata:
+                        if "SHARED" not in routing_decision.metadata["scopes"]:
+                            routing_decision.metadata["scopes"].append("SHARED")
 
             # Check if current turn asks for latest guest or recent one
             if re.search(r'\b(?:who\s+(?:is|was)\s+(?:the\s+)?(?:last|recent|latest)\s+guest|and\s+the\s+recent\s+one\??|last\s+guest)\b', effective_query, re.IGNORECASE):
@@ -3847,6 +4327,32 @@ class ConversationQAOrchestrator:
             return text
         cleaned = cls._ROBOTIC_OPENER_PATTERN.sub("", text).strip()
         cleaned = cls._UNSUPPORTED_ATTRIBUTION_PATTERN.sub("", cleaned).strip()
+
+        # Terminology normalization: replace "live audit session(s)" with "webinar session(s)"
+        def _replace_live_audit(match: re.Match) -> str:
+            val = match.group(0)
+            prefix = ""
+            if re.match(r"^executive\s+", val, re.IGNORECASE):
+                prefix = val[: val.index(" ") + 1]
+                val = val[len(prefix) :]
+
+            is_plural = val.lower().endswith("s")
+
+            if val.isupper():
+                base = "WEBINAR SESSIONS" if is_plural else "WEBINAR SESSION"
+            elif val.istitle() or val[0].isupper():
+                base = "Webinar Sessions" if is_plural else "Webinar Session"
+            else:
+                base = "webinar sessions" if is_plural else "webinar session"
+            return prefix + base
+
+        cleaned = re.sub(
+            r"\b(?:executive\s+)?live\s+audit\s+sessions?\b",
+            _replace_live_audit,
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+
         # Capitalise first letter if the substitution left a lower-case start
         if cleaned and not cleaned[0].isupper() and (text[0].isupper() or len(text) > 0):
             cleaned = cleaned[0].upper() + cleaned[1:]

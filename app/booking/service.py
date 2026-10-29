@@ -4,7 +4,7 @@ import asyncio
 import re
 import uuid
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Optional
+from typing import List, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 try:
@@ -39,6 +39,7 @@ from app.booking.schemas import (
     AppointmentAvailability,
     AppointmentDetails,
     AppointmentSlot,
+    BookingResponseCategory,
     BookingState,
     BookingStatus,
 )
@@ -90,6 +91,10 @@ class AppointmentBookingService:
         r"(?:book|schedule|set\s+up)\s+(?:(?:me|us)\s+)?(?:a\s+)?(?:quick\s+)?(?:meeting|call|time|sync)\s+with\s+(?:the\s+)?(?:nav|him)|"
         r"(?:book|schedule)\s+(?:with\s+)?(?:the\s+)?(?:nav|him)|"
         r"(?:appointment|consultation)\s+with\s+(?:the\s+)?(?:nav|him)|"
+        r"(?:let's|can\s+we|could\s+we|i'd\s+like\s+to|want\s+to)\s+(?:arrange|schedule|set\s+up|book)\s+(?:that|the|a)\s+meeting|"
+        r"(?:book|schedule)\s+now|"
+        r"(?:get|put)\s+(?:a|the)\s+meeting\s+on\s+(?:the\s+)?calendar|"
+        r"(?:go\s+ahead\s+and\s+)?(?:schedule|book)\s+it|"
         r"(?:i'd|i\s+would|can\s+i|could\s+i|want\s+to|like\s+to|need\s+to)\s+(?:book|schedule|set\s+up)\s+(?:(?:me|us)\s+)?(?:an?\s+)?(?:appointment|meeting|consultation|call|time|(?:quick\s+)?sync))\b",
         re.IGNORECASE
     )
@@ -107,6 +112,8 @@ class AppointmentBookingService:
         r"reach\s+(?:out\s+to\s+)?(?:the\s+)?(?:nav|him)|"
         r"contact\s+(?:the\s+)?(?:nav|him)|"
         r"get\s+in\s+touch\s+with\s+(?:the\s+)?(?:nav|him))|"
+        r"(?:can|could)\s+(?:nav|him)\s+call\s+me|"
+        r"arrange\s+(?:some\s+)?time\s+with\s+(?:the\s+)?(?:nav|him)|"
         r"call\s+(?:up\s+)?(?:the\s+)?(?:nav|him)|"
         r"(?:speak|talk)\s+(?:with|to)\s+(?:the\s+)?(?:nav|him)|"
         r"discuss\s+(?:.+?\s+)?with\s+(?:the\s+)?(?:nav|him)|"
@@ -117,9 +124,10 @@ class AppointmentBookingService:
     NAV_DIRECT_EMAIL = "nav.thethi@navthethi.com"
     BOOKING_INTENT_PATTERN = EXPLICIT_BOOKING_PATTERN
     CANCEL_PATTERN = re.compile(
-        r"\b(?:cancel|stop|abort)\s+(?:(?:my|the|this|current)\s+)?"
+        r"\b(?:cancel|stop|abort|abandon)\s+(?:(?:my|the|this|current)\s+)?"
         r"(?:booking|appointment|meeting|call|session|workflow)\b|"
-        r"\b(?:changed?\s+(?:my|our)\s+mind|change\s+mind)(?!\s*[,.]?\s*(?:i'd|i\s+would|i|we|please|let's|can\s+we)?\s*(?:like\s+to\s+|want\s+to\s+|need\s+to\s+)?(?:book|schedule|set\s+up|meet|have\s+an?\s+appointment))\b|"
+        r"\b(?:changed?\s+(?:my|our)\s+mind|change\s+mind)(?!\s*[,.;:\-]?\s*(?:(?:actually|now|instead|i\'d|i\s+would|i|we|please|let\'s|can\s+(?:you|we)?|could\s+(?:you|we)?|may\s+(?:i|we)?)\s+)*(?:like\s+to\s+|want\s+to\s+|need\s+to\s+)?(?:book|schedule|set\s+up|meet|have\s+an?\s+appointment|send|share|give|provide|show|email|get|access|link|url|assessment|smaf|dma7t))\b|"
+        r"\b(?:don't|do\s+not|won't|will\s+not)\s+(?:want\s+(?:to\s+)?)?(?:continue|proceed)\s+(?:with\s+)?(?:the\s+)?(?:booking|appointment|meeting|call|session|workflow|setup)\b|"
         r"\b(?:don't|do\s+not)\s+want\s+(?:to\s+)?(?:book|meet|schedule|an?\s+appointment|a\s+meeting|a\s+call)\b|"
         r"\b(?:no\s+longer\s+want|forget\s+it|never\s*mind|nevermind|cancel\s+it|drop\s+it)\b|"
         r"^(?:cancel|stop|abort)(?:\s+(?:it|this|that|now|here|please))?[.!?]*$|"
@@ -127,6 +135,59 @@ class AppointmentBookingService:
         r"\b(?:withdraw|cancel)\s+(?:my\s+)?(?:request|booking|appointment|meeting)\b",
         re.IGNORECASE
     )
+    ASSESSMENT_ACCESS_PATTERN = re.compile(
+        r"\b(?:"
+        r"(?:send|share|give|provide|show|email|get|drop|post|paste)\s+(?:me\s+|us\s+)?(?:the\s+|a\s+)?(?:(?:strategic\s+maturity\s+)?assessment|smaf|dma7t)\s+(?:link|url)\b|"
+        r"(?:send|share|give|provide|show|email|get|drop|post|paste)\s+(?:me\s+|us\s+)?(?:the\s+|a\s+)?(?:link|url)\s+(?:to|for)\s+(?:the\s+)?(?:(?:strategic\s+maturity\s+)?assessment|smaf|dma7t)\b|"
+        r"(?:can\s+(?:you\s+)?|could\s+(?:you\s+)?|please\s+)?(?:share|send|give|provide)\s+(?:me\s+|us\s+)?(?:the\s+)?(?:assessment|smaf|dma7t)\s+(?:link|url)\b|"
+        r"(?:what\s+is|what's)\s+(?:the\s+)?(?:link|url)\s+(?:to|for)\s+(?:the\s+)?(?:(?:strategic\s+maturity\s+)?assessment|smaf|dma7t)\b|"
+        r"\b(?:link|url)\s+(?:to|for)\s+(?:the\s+)?(?:(?:strategic\s+maturity\s+)?assessment|smaf|dma7t)\b|"
+        r"\b(?:the\s+)?(?:(?:strategic\s+maturity\s+)?assessment|smaf|dma7t)\s+(?:link|url)\b|"
+        r"(?:give|grant|get|provide)\s+(?:me\s+|us\s+)?access\s+to\s+(?:the\s+)?(?:(?:strategic\s+maturity\s+)?assessment|smaf|dma7t)\b|"
+        r"\baccess\s+to\s+(?:the\s+)?(?:(?:strategic\s+maturity\s+)?assessment|smaf|dma7t)\b|"
+        r"(?:where|how)\s+(?:can|do|to|should)\s+(?:i|we|one|someone)?\s*(?:take|fill|complete|access|find|start|do)\s+(?:the\s+)?(?:(?:strategic\s+maturity\s+)?assessment|smaf|dma7t)\b|"
+        r"(?:where|how)\s+(?:is|to\s+find|to\s+get|to\s+access)\s+(?:the\s+)?(?:(?:strategic\s+maturity\s+)?assessment|smaf|dma7t)\b|"
+        r"(?:i'd\s+like\s+to|i\s+(?:want|need|would\s+like|am\s+ready)\s+to)\s+(?:take|fill|complete|start|do)\s+(?:the\s+)?(?:(?:strategic\s+maturity\s+)?assessment|smaf|dma7t)\b|"
+        r"\b(?:dma7t\s+(?:link|url)|(?:link|url)\s+(?:to|for)\s+dma7t)\b"
+        r")",
+        re.IGNORECASE
+    )
+
+    CONTEXTUAL_LINK_REQUEST_PATTERN = re.compile(
+        r"\b(?:send|share|give|provide|show|email|get|drop|paste)\s+(?:me\s+|us\s+)?(?:the\s+|that\s+|a\s+)?(?:link|url)\b|"
+        r"^\W*(?:the\s+|that\s+)?(?:link|url)(?:\s+please)?\W*$|"
+        r"\bwhere(?:'s|\s+is)\s+(?:the\s+|that\s+)?(?:link|url)\b",
+        re.IGNORECASE,
+    )
+    NON_ASSESSMENT_LINK_CONTEXT_PATTERN = re.compile(
+        r"\b(?:book|booking|appointment|meeting|call|schedule|calendar|slot|nav|him|webinar|register|registration|recording|episode|podcast)\b",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def is_contextual_assessment_link_request(
+        cls, text: Optional[str], recent_assistant_messages: Optional[List[str]]
+    ) -> bool:
+        """A bare 'send me the link' counts as an assessment-link request when the
+        assessment/SMAF was recently recommended and the message is not about booking or events."""
+        if not text or not isinstance(text, str):
+            return False
+        if not cls.CONTEXTUAL_LINK_REQUEST_PATTERN.search(text):
+            return False
+        if cls.NON_ASSESSMENT_LINK_CONTEXT_PATTERN.search(text):
+            return False
+        recent = [(m or "") for m in (recent_assistant_messages or [])][-6:]
+        return any(
+            re.search(r"nav\.ac/dma7t|strategic maturity assessment|\bsmaf\b", m, re.IGNORECASE)
+            for m in recent
+        )
+
+    @classmethod
+    def is_assessment_access_request(cls, text: Optional[str]) -> bool:
+        """Check if message is an explicit assessment or SMAF access/link request."""
+        if not text or not isinstance(text, str):
+            return False
+        return bool(cls.ASSESSMENT_ACCESS_PATTERN.search(text.strip()))
     CANCELLATION_STATUS_PATTERN = re.compile(
         r"\b(?:"
         r"(?:is|was|has)\s+(?:my|the|this|that)?\s*(?:appointment|booking|meeting|call|session|workflow)\s+(?:been\s+)?cancelled(?:\s+now)?|"
@@ -150,8 +211,8 @@ class AppointmentBookingService:
     )
     RESUME_BOOKING_PATTERN = re.compile(
         r"\b(?:"
-        r"(?:return|go\s+back|get\s+back|back|resume|continue|finish|proceed)\s+(?:to|with|on)?\s*(?:the\s+)?(?:booking|scheduling|appointment|meeting|setup)\b|"
-        r"(?:can\s+we|could\s+we|let's|i'd\s+like\s+to|i\s+want\s+to)\s+(?:return|go\s+back|get\s+back|resume|continue|finish|proceed)\s+(?:to|with)?\s*(?:the\s+)?(?:booking|scheduling|appointment|meeting)\b|"
+        r"(?:return|go\s+back|get\s+back|back|resume|continue|finish|proceed)\s+(?:to|with|on)?\s*(?:the\s+)?(?:booking|scheduling|arranging|appointment|meeting|setup)\b|"
+        r"(?:can\s+we|could\s+we|let's|i'd\s+like\s+to|i\s+want\s+to)\s+(?:return|go\s+back|get\s+back|resume|continue|finish|proceed)\s+(?:to|with)?\s*(?:the\s+)?(?:booking|scheduling|arranging|appointment|meeting)\b|"
         r"(?:let's|can\s+we|could\s+we|i'd\s+like\s+to|want\s+to)\s+(?:book|schedule)\s+(?:the\s+)?(?:meeting|appointment|call)\s+now\b|"
         r"back\s+to\s+(?:the\s+)?(?:meeting|appointment|booking)\b"
         r")",
@@ -181,23 +242,28 @@ class AppointmentBookingService:
     )
     PRIVACY_REFUSAL_PATTERN = re.compile(
         r"\b(?:"
-        r"(?:not|un|don'?t\s+feel|do\s+not\s+feel)\s*comfortable\s+(?:providing|sharing|giving|with\s+(?:giving|sharing|providing))"
-        r"(?:\s+(?:my|our|any|a|the|these|this)?\s*(?:personal|private|confidential|sensitive|contact)?\s*(?:name|email|mail|e-mail|phone|number|mobile|contact|info|information|inforamtion|details|dteails|detials|anything|data))?|"
+        r"(?:that'?s|that\s+is|it'?s|it\s+is|this\s+is)\s+(?:private|confidential|sensitive|personal|none\s+of\s+your\s+business)\b|"
+        r"^(?:that'?s|that\s+is|it'?s|it\s+is|this\s+is)?\s*(?:private|confidential|sensitive|none\s+of\s+your\s+business)[.!?]*$|"
+        r"(?:prefer|want|need|keep\s+(?:it|my\s+details)?|due\s+to|for)\s+privacy\b|"
+        r"(?:prefer\s+not\s+to\s+say|rather\s+not\s+say|won'?t\s+say|not\s+saying)\b|"
+        r"(?:not|un|don'?t\s+feel|do\s+not\s+feel)\s*comfortable\s+(?:providing|sharing|giving|with\s+(?:giving|sharing|providing|that|this))"
+        r"(?:\s+(?:about|my|our|any|a|the|these|this|that)?\s*(?:personal|private|confidential|sensitive|contact)?\s*(?:name|email|mail|e-mail|phone|number|mobile|contact|info|information|inforamtion|details|dteails|detials|company|anything|data|that|this))?|"
+        r"(?:i|we|i'd|i\s+would|let's\s+not|lets\s+not)?\s*"
         r"(?:don'?t|do\s+not|won'?t|will\s+not|refuse\s*(?:to)?|cannot|can'?t|prefer\s+not\s+to|rather\s+not|not\s+(?:willing|ready|going)\s+to|unwilling\s+to)"
         r"\s+(?:(?:want|wish|like|plan|intend|going|feel\s+like)\s+(?:to\s+)?)?"
-        r"(?:give|giving|share|sharing|provide|providing|drop|disclose|reveal|enter|send|tell)"
-        r"(?:\s+(?:my|our|any|a|the|these|such|this|that|me|you))*"
-        r"(?:\s+(?:personal|private|confidential|sensitive|contact|contacting))?"
-        r"\s*(?:name|email|mail|e-mail|phone|number|mobile|contact|info|information|inforamtion|details|dteails|detials|data|anything)\b|"
-        r"no\s+(?:personal|private|contact)?\s*(?:name|phone|number|mobile|email|mail|contact\s+info|details|dteails|detials|info|information)|"
+        r"(?:give|giving|share|sharing|provide|providing|drop|disclose|disclosing|reveal|revealing|enter|send|tell)"
+        r"(?:\s+(?:about|to\s+you|you|my|our|any|a|the|these|such|this|that|me|here))*"
+        r"(?:\s+(?:personal|private|confidential|sensitive|contact|contacting|company))?"
+        r"\s*(?:name|email|mail|e-mail|phone|number|mobile|contact|info|information|inforamtion|details|dteails|detials|company|data|anything|that|this)\b|"
+        r"no\s+(?:personal|private|contact)?\s*(?:name|phone|number|mobile|email|mail|contact\s+info|details|dteails|detials|info|information|company)|"
         r"(?:not\s+(?:giving|sharing|providing|disclosing))"
-        r"(?:\s+(?:my|our|any|a|the|these|this))*"
+        r"(?:\s+(?:about|my|our|any|a|the|these|this|that))*"
         r"(?:\s+(?:personal|private|contact))?"
-        r"\s*(?:name|email|mail|e-mail|phone|number|mobile|details|dteails|detials|info|information|anything)\b|"
+        r"\s*(?:name|email|mail|e-mail|phone|number|mobile|details|dteails|detials|info|information|company|anything|that)\b|"
         r"(?:keep\s+(?:my|our|it)?\s*(?:details|info|information|data)?\s*private|for\s+privacy\s+reasons|due\s+to\s+privacy|prefer\s+privacy|privacy\s+reasons)\b|"
-        r"(?:can\s+i|can\s+we|may\s+i)\s+(?:just\s+)?(?:email|mail|contact)\s+(?:him|nav)\s*(?:directly)?\b|"
-        r"(?:what\s+is|give\s+me|share)\s+(?:his|nav's|the)\s+(?:email|mail|contact)\b|"
-        r"email\s+(?:him|nav)\s+directly\b"
+        r"(?:can\s+i|can\s+we|may\s+i)\s+(?:just\s+)?(?:contact|email|reach|message|write\s+to)\s+(?:nav|him)\s*(?:directly)?\s*(?:instead)?\b|"
+        r"(?:what\s+is|give\s+me|share|provide)\s+(?:his|nav's|the)\s+(?:direct\s+)?(?:email|mail|contact)\b|"
+        r"(?:contact|email)\s+(?:him|nav)\s+directly(?:\s+instead)?\b"
         r")",
         re.IGNORECASE
     )
@@ -285,9 +351,9 @@ class AppointmentBookingService:
     )
     INTENT_WRAPPER_PATTERN = re.compile(
         r"^(?:"
-        r"(?:(?:i|we)\s+(?:want|need|would\s+like)\s+to\s+(?:discuss|talk\s+about)\s+)|"
-        r"(?:(?:can|could|may)\s+(?:i|we)\s+(?:discuss|talk\s+about)\s+)|"
-        r"(?:to\s+(?:discuss|talk\s+about)\s+)|"
+        r"(?:(?:i|we)\s+(?:want|need|would\s+like|have|had)\s+to\s+(?:discuss|talk\s+about)\s+(?:regarding\s+|about\s+)?)|"
+        r"(?:(?:can|could|may)\s+(?:i|we)\s+(?:discuss|talk\s+about)\s+(?:regarding\s+|about\s+)?)|"
+        r"(?:to\s+(?:discuss|talk\s+about)\s+(?:regarding\s+|about\s+)?)|"
         r"(?:(?:discussing|talking\s+about|regarding|about)\s+)|"
         r"(?:(?:i\s+want\s+to|we\s+want\s+to|i\s+would\s+like\s+to|we\s+would\s+like\s+to|i'd\s+like\s+to)\s+)"
         r")",
@@ -318,26 +384,80 @@ class AppointmentBookingService:
             re.IGNORECASE
         ):
             return None
+        # Reject strings that are too long to be a concise meeting reason (introductory context bleed).
+        # Legitimate meeting topics are rarely more than ~100 characters.
+        if len(clean) > 100:
+            return None
         return clean
 
+    # Bare action verbs that may appear at the start of an extracted meeting reason
+    _BARE_VERB_PATTERN = re.compile(
+        r"^(integrate|implement|deploy|adopt|use|leverage|explore|build|develop|"
+        r"improve|scale|optimise|optimize|transform|automate|streamline|"
+        r"establish|create|design|migrate|modernise|modernize|restructure|"
+        r"consolidate|align|evaluate|assess|review|reduce|increase|drive)(\b.*)",
+        re.IGNORECASE
+    )
+
     @classmethod
-    def _format_meeting_intro(cls, reason: Optional[str]) -> str:
+    def _as_gerund_phrase(cls, text: str) -> str:
+        """Convert a bare-infinitive verb phrase to its gerund form for natural sentence composition.
+        e.g. 'integrate AI into our CX department' → 'integrating AI into our CX department'
+        If text does not start with a known bare verb, it is returned unchanged.
+        """
+        m = cls._BARE_VERB_PATTERN.match(text)
+        if not m:
+            return text
+        verb = m.group(1)
+        rest = m.group(2)  # everything after the verb (may be empty or start with space)
+        # Build gerund: drop trailing 'e' before adding 'ing' (integrate→integrating, use→using)
+        # but keep 'e' when verb ends in 'ee', 'oe', or 'ye' (none in our list, safe to ignore)
+        if verb.endswith("e") and not verb.endswith("ee"):
+            gerund = verb[:-1] + "ing"
+        else:
+            gerund = verb + "ing"
+        # Preserve original casing of the first letter
+        if verb[0].isupper():
+            gerund = gerund[0].upper() + gerund[1:]
+        return gerund + rest
+
+    @classmethod
+    def _format_meeting_intro(cls, reason: Optional[str], missing_fields: Optional[list[str]] = None) -> str:
         """Format the opening booking intro sentence naturally with the normalized meeting reason."""
+        field_labels = {
+            "issue": "the reason for your meeting",
+            "name": "your full name",
+            "email": "email address",
+            "company_name": "company name",
+            "phone": "mobile number",
+        }
+        if missing_fields:
+            needed_labels = [field_labels[f] for f in missing_fields if f in field_labels]
+            if len(needed_labels) > 1:
+                needed_str = ", ".join(needed_labels[:-1]) + f", and {needed_labels[-1]}"
+            elif needed_labels:
+                needed_str = needed_labels[0]
+            else:
+                needed_str = "a few details"
+        else:
+            needed_str = "the reason for your meeting, your full name, email address, company name, and mobile number"
+
         if not reason:
-            return "Of course. To arrange a meeting with Nav, I'll need a few details first: the reason for your meeting, your full name, email address, company name, and mobile number. "
+            return f"Of course. To arrange a meeting with Nav, I'll need a few details first: {needed_str}. "
         norm = cls.normalize_meeting_reason(reason)
         if not norm:
-            return "Of course. To arrange a meeting with Nav, I'll need a few details first: the reason for your meeting, your full name, email address, company name, and mobile number. "
+            return f"Of course. To arrange a meeting with Nav, I'll need a few details first: {needed_str}. "
         clean = norm.strip().rstrip(".?!")
         if re.match(r"^(?:to\s+discuss|discussing)\b", clean, re.IGNORECASE):
             prefix = "to discuss " if re.match(r"^to\s+discuss\b", clean, re.IGNORECASE) else "discussing "
             body = re.sub(r"^(?:to\s+discuss|discussing)\s+", "", clean, flags=re.IGNORECASE)
-            return f"Of course. To arrange a meeting with Nav {prefix}{body}, I'll need a few details: your full name, email address, company name, and mobile number. "
+            return f"Of course. To arrange a meeting with Nav {prefix}{body}, I'll need a few details: {needed_str}. "
         elif re.match(r"^discuss\b", clean, re.IGNORECASE):
             body = re.sub(r"^discuss\s+", "", clean, flags=re.IGNORECASE)
-            return f"Of course. To arrange a meeting with Nav to discuss {body}, I'll need a few details: your full name, email address, company name, and mobile number. "
+            return f"Of course. To arrange a meeting with Nav to discuss {body}, I'll need a few details: {needed_str}. "
         else:
-            return f"Of course. To arrange a meeting with Nav regarding {clean}, I'll need a few details: your full name, email address, company name, and mobile number. "
+            display = cls._as_gerund_phrase(clean)
+            return f"Of course. To arrange a meeting with Nav regarding {display}, I'll need a few details: {needed_str}. "
 
     @classmethod
     def _format_meeting_context(cls, reason: Optional[str]) -> str:
@@ -349,10 +469,13 @@ class AppointmentBookingService:
             return ""
         clean = norm.strip().rstrip(".?!")
         if re.match(r"^(?:to\s+discuss|discussing)\b", clean, re.IGNORECASE):
-            return f" to discuss {re.sub(r'^(?:to\s+discuss|discussing)\s+', '', clean, flags=re.IGNORECASE)}"
+            topic = re.sub(r'^(?:to\s+discuss|discussing)\s+', '', clean, flags=re.IGNORECASE)
+            return f" to discuss {topic}"
         elif re.match(r"^discuss\b", clean, re.IGNORECASE):
-            return f" to discuss {re.sub(r'^discuss\s+', '', clean, flags=re.IGNORECASE)}"
-        return f" regarding {clean}"
+            topic = re.sub(r'^discuss\s+', '', clean, flags=re.IGNORECASE)
+            return f" to discuss {topic}"
+        display = cls._as_gerund_phrase(clean)
+        return f" regarding {display}"
 
     @classmethod
     def is_pure_contact_request(cls, message: str) -> bool:
@@ -393,6 +516,142 @@ class AppointmentBookingService:
             re.IGNORECASE
         )) or has_discuss_topic
         return not has_substantive_topic
+
+    @classmethod
+    def is_resume_booking_request(cls, text: Optional[str]) -> bool:
+        """Check if message is an intent to resume booking, excluding explicit negations."""
+        if not text or not isinstance(text, str):
+            return False
+        if not cls.RESUME_BOOKING_PATTERN.search(text):
+            return False
+        if re.search(
+            r"\b(?:don'?t|do\s+not|won'?t|will\s+not|refuse\s+to|stop)\s+(?:want\s+to\s+)?(?:return|go\s+back|get\s+back|resume|continue|finish|proceed)\b",
+            text,
+            re.IGNORECASE,
+        ):
+            return False
+        return True
+
+    @classmethod
+    def classify_booking_response(
+        cls,
+        user_message: str,
+        current_field: Optional[str] = None,
+        booking: Optional["AppointmentModel"] = None,
+    ) -> BookingResponseCategory:
+        """Context-aware classification of user message during booking workflow.
+
+        Categories:
+        - PROVIDED_DETAIL: User provided the requested field or contact detail.
+        - PRIVACY_REFUSAL: User declines to share personal or sensitive details.
+        - SKIP_REQUEST: User asks to skip or bypass the current field or step.
+        - CLARIFICATION_REQUEST: User asks why information is needed or how it is used.
+        - BOOKING_CANCELLATION: User explicitly wants to cancel or abandon booking.
+        - UNRELATED_OR_AMBIGUOUS: Unrelated questions, off-topic chat, or ambiguous messages.
+        """
+        if not user_message or not isinstance(user_message, str):
+            return BookingResponseCategory.UNRELATED_OR_AMBIGUOUS
+
+        msg = user_message.strip()
+
+        # If it's an assessment access request, it's not a booking detail / refusal
+        if cls.is_assessment_access_request(msg):
+            return BookingResponseCategory.UNRELATED_OR_AMBIGUOUS
+
+        # 1. Clarification Request
+        if (
+            cls.WHY_REQUIRED_PATTERN.search(msg)
+            or re.search(
+                r"\bwhy\s+(?:is\s+(?:this|it|that|these)\s+(?:needed|required|necessary)|do\s+you\s+need|is\s+it\s+necessary|must\s+i|should\s+i|do\s+i\s+have\s+to|are\s+you\s+asking|ask|require|want)\b",
+                msg,
+                re.IGNORECASE,
+            )
+            or re.search(
+                r"\bwhat\s+(?:do\s+you\s+need|will\s+you\s+do\s+with|is\s+it\s+for|are\s+these\s+for)\b",
+                msg,
+                re.IGNORECASE,
+            )
+        ):
+            return BookingResponseCategory.CLARIFICATION_REQUEST
+
+        # 2. Skip Request
+        if cls.CAN_PROCEED_WITHOUT_PATTERN.search(msg) or re.search(
+            r"\b(?:can\s+(?:i|we)|could\s+(?:i|we)|let'?s|please)?\s*(?:skip|bypass|omit|leave\s+blank|proceed\s+without|continue\s+without)\b",
+            msg,
+            re.IGNORECASE,
+        ):
+            return BookingResponseCategory.SKIP_REQUEST
+
+        # 3. Privacy Refusal
+        # Layer 1: Deterministic regex pattern matching
+        if cls.PRIVACY_REFUSAL_PATTERN.search(msg):
+            return BookingResponseCategory.PRIVACY_REFUSAL
+
+        # Layer 2: Contextual privacy refusal when a specific field is being collected
+        if current_field in ("email", "phone", "name", "company_name", "issue"):
+            clean_short = msg.rstrip(".?! \t\n\r").lower()
+            if re.fullmatch(
+                r"(?:i'd\s+|i\s+would\s+)?rather\s+not|"
+                r"(?:i\s+)?prefer\s+not\s+to(?:\s+say|\s+provide|\s+share)?|"
+                r"(?:i'm\s+|i\s+am\s+)?not\s+comfortable(?:\s+with\s+that|\s+with\s+this)?|"
+                r"(?:that'?s|it'?s|this\s+is)?\s*(?:private|confidential|sensitive)|"
+                r"no\s+(?:email|phone|number|mobile|company|name|details|info)|"
+                r"(?:i\s+)?(?:don'?t|do\s+not)\s+have\s+(?:an?\s+)?(?:email|phone|company|number)|"
+                r"(?:i\s+)?(?:won'?t|will\s+not|refuse\s+to)\s+(?:share|give|provide)(?:\s+(?:that|it|this))?|"
+                r"let's\s+not\s+share\b.*",
+                clean_short,
+                re.IGNORECASE,
+            ):
+                return BookingResponseCategory.PRIVACY_REFUSAL
+
+        # 4. Booking Cancellation (explicit cancel/stop/abandon intent or mind change)
+        if cls.CANCEL_PATTERN.search(msg) and not cls.is_resume_booking_request(msg):
+            if booking is not None or re.search(r"\b(?:book|appointment|meeting|call|session|workflow|mind)\b", msg, re.IGNORECASE):
+                return BookingResponseCategory.BOOKING_CANCELLATION
+
+        # 5. Provided Detail detection
+        if current_field == "email":
+            if cls.EMAIL_PATTERN.search(msg) or ("@" in msg and "." in msg.split("@")[-1]):
+                return BookingResponseCategory.PROVIDED_DETAIL
+        elif current_field == "phone":
+            phone_match = cls.PHONE_PATTERN.search(msg)
+            if (phone_match and len(phone_match.group(0).strip()) >= 7) or (re.search(r"\d", msg) and len(re.findall(r"\d", msg)) >= 7):
+                return BookingResponseCategory.PROVIDED_DETAIL
+        elif current_field == "name":
+            if cls.NAME_PATTERN.search(msg):
+                return BookingResponseCategory.PROVIDED_DETAIL
+            clean_cand = msg.rstrip(".?! \t\n\r")
+            if (
+                re.fullmatch(r"[A-Za-z][A-Za-z'’ -]{1,50}", clean_cand)
+                and len(clean_cand.split()) <= 4
+                and not cls.INQUIRY_QUESTION_PATTERN.search(clean_cand)
+                and not cls.OBJECTION_PATTERN.search(clean_cand)
+                and not re.search(r"\b(?:why|what|how|cancel|stop|no|skip)\b", clean_cand, re.IGNORECASE)
+            ):
+                return BookingResponseCategory.PROVIDED_DETAIL
+        elif current_field == "company_name":
+            if cls.COMPANY_PATTERN.search(msg):
+                return BookingResponseCategory.PROVIDED_DETAIL
+            clean_cand = msg.rstrip(".?! \t\n\r")
+            if (
+                len(clean_cand) <= 80
+                and not cls.INQUIRY_QUESTION_PATTERN.search(clean_cand)
+                and not cls.OBJECTION_PATTERN.search(clean_cand)
+                and not re.search(r"\b(?:why|what|how|cancel|stop|no|skip)\b", clean_cand, re.IGNORECASE)
+            ):
+                return BookingResponseCategory.PROVIDED_DETAIL
+        elif current_field == "issue":
+            if cls.ISSUE_PATTERN.search(msg):
+                return BookingResponseCategory.PROVIDED_DETAIL
+            if cls.normalize_meeting_reason(msg):
+                return BookingResponseCategory.PROVIDED_DETAIL
+
+        # General detail check if current_field is None or across fields
+        if cls.EMAIL_PATTERN.search(msg) or cls.PHONE_PATTERN.search(msg):
+            return BookingResponseCategory.PROVIDED_DETAIL
+
+        # 6. Unrelated or Ambiguous Fallback
+        return BookingResponseCategory.UNRELATED_OR_AMBIGUOUS
 
 
     def __init__(
@@ -538,16 +797,14 @@ class AppointmentBookingService:
 
         if booking is None:
             if not force_booking_intent:
-                if (
-                    self.CANCEL_PATTERN.search(user_message)
-                    and re.search(r"\b(?:book|appointment|meeting|call|session|workflow|mind)\b", user_message, re.IGNORECASE)
-                ):
+                response_cat = self.classify_booking_response(user_message, current_field=None, booking=None)
+                if response_cat == BookingResponseCategory.BOOKING_CANCELLATION:
                     return (
                         "You don't currently have an active appointment scheduled or booking in progress. "
                         "How else can I assist you?",
                         {"state": "no_active_booking"}
                     )
-                if self.CAN_PROCEED_WITHOUT_PATTERN.search(user_message):
+                if response_cat == BookingResponseCategory.SKIP_REQUEST:
                     is_phone = bool(re.search(r"\b(?:phone|mobile|number)\b", user_message, re.IGNORECASE))
                     if is_phone:
                         return (
@@ -559,13 +816,16 @@ class AppointmentBookingService:
                             f"An email address is required so we can send your calendar invitation and appointment confirmation. We cannot complete the booking without it. If you prefer not to share your email, you can reach out to Nav directly at **{self.NAV_DIRECT_EMAIL}**.",
                             {"state": "booking_requirement_explained", "field": "email"}
                         )
-                if self.PRIVACY_REFUSAL_PATTERN.search(user_message):
+                if response_cat == BookingResponseCategory.PRIVACY_REFUSAL:
                     is_email_refusal = bool(re.search(r"\b(?:email|mail|e-mail)\b", user_message, re.IGNORECASE))
                     is_phone_refusal = bool(re.search(r"\b(?:phone|mobile|number)\b", user_message, re.IGNORECASE))
-                    if is_email_refusal and not is_phone_refusal:
+                    is_company_refusal = bool(re.search(r"\b(?:company|organization|organisation|workplace)\b", user_message, re.IGNORECASE))
+                    if is_email_refusal and not is_phone_refusal and not is_company_refusal:
                         declined_detail = "your email address"
-                    elif is_phone_refusal and not is_email_refusal:
+                    elif is_phone_refusal and not is_email_refusal and not is_company_refusal:
                         declined_detail = "your phone number"
+                    elif is_company_refusal and not is_email_refusal and not is_phone_refusal:
+                        declined_detail = "your company details"
                     else:
                         declined_detail = "your email or phone number"
 
@@ -590,11 +850,10 @@ class AppointmentBookingService:
 
                     issue_ctx = self._format_meeting_context(prior_issue)
                     return (
-                        f"I completely understand! If you are not comfortable providing {declined_detail}, "
-                        f"you can directly email Nav at **{self.NAV_DIRECT_EMAIL}**{issue_ctx}. "
-                        f"Feel free to share the details or issues you're facing, and he will get in touch with you directly.\n\n"
-                        f"How else can I help you today?",
-                        {"state": "direct_email_provided"}
+                        f"I completely understand. If you'd prefer not to share your personal details here, "
+                        f"you can contact Nav directly at **{self.NAV_DIRECT_EMAIL}**{issue_ctx}. "
+                        f"You can explain your requirements directly to him, and he'll be able to guide you on the next steps.",
+                        {"state": "cancelled_privacy_refusal", "direct_email_provided": True}
                     )
                 if not self.BOOKING_INTENT_PATTERN.search(user_message):
                     return None
@@ -712,6 +971,28 @@ class AppointmentBookingService:
             except Exception:
                 logger.exception("Failed to load user memory for booking")
 
+        # Hydrate pre-existing details from prior appointments in this conversation
+        try:
+            past_appts_res = await self.session.execute(
+                select(AppointmentModel)
+                .where(
+                    AppointmentModel.conversation_id == conversation_id,
+                    AppointmentModel.id != booking.id,
+                )
+                .order_by(AppointmentModel.created_at.desc())
+            )
+            for past_appt in past_appts_res.scalars().all():
+                for k in ("name", "company_name", "phone", "issue"):
+                    val = getattr(past_appt, k, None)
+                    if val and not combined_details.get(k):
+                        if k == "issue":
+                            if isinstance(val, str) and not self.is_pure_contact_request(val):
+                                combined_details["issue"] = self.normalize_meeting_reason(val)
+                        else:
+                            combined_details[k] = val
+        except Exception:
+            logger.exception("Failed to load prior appointment details for conversation")
+
         # If issue is not yet known, extract from user message, prior appointment in this conversation, user memory, or conversation history
         issue_provided_in_turn = False
         if not combined_details.get("issue") and not booking.issue:
@@ -719,24 +1000,6 @@ class AppointmentBookingService:
             if current_issue and not self.is_pure_contact_request(current_issue):
                 combined_details["issue"] = current_issue
                 issue_provided_in_turn = True
-            else:
-                # Check most recent prior appointment in this conversation
-                try:
-                    past_res = await self.session.execute(
-                        select(AppointmentModel.issue)
-                        .where(
-                            AppointmentModel.conversation_id == conversation_id,
-                            AppointmentModel.id != booking.id,
-                            AppointmentModel.issue.isnot(None)
-                        )
-                        .order_by(AppointmentModel.created_at.desc())
-                    )
-                    past_item = past_res.scalars().first()
-                    past_issue = getattr(past_item, "issue", past_item) if past_item else None
-                    if past_issue and isinstance(past_issue, str) and not self.is_pure_contact_request(past_issue):
-                        combined_details["issue"] = self.normalize_meeting_reason(past_issue)
-                except Exception:
-                    pass
 
             if not combined_details.get("issue"):
                 if (
@@ -757,10 +1020,55 @@ class AppointmentBookingService:
 
         self._apply_contact_details(booking, combined_details)
 
-        if self.CAN_PROCEED_WITHOUT_PATTERN.search(user_message):
+        missing_before = self._missing_fields(booking)
+        current_field = missing_before[0] if missing_before else None
+        response_cat = self.classify_booking_response(user_message, current_field=current_field, booking=booking)
+
+        # Check for user cancellation across all active booking states
+        if response_cat == BookingResponseCategory.BOOKING_CANCELLATION:
+            booking.status = BookingStatus.CANCELLED.value
+            booking.state = BookingState.CANCELLED.value
+            await self.session.commit()
+            issue_ctx = self._format_meeting_context(booking.issue)
+            return (
+                f"I've cancelled this appointment request as requested. "
+                f"If you change your mind or prefer not to provide contact details, you can email Nav directly at **{self.NAV_DIRECT_EMAIL}**{issue_ctx}. "
+                f"You can email him regarding the issue you are facing, and he will be happy to connect with you. How else can I assist you?",
+                self._chat_metadata(booking, "cancelled")
+            )
+
+        # Check for privacy refusal across all active booking states
+        if response_cat == BookingResponseCategory.PRIVACY_REFUSAL:
+            booking.status = BookingStatus.CANCELLED.value
+            booking.state = BookingState.CANCELLED.value
+            await self.session.commit()
+            issue_ctx = self._format_meeting_context(booking.issue)
+
+            is_email_refusal = bool(re.search(r"\b(?:email|mail|e-mail)\b", user_message, re.IGNORECASE)) or (current_field == "email")
+            is_phone_refusal = bool(re.search(r"\b(?:phone|mobile|number)\b", user_message, re.IGNORECASE)) or (current_field == "phone")
+            is_company_refusal = bool(re.search(r"\b(?:company|organization|organisation|workplace)\b", user_message, re.IGNORECASE)) or (current_field == "company_name")
+
+            if is_email_refusal and not is_phone_refusal and not is_company_refusal:
+                declined_detail = "your email address"
+            elif is_phone_refusal and not is_email_refusal and not is_company_refusal:
+                declined_detail = "your phone number"
+            elif is_company_refusal and not is_email_refusal and not is_phone_refusal:
+                declined_detail = "your company details"
+            else:
+                declined_detail = "your email or phone number"
+
+            topic_ctx = issue_ctx  # already formatted by _format_meeting_context above
+            return (
+                f"I completely understand. If you'd prefer not to share your personal details here, "
+                f"you can contact Nav directly at **{self.NAV_DIRECT_EMAIL}**{topic_ctx}. "
+                f"You can explain your requirements directly to him, and he'll be able to guide you on the next steps.",
+                self._chat_metadata(booking, "cancelled_privacy_refusal")
+            )
+
+        if response_cat == BookingResponseCategory.SKIP_REQUEST:
             booking.state = BookingState.COLLECTING_DETAILS.value
             await self.session.commit()
-            is_phone = bool(re.search(r"\b(?:phone|mobile|number)\b", user_message, re.IGNORECASE))
+            is_phone = bool(re.search(r"\b(?:phone|mobile|number)\b", user_message, re.IGNORECASE)) or (current_field == "phone")
             if is_phone:
                 return (
                     f"A phone number is required so Nav can reach you for the appointment. We cannot complete the booking without it. If you prefer not to share your phone number, you can reach out to Nav directly at **{self.NAV_DIRECT_EMAIL}**.",
@@ -772,40 +1080,24 @@ class AppointmentBookingService:
                     self._chat_metadata(booking, "booking_requirement_explained", ["email"])
                 )
 
-        # Check for user cancellation or refusal to share personal contact info across all active booking states
-        if self.CANCEL_PATTERN.search(user_message):
-            booking.status = BookingStatus.CANCELLED.value
-            booking.state = BookingState.CANCELLED.value
+        if response_cat == BookingResponseCategory.CLARIFICATION_REQUEST:
+            booking.state = BookingState.COLLECTING_DETAILS.value
             await self.session.commit()
-            issue_ctx = self._format_meeting_context(booking.issue)
-            return (
-                f"I've cancelled the appointment workflow as requested. "
-                f"If you change your mind or prefer not to provide contact details, you can email Nav directly at **{self.NAV_DIRECT_EMAIL}**{issue_ctx}. "
-                f"You can email him regarding the issue you are facing, and he will be happy to connect with you. How else can I assist you?",
-                self._chat_metadata(booking, "cancelled")
-            )
-
-        if self.PRIVACY_REFUSAL_PATTERN.search(user_message):
-            booking.status = BookingStatus.CANCELLED.value
-            booking.state = BookingState.CANCELLED.value
-            await self.session.commit()
-            issue_ctx = self._format_meeting_context(booking.issue)
-
-            is_email_refusal = bool(re.search(r"\b(?:email|mail|e-mail)\b", user_message, re.IGNORECASE))
-            is_phone_refusal = bool(re.search(r"\b(?:phone|mobile|number)\b", user_message, re.IGNORECASE))
-            if is_email_refusal and not is_phone_refusal:
-                declined_detail = "your email address"
-            elif is_phone_refusal and not is_email_refusal:
-                declined_detail = "your phone number"
+            target_field = current_field or "email"
+            if re.search(r"\b(?:details?|information|info|everything|these|this)\b", user_message, re.IGNORECASE) and not re.search(r"\b(?:company|phone|email)\b", user_message, re.IGNORECASE):
+                explanation = "I need these details to arrange your appointment with Nav and contact you about the booking."
+            elif re.search(r"\b(?:phone|mobile|number)\b", user_message, re.IGNORECASE):
+                explanation = "I ask for a phone number so Nav can reach you directly for the scheduled meeting."
+            elif re.search(r"\b(?:email|mail|e-mail)\b", user_message, re.IGNORECASE):
+                explanation = "I need your email address so we can send your calendar invitation and appointment confirmation."
+            elif re.search(r"\b(?:company|organization|organisation)\b", user_message, re.IGNORECASE):
+                explanation = "Having your company or organization name helps Nav understand your business context before the call."
             else:
-                declined_detail = "your email or phone number"
-
+                explanation = "I need these details to arrange your appointment with Nav and contact you about the booking."
+            prompt_q = self.FIELD_QUESTIONS.get(target_field, "Could you please share this detail?")
             return (
-                f"I completely understand! If you are not comfortable providing {declined_detail}, "
-                f"you can directly email Nav at **{self.NAV_DIRECT_EMAIL}**{issue_ctx}. "
-                f"Feel free to share the details or issues you're facing, and he will get in touch with you directly.\n\n"
-                f"I've closed the appointment booking request for now. How else can I help you today?",
-                self._chat_metadata(booking, "cancelled_privacy_refusal")
+                f"{explanation} Let's continue: {prompt_q}",
+                self._chat_metadata(booking, "collecting_details", missing_before)
             )
 
         if booking.state == BookingState.READY_FOR_AVAILABILITY.value:
@@ -861,7 +1153,7 @@ class AppointmentBookingService:
             first_missing = missing_before[0]
 
             # Check if user explicitly wants to resume an existing pending booking
-            if self.RESUME_BOOKING_PATTERN.search(user_message):
+            if self.is_resume_booking_request(user_message):
                 booking.state = BookingState.COLLECTING_DETAILS.value
                 await self.session.commit()
                 if booking.name and first_missing != "name":
@@ -924,6 +1216,26 @@ class AppointmentBookingService:
 
         # If user did NOT provide any contact detail on an existing booking (e.g. they asked a question or changed topic):
         if not is_new_booking and not detail_provided:
+            # If user reiterated booking intent, prompt them for the next missing field rather than falling back to RAG
+            if (
+                self.BOOKING_INTENT_PATTERN.search(user_message)
+                or self.IMPLICIT_TALK_NAV_PATTERN.search(user_message)
+                or self.RESUME_BOOKING_PATTERN.search(user_message)
+            ):
+                missing = self._missing_fields(booking)
+                if missing:
+                    booking.state = BookingState.COLLECTING_DETAILS.value
+                    await self.session.commit()
+                    first_missing = missing[0]
+                    intro = self._format_meeting_intro(booking.issue, missing)
+                    if first_missing == "issue":
+                        prompt_q = f"Let's start with the reason for your meeting. {self.FIELD_QUESTIONS['issue']}"
+                    else:
+                        prompt_q = self.FIELD_QUESTIONS[first_missing]
+                    return (
+                        f"{intro}{prompt_q}",
+                        self._chat_metadata(booking, "collecting_details", missing)
+                    )
             booking.state = BookingState.COLLECTING_DETAILS.value
             await self.session.commit()
             return None
@@ -934,7 +1246,7 @@ class AppointmentBookingService:
             await self.session.commit()
             first_missing = missing[0]
             if is_new_booking:
-                intro = self._format_meeting_intro(booking.issue)
+                intro = self._format_meeting_intro(booking.issue, missing)
                 if first_missing == "issue":
                     prompt_q = f"Let's start with the reason for your meeting. {self.FIELD_QUESTIONS['issue']}"
                 else:
@@ -1565,10 +1877,11 @@ class AppointmentBookingService:
             self._set_valid_phone(booking, message.strip())
 
         # 3. Name extraction
+        clean_name_msg = message.strip().rstrip(".?! \t\n\r")
         name_match = self.NAME_PATTERN.search(message)
-        is_plain_name = bool(re.fullmatch(r"[A-Z][a-z'’-]+(?:\s+[A-Z][a-z'’-]+){1,2}", message.strip()))
+        is_plain_name = bool(re.fullmatch(r"[A-Z][a-z'’-]+(?:\s+[A-Z][a-z'’-]+){1,2}", clean_name_msg))
         if name_match:
-            cand_name = name_match.group(1).strip()
+            cand_name = name_match.group(1).strip().rstrip(".?! \t\n\r")
             first_w = cand_name.lower().split()[0] if cand_name.split() else ""
             words = cand_name.lower().split()
             if (
@@ -1579,7 +1892,7 @@ class AppointmentBookingService:
             ):
                 booking.name = cand_name
         elif not is_new_booking and booking.name is None and ("name" in missing_before) and (is_plain_name or (missing_before and missing_before[0] == "name")):
-            candidate = message.strip()
+            candidate = clean_name_msg
             first_cw = candidate.lower().split()[0] if candidate.split() else ""
             words = candidate.lower().split()
             if (
@@ -1715,6 +2028,13 @@ class AppointmentBookingService:
 
     def _set_valid_phone(self, booking: AppointmentModel, raw_phone: str) -> None:
         if phonenumbers is None:
+            # Minimal fallback validation: require at least 7 digits
+            digit_count = sum(c.isdigit() for c in raw_phone)
+            if digit_count < 7:
+                raise InvalidBookingRequest(
+                    "That doesn't look like a valid phone number. "
+                    "Please provide a valid phone number with country code."
+                )
             booking.phone = raw_phone.strip()
             return
         try:
@@ -1789,6 +2109,21 @@ class AppointmentBookingService:
     def extract_issue_from_user_message(cls, message: str) -> Optional[str]:
         return cls._extract_issue_from_user_message(message)
 
+    _SELF_INTRO_PATTERN = re.compile(
+        r"\b(?:i(?:'m|\s+am)\s+(?:the\s+)?(?:cto|ceo|coo|cfo|ciso|vp|director|head|manager|founder|co-founder|president|partner|lead|senior|principal|chief)\b|"
+        r"(?:my|our)\s+(?:company|organization|org|firm|business|startup|team|department|dept)\s+(?:is|are|was|has)\b|"
+        r"\b(?:our\s+budget|my\s+budget)\s+is\b)",
+        re.IGNORECASE
+    )
+
+    # Pattern to extract a business intent clause from within a compound intro message
+    _EMBEDDED_INTENT_PATTERN = re.compile(
+        r"(?:i\s+want\s+to|we\s+want\s+to|i'd\s+like\s+to|we'd\s+like\s+to|i\s+need\s+to|we\s+need\s+to|i\s+am\s+looking\s+to|we\s+are\s+looking\s+to|i'm\s+looking\s+to|we're\s+looking\s+to)\s+"
+        r"(?:integrate|implement|deploy|adopt|use|leverage|explore|build|develop|improve|scale|optimise|optimize|transform|automate|streamline)\s+"
+        r"([^.!?]{5,120})",
+        re.IGNORECASE
+    )
+
     @staticmethod
     def _extract_issue_from_user_message(message: str) -> Optional[str]:
         """Extracts substantive business problem, challenge, or topic from a user message."""
@@ -1806,7 +2141,7 @@ class AppointmentBookingService:
             or AppointmentBookingService.NAME_PATTERN.search(msg_clean)
             or (
                 len(msg_clean.split()) in (2, 3)
-                and bool(re.fullmatch(r"[A-Za-z'’-]+(?:\s+[A-Za-z'’-]+){1,2}", msg_clean))
+                and bool(re.fullmatch(r"[A-Za-z''-]+(?:\s+[A-Za-z''-]+){1,2}", msg_clean))
                 and not re.search(r"\b(?:ai|data|cloud|strategy|transformation|issue|problem|help|question|discuss|meeting|appointment|roadmap)\b", msg_clean, re.IGNORECASE)
             )
         ):
@@ -1830,8 +2165,37 @@ class AppointmentBookingService:
         if AppointmentBookingService.INQUIRY_QUESTION_PATTERN.search(msg_clean):
             return None
 
-
-
+        # Guard: multi-sentence introductory messages that contain role/company self-identification
+        # may embed a business intent but should never be stored verbatim as the meeting reason.
+        # Try to extract only the embedded business intent clause; if none is found, return None.
+        is_self_intro = bool(AppointmentBookingService._SELF_INTRO_PATTERN.search(msg_clean))
+        sentences = [s.strip() for s in re.split(r'(?<=[.!?])\s+', msg_clean) if s.strip()]
+        is_multi_sentence = len(sentences) > 1
+        if is_self_intro or (is_multi_sentence and len(msg_clean) > 100):
+            # First try: "discuss X with Nav"
+            discuss_match = re.search(r"\bdiscuss\s+(.+?)\s+with\s+(?:the\s+)?(?:nav|him)\b", msg_clean, re.IGNORECASE)
+            if discuss_match:
+                norm = AppointmentBookingService.normalize_meeting_reason(discuss_match.group(1).strip().rstrip("?.!"))
+                if norm:
+                    return norm
+            # Second try: embedded action intent ("I want to integrate AI into...")
+            intent_match = AppointmentBookingService._EMBEDDED_INTENT_PATTERN.search(msg_clean)
+            if intent_match:
+                clause = intent_match.group(1).strip().rstrip(".,;")
+                # Build natural reason: "integrate AI into our CX department"
+                verb_match = re.search(
+                    r"(?:i\s+want\s+to|we\s+want\s+to|i'd\s+like\s+to|we'd\s+like\s+to|i\s+need\s+to|we\s+need\s+to|i\s+am\s+looking\s+to|we\s+are\s+looking\s+to|i'm\s+looking\s+to|we're\s+looking\s+to)\s+"
+                    r"((?:integrate|implement|deploy|adopt|use|leverage|explore|build|develop|improve|scale|optimise|optimize|transform|automate|streamline)\s+[^.!?]{5,120})",
+                    msg_clean,
+                    re.IGNORECASE
+                )
+                if verb_match:
+                    candidate = verb_match.group(1).strip().rstrip(".,;")
+                    norm = AppointmentBookingService.normalize_meeting_reason(candidate)
+                    if norm:
+                        return norm
+            # Could not extract a clean clause from an intro message — do not use the full message
+            return None
 
         # Extract from phrases like "I want to discuss ... with Nav"
         discuss_match = re.search(r"\bdiscuss\s+(.+?)\s+with\s+(?:the\s+)?(?:nav|him)\b", msg_clean, re.IGNORECASE)
@@ -1864,6 +2228,7 @@ class AppointmentBookingService:
             return norm
 
         return None
+
 
     async def _get_prior_issue_from_conversation(self, conversation_id: uuid.UUID) -> Optional[str]:
         """Look back through recent user messages in the conversation to find a stated issue."""

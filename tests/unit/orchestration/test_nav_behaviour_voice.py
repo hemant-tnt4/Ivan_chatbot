@@ -207,8 +207,11 @@ async def test_outside_expertise_uses_boundary_statement(db_session, mock_retrie
     """Outside expertise requests use 'outside the work I do' boundary statement."""
     orchestrator = ConversationQAOrchestrator(db_session)
     request = QARequest(question="Can you rewrite our employment contracts for AI use?")
+    evidence = mock_retrieval_evidence_factory(content="TNT4 governance standards require human oversight.")
 
-    with patch.object(orchestrator, "_generate_response") as mock_gen:
+    with patch.object(orchestrator, "_retrieve", return_value=RetrievalResult(query="contracts", evidence=evidence, total_found=1)), \
+         patch.object(orchestrator.intent_analyzer, "analyze", return_value=IntentResult(intent_type=IntentType.TASK_EXECUTION, requires_knowledge=False, query=request.question)), \
+         patch.object(orchestrator, "_generate_response") as mock_gen:
         mock_gen.return_value = ResponseGenerationResult(
             response=(
                 "I am not your employment counsel. I will not draft contracts. "

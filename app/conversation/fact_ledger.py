@@ -464,24 +464,125 @@ def extract_facts_from_message(
             ))
             seen_keys.add("name")
 
-    comp_m = re.search(r"\b(?:i work at|i work for|my company is|i represent)\s+([A-Za-z0-9][A-Za-z0-9&'’-]*(?:\s+[A-Za-z0-9][A-Za-z0-9&'’-]*){0,5})", message, re.IGNORECASE)
+    comp_m = re.search(
+        r"\b(?:i work at|i work for|my company is|our company is|i represent)\s+"
+        r"([A-Za-z0-9][A-Za-z0-9&'’.-]*(?:\s+[A-Za-z0-9][A-Za-z0-9&'’.-]*){0,5})"
+        r"|\b(?:(?:CTO|CEO|COO|CIO|CFO|CMO|founder|co-founder|director|head|vp|manager|lead)\s+(?:at|of|for))\s+"
+        r"([A-Za-z0-9][A-Za-z0-9&'’.-]*(?:\s+[A-Za-z0-9][A-Za-z0-9&'’.-]*){0,5})"
+        r"|\b([A-Za-z0-9][A-Za-z0-9&'’-]*(?:\s+[A-Za-z0-9][A-Za-z0-9&'’-]*){0,3}\s+(?:Pvt\s+Ltd|Ltd|Inc|LLC|Corp|Corporation))\b",
+        message,
+        re.IGNORECASE
+    )
     if comp_m and "company" not in seen_keys:
-        if not _is_hypothetical_or_conditional(message, comp_m.start(), comp_m.end()):
-            seen_spans.append((comp_m.start(), comp_m.end()))
-            cand = comp_m.group(1).strip().rstrip(",")
+        cand = (comp_m.group(1) or (comp_m.group(2) if len(comp_m.groups()) > 1 else None) or (comp_m.group(3) if len(comp_m.groups()) > 2 else None))
+        if cand:
+            cand = re.split(r"[.,;:!?\n]|\b(?:we|our|my|and|with|having|who)\b", cand, flags=re.IGNORECASE)[0].strip()
+            cand = re.sub(r"^(?:the\s+)?(?:CTO|CEO|COO|CIO|CFO|CMO|founder|co-founder|director|head|vp|manager|lead)?\s*(?:at|of|for)?\s*", "", cand, flags=re.IGNORECASE).strip()
+            cand = cand.rstrip(",")
+            if len(cand) >= 2 and not _is_hypothetical_or_conditional(message, comp_m.start(), comp_m.end()):
+                seen_spans.append((comp_m.start(), comp_m.end()))
+                facts.append(ConversationFact(
+                    conversation_id=conversation_id,
+                    category="identity",
+                    key="company",
+                    label="Company Name",
+                    original_value=cand,
+                    normalized_value=cand,
+                    source_message_id=message_id,
+                    source_turn=turn,
+                    source_excerpt=comp_m.group(0).strip(),
+                    source_attribution="user_stated"
+                ))
+                seen_keys.add("company")
+
+    role_m = re.search(
+        r"\b(?:i am the|i'm the|i am a|i'm a|my role is|as the|serving as)\s+"
+        r"((?:Chief\s+[A-Za-z]+\s+Officer|CTO|CEO|COO|CIO|CFO|CMO|VP(?:\s+of)?\s+[A-Za-z]+|Director(?:\s+of)?\s+[A-Za-z]+|Head\s+of\s+[A-Za-z]+|Product\s+Manager|Engineering\s+Lead|Founder|Co-Founder))\b"
+        r"|\b(CTO|CEO|COO|CIO|CFO|CMO)\b",
+        message,
+        re.IGNORECASE
+    )
+    if role_m and "role" not in seen_keys:
+        cand = (role_m.group(1) or role_m.group(2)).strip()
+        if not _is_hypothetical_or_conditional(message, role_m.start(), role_m.end()):
+            seen_spans.append((role_m.start(), role_m.end()))
             facts.append(ConversationFact(
                 conversation_id=conversation_id,
                 category="identity",
-                key="company",
-                label="Company Name",
+                key="role",
+                label="User Role",
                 original_value=cand,
                 normalized_value=cand,
                 source_message_id=message_id,
                 source_turn=turn,
-                source_excerpt=comp_m.group(0).strip(),
+                source_excerpt=role_m.group(0).strip(),
                 source_attribution="user_stated"
             ))
-            seen_keys.add("company")
+            seen_keys.add("role")
+
+    budget_m = re.search(
+        r"\b(?:have\s+(?:a\s+)?|with\s+(?:a\s+)?|our\s+budget\s+is\s+|my\s+budget\s+is\s+|on\s+(?:a\s+)?)"
+        r"(limited|tight|modest|restricted|small|fixed|shoestring|constrained)\s+budget\b|"
+        r"\bbudget\s+is\s+(limited|tight|modest|restricted|small|fixed|shoestring|constrained)\b",
+        message,
+        re.IGNORECASE
+    )
+    if budget_m and "budget_constraint" not in seen_keys:
+        cand = (budget_m.group(1) or budget_m.group(2)).strip().lower()
+        if not _is_hypothetical_or_conditional(message, budget_m.start(), budget_m.end()):
+            seen_spans.append((budget_m.start(), budget_m.end()))
+            facts.append(ConversationFact(
+                conversation_id=conversation_id,
+                category="financial",
+                key="budget_constraint",
+                label="Budget Constraint",
+                original_value=cand,
+                normalized_value=cand,
+                source_message_id=message_id,
+                source_turn=turn,
+                source_excerpt=budget_m.group(0).strip(),
+                source_attribution="user_stated"
+            ))
+            seen_keys.add("budget_constraint")
+
+    obj_m = re.search(
+        r"\b(?:want\s+to|looking\s+to|aiming\s+to|goal\s+is\s+to|objective\s+is\s+to|like\s+to|need\s+to)\s+"
+        r"((?:efficiently\s+)?integrate\s+ai\s+into\s+[^.!?\n,]{2,80}|improve\s+[^.!?\n,]{2,80}|automate\s+[^.!?\n,]{2,80})",
+        message,
+        re.IGNORECASE
+    )
+    if obj_m and "business_objective" not in seen_keys:
+        cand = obj_m.group(1).strip()
+        if not _is_hypothetical_or_conditional(message, obj_m.start(), obj_m.end()):
+            seen_spans.append((obj_m.start(), obj_m.end()))
+            facts.append(ConversationFact(
+                conversation_id=conversation_id,
+                category="operational",
+                key="business_objective",
+                label="Business Objective",
+                original_value=cand,
+                normalized_value=cand,
+                source_message_id=message_id,
+                source_turn=turn,
+                source_excerpt=obj_m.group(0).strip(),
+                source_attribution="user_stated"
+            ))
+            seen_keys.add("business_objective")
+
+    if re.search(r"\b(?:cx|customer\s+experience)\b", message, re.IGNORECASE) and "focus_department" not in seen_keys:
+        facts.append(ConversationFact(
+            conversation_id=conversation_id,
+            category="operational",
+            key="focus_department",
+            label="Focus Department",
+            original_value="Customer Experience (CX)",
+            normalized_value="Customer Experience (CX)",
+            source_message_id=message_id,
+            source_turn=turn,
+            source_excerpt="CX",
+            source_attribution="user_stated"
+        ))
+        seen_keys.add("focus_department")
 
     pref_m = re.search(r"\b(?:i prefer|i like|please use|please keep)\s+([^.!?\n]{2,160})", message, re.IGNORECASE)
     if pref_m and "preference" not in seen_keys:

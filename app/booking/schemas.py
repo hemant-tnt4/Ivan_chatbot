@@ -26,6 +26,15 @@ class BookingState(StrEnum):
     CANCELLED = "CANCELLED"
 
 
+class BookingResponseCategory(StrEnum):
+    PROVIDED_DETAIL = "provided_detail"
+    PRIVACY_REFUSAL = "privacy_refusal"
+    SKIP_REQUEST = "skip_request"
+    CLARIFICATION_REQUEST = "clarification_request"
+    BOOKING_CANCELLATION = "booking_cancellation"
+    UNRELATED_OR_AMBIGUOUS = "unrelated_or_ambiguous"
+
+
 class AppointmentSlot(BaseModel):
     start: datetime
     end: datetime

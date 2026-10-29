@@ -216,7 +216,8 @@ async def test_scenario_4_changed_mind_and_email_refusal(db_session):
         session_id=sess_id,
         question="I don't want to share my email address."
     ))
-    assert "closed the appointment booking request" in r2.answer.lower()
+    assert "closed the appointment booking request" not in r2.answer.lower()
+    assert "nav.thethi@navthethi.com" in r2.answer
 
     # Renewed booking intent with refusal
     r3 = await orch.answer(QARequest(

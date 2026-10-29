@@ -766,3 +766,153 @@ async def test_conflicting_slot_uses_booking_id_after_rollback_without_expired_l
         booking_id,
         booking_id
     ]
+
+
+def test_is_assessment_access_request_recognition():
+    """Verify that is_assessment_access_request identifies all required link/access phrasings."""
+    positives = [
+        "Send me the assessment link.",
+        "I've changed my mind. Send me the assessment link.",
+        "Actually, I've changed my mind. Send me the assessment link.",
+        "Can you share the SMAF URL?",
+        "Give me access to the assessment.",
+        "Send me the DMA7T link.",
+        "Where can I take the assessment?",
+        "How can I access the assessment?",
+        "Can I get the link for the SMAF assessment?",
+        "Send the DMA7T URL.",
+        "I'd like to take the assessment.",
+    ]
+    for p in positives:
+        assert AppointmentBookingService.is_assessment_access_request(p), f"Should match: {p}"
+
+    negatives = [
+        "What does the assessment evaluate?",
+        "What are the assessment pillars?",
+        "Tell me about the assessment methodology.",
+        "I don't want to take an assessment. Just give me advice.",
+        "Cancel my appointment.",
+        "Cancel the appointment.",
+        "I changed my mind, cancel the appointment.",
+        "I changed my mind; I'd like to book now.",
+        "Stop discussing CRM integrations.",
+        "Tell me about business maturity/readiness.",
+    ]
+    for n in negatives:
+        assert not AppointmentBookingService.is_assessment_access_request(n), f"Should not match: {n}"
+
+
+def test_cancel_pattern_does_not_falsely_match_assessment_access_change_of_mind():
+    """Verify CANCEL_PATTERN does not match 'changed mind' when requesting assessment link."""
+    assert not AppointmentBookingService.CANCEL_PATTERN.search("I've changed my mind. Send me the assessment link.")
+    assert not AppointmentBookingService.CANCEL_PATTERN.search("Actually, I've changed my mind. Send me the assessment link.")
+    assert not AppointmentBookingService.CANCEL_PATTERN.search("I changed my mind. Can you share the SMAF URL?")
+    assert not AppointmentBookingService.CANCEL_PATTERN.search("I changed my mind. Give me access to the assessment.")
+    assert not AppointmentBookingService.CANCEL_PATTERN.search("I've changed my mind. Send me the DMA7T link.")
+
+    # Genuine cancellations remain matched
+    assert AppointmentBookingService.CANCEL_PATTERN.search("Cancel my appointment.")
+    assert AppointmentBookingService.CANCEL_PATTERN.search("Cancel the appointment.")
+    assert AppointmentBookingService.CANCEL_PATTERN.search("I changed my mind, cancel the appointment.")
+    assert AppointmentBookingService.CANCEL_PATTERN.search("Actually, I changed my mind.")
+    assert AppointmentBookingService.CANCEL_PATTERN.search("I changed my mind")
+
+
+@pytest.mark.asyncio
+async def test_handle_chat_turn_protects_assessment_link_when_no_booking():
+    """Verify handle_chat_turn returns None (routing to RAG) for assessment request without active booking."""
+    session = AsyncMock()
+    session.execute.return_value = _db_result(booking=None)
+    service = AppointmentBookingService(session)
+
+    conv_id = uuid4()
+    contact_id = "contact-123"
+
+    # Assessment request with changed mind wording -> must NOT return no_active_booking
+    res = await service.handle_chat_turn(
+        conversation_id=conv_id,
+        contact_id=contact_id,
+        user_message="Actually, I've changed my mind. Send me the assessment link."
+    )
+    assert res is None, "Assessment link request must not be intercepted by booking cancellation"
+
+    # Genuine cancellation with no booking -> MUST return no_active_booking
+    res_cancel = await service.handle_chat_turn(
+        conversation_id=conv_id,
+        contact_id=contact_id,
+        user_message="Cancel the appointment."
+    )
+    assert res_cancel is not None
+    answer, metadata = res_cancel
+    assert "don't currently have an active appointment" in answer.lower()
+    assert metadata.get("state") == "no_active_booking"
+
+
+# ---------------------------------------------------------------------------
+# Regression tests: meeting-reason extraction from introductory context messages
+# ---------------------------------------------------------------------------
+
+class TestExtractIssueFromIntroductoryMessage:
+    """Regression: introductory context messages must never be stored verbatim as the meeting reason.
+    The extracted reason must be the embedded business intent clause only."""
+
+    def test_cto_intro_with_ai_cx_intent_extracts_clause(self):
+        """Bug repro: 'I'm the CTO of Techwell... I want to integrate AI into our CX department.'
+        Should extract just the AI integration intent, not the full intro."""
+        msg = "I'm the CTO of Techwell Pvt Ltd. Our budget is limited, and I want to integrate AI into our CX department."
+        result = AppointmentBookingService._extract_issue_from_user_message(msg)
+        # Must not return the full verbose intro
+        assert result != msg.strip()
+        assert result != msg.strip().rstrip(".")
+        # If a result is returned, it must be a concise business topic
+        if result is not None:
+            assert len(result) <= 150
+            assert "I'm the CTO" not in result
+            assert "Our budget is limited" not in result
+
+    def test_normalize_meeting_reason_rejects_overly_long_strings(self):
+        """normalize_meeting_reason must return None for strings longer than 150 chars."""
+        long_text = "I'm the CTO of Techwell Pvt Ltd. Our budget is limited, and I want to integrate AI into our CX department to improve customer satisfaction."
+        result = AppointmentBookingService.normalize_meeting_reason(long_text)
+        assert result is None, f"Expected None for long intro text, got: {result!r}"
+
+    def test_normalize_meeting_reason_accepts_concise_topic(self):
+        """normalize_meeting_reason must still work for short, clean topics."""
+        assert AppointmentBookingService.normalize_meeting_reason("integrate AI into the CX department") == "integrate AI into the CX department"
+        assert AppointmentBookingService.normalize_meeting_reason("enterprise AI strategy") == "enterprise AI strategy"
+        assert AppointmentBookingService.normalize_meeting_reason("scaling our data engineering team") == "scaling our data engineering team"
+
+    def test_extract_issue_standard_discuss_with_nav(self):
+        """Standard 'I want to discuss X with Nav' still works correctly."""
+        msg = "I want to discuss AI strategy with Nav."
+        result = AppointmentBookingService._extract_issue_from_user_message(msg)
+        assert result == "AI strategy"
+
+    def test_extract_issue_direct_booking_request_with_topic(self):
+        """Single-sentence topic from a booking request is still extracted."""
+        msg = "I want to book a meeting with Nav to discuss how to integrate AI into my business operations."
+        result = AppointmentBookingService._extract_issue_from_user_message(msg)
+        assert result == "how to integrate AI into my business operations"
+
+    def test_extract_issue_ceo_intro_with_embedded_implement_ai(self):
+        """CEO intro with 'we want to implement AI' extracts just the intent."""
+        msg = "I'm the CEO of Acme Corp. Our team has 200 people. We want to implement AI in our support workflows."
+        result = AppointmentBookingService._extract_issue_from_user_message(msg)
+        if result is not None:
+            assert "I'm the CEO" not in result
+            assert len(result) <= 150
+            assert "AI" in result or "support" in result
+
+    def test_format_meeting_intro_with_long_reason_falls_back_to_generic(self):
+        """_format_meeting_intro must fall back to generic phrasing when reason normalizes to None."""
+        long_reason = "I'm the CTO of Techwell Pvt Ltd. Our budget is limited, and I want to integrate AI into our CX department."
+        intro = AppointmentBookingService._format_meeting_intro(long_reason)
+        assert "I'm the CTO" not in intro
+        assert "Our budget is limited" not in intro
+        assert "arrange a meeting with Nav" in intro
+
+    def test_format_meeting_context_with_long_reason_returns_empty(self):
+        """_format_meeting_context must return empty string when reason is too long."""
+        long_reason = "I'm the CTO of Techwell Pvt Ltd. Our budget is limited, and I want to integrate AI into our CX department."
+        ctx = AppointmentBookingService._format_meeting_context(long_reason)
+        assert ctx == ""

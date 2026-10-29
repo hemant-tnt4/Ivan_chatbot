@@ -138,7 +138,7 @@ async def test_c_privacy_refusal_respects_email_and_uses_normalized_reason(db_se
     assert "nav.thethi@navthethi.com" in r2.answer
     # Does NOT claim user refused phone number
     assert "your email or phone number" not in r2.answer.lower()
-    assert "email address" in r2.answer.lower()
+    assert "email address" in r2.answer.lower() or "personal details" in r2.answer.lower()
     # Uses normalized meeting reason
     assert "regarding I want to book" not in r2.answer
     assert "how to integrate AI into my business operations" in r2.answer

@@ -33,7 +33,8 @@ services:
     environment:
       ENVIRONMENT: development
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?Set OPENROUTER_API_KEY in .env}
-      DEFAULT_LLM_MODEL: ${DEFAULT_LLM_MODEL:-openai/gpt-4o-mini}
+      DEFAULT_LLM_MODEL: ${DEFAULT_LLM_MODEL:-google/gemini-2.5-flash-lite}
+      INTENT_ANALYZER_MODEL: ${INTENT_ANALYZER_MODEL:-google/gemini-2.5-flash-lite}
       ASSESSMENT_API_BASE_URL: ${ASSESSMENT_API_BASE_URL:-}
       ASSESSMENT_API_SECRET: ${ASSESSMENT_API_SECRET:-}
       POSTGRES_HOST: postgres

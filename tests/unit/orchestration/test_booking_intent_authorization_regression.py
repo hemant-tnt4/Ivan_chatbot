@@ -609,7 +609,7 @@ async def test_18_clear_no_returns_to_normal_conversation_and_clears_confirmatio
         conversation_id=res1.conversation_id,
         session_id=guest_session.session_id
     ))
-    assert ("No problem. We can continue chatting" in res2.answer or "cancelled the appointment workflow" in res2.answer)
+    assert ("No problem. We can continue chatting" in res2.answer or "cancelled the appointment workflow" in res2.answer or "cancelled this appointment request" in res2.answer)
 
     assert "To arrange a meeting with Nav" not in res2.answer
     assert "May I have your full name?" not in res2.answer
@@ -761,7 +761,7 @@ async def test_22_decline_does_not_trigger_phone_verification_availability_or_cr
             session_id=guest_session.session_id
         ))
 
-        assert ("No problem. We can continue chatting" in res2.answer or "cancelled the appointment" in res2.answer)
+        assert ("No problem. We can continue chatting" in res2.answer or "cancelled the appointment" in res2.answer or "cancelled this appointment" in res2.answer)
 
         assert "May I have your full name?" not in res2.answer
         assert "phone" not in res2.answer.lower() or "verification" not in res2.answer.lower()
