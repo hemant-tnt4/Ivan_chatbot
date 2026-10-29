@@ -307,3 +307,262 @@ async def test_e_consistency_between_streaming_and_non_streaming(db_session):
     assert "don't currently have an active appointment" in stream_done_d.get("answer", "").lower()
     assert non_stream_d.metadata["appointment_booking"]["state"] == "no_active_booking"
     assert stream_done_d["metadata"]["appointment_booking"]["state"] == "no_active_booking"
+
+
+@pytest.mark.asyncio
+async def test_reproduction_flow_changed_mind_assessment_link_non_streaming(db_session):
+    """Primary Regression Test: After assessment refusal, user changes mind to request assessment link (non-streaming)."""
+    orchestrator = ConversationQAOrchestrator(db_session)
+    session_res = await orchestrator.guest_session_service.resolve(None)
+    sess_id = session_res.session_id
+
+    with patch.object(orchestrator, "_generate_response") as mock_gen, \
+         patch.object(orchestrator, "_validate_response") as mock_val:
+
+        mock_val.return_value = MagicMock(status=ValidationStatus.PASS, violations=[], warnings=[])
+
+        # Turn 1: User asks about maturity/readiness
+        mock_gen.return_value = MagicMock(
+            response="Nav evaluates business maturity using the Strategic Maturity Assessment Framework (SMAF) at https://nav.ac/dma7t.",
+            model="google/gemini-2.5-flash-lite",
+            total_tokens=60
+        )
+        r1 = await orchestrator.answer(QARequest(
+            session_id=sess_id,
+            question="Tell me about business maturity/readiness."
+        ))
+        assert r1.status == QAStatus.SUCCESS
+        conv_id = r1.conversation_id
+
+        # Turn 2: User refuses assessment
+        mock_gen.return_value = MagicMock(
+            response="I understand you'd prefer to skip the assessment. Here is direct operational guidance regarding maturity.",
+            model="google/gemini-2.5-flash-lite",
+            total_tokens=50
+        )
+        r2 = await orchestrator.answer(QARequest(
+            session_id=sess_id,
+            conversation_id=conv_id,
+            question="I don't want to take an assessment. Just give me advice."
+        ))
+        assert r2.status == QAStatus.SUCCESS
+        conv_ctx = await orchestrator.conversation_service.get_conversation_context(conv_id)
+        assert conv_ctx.metadata.get("assessment_objection_active") is True
+
+        # Turn 3: User changes mind and asks for assessment link
+        mock_gen.return_value = MagicMock(
+            response="Here is the link to complete the Strategic Maturity Assessment: https://nav.ac/dma7t.",
+            model="google/gemini-2.5-flash-lite",
+            total_tokens=40
+        )
+        r3 = await orchestrator.answer(QARequest(
+            session_id=sess_id,
+            conversation_id=conv_id,
+            question="Actually, I've changed my mind. Send me the assessment link."
+        ))
+
+        # Expected behavior:
+        # 1. QA succeeds
+        assert r3.status == QAStatus.SUCCESS
+        # 2. Must NOT return false appointment cancellation message
+        assert "don't currently have an active appointment" not in r3.answer.lower()
+        assert "no_active_booking" != r3.metadata.get("appointment_booking", {}).get("state")
+        # 3. Returns canonical assessment link
+        assert "https://nav.ac/dma7t" in r3.answer
+        # 4. Conversation metadata has cleared the stale objection
+        conv_after = await orchestrator.conversation_service.get_conversation_context(conv_id)
+        assert conv_after.metadata.get("assessment_objection_active") is False
+
+
+@pytest.mark.asyncio
+async def test_reproduction_flow_changed_mind_assessment_link_streaming(db_session):
+    """Primary Regression Test: After assessment refusal, user changes mind to request assessment link (streaming)."""
+    orchestrator = ConversationQAOrchestrator(db_session)
+    session_res = await orchestrator.guest_session_service.resolve(None)
+    sess_id = session_res.session_id
+
+    # Pre-seed Turn 1 & Turn 2 in DB with prior assessment objection
+    conv = await orchestrator.conversation_service.create_conversation(
+        session_id=sess_id,
+        owner_session_hash=session_res.token_hash,
+        metadata={"assessment_objection_active": True}
+    )
+    conv_id = conv.conversation_id
+    now = datetime.now(timezone.utc)
+    await orchestrator.conversation_service.append_message(conv_id, "user", "Tell me about business maturity/readiness.")
+    await orchestrator.conversation_service.append_message(conv_id, "assistant", "Check SMAF at https://nav.ac/dma7t.")
+    await orchestrator.conversation_service.append_message(conv_id, "user", "I don't want to take an assessment. Just give me advice.")
+    await orchestrator.conversation_service.append_message(conv_id, "assistant", "Understood, here is direct advice.")
+
+    with patch.object(orchestrator, "_generate_response") as mock_gen, \
+         patch.object(orchestrator, "_validate_response") as mock_val:
+
+        mock_gen.return_value = MagicMock(
+            response="You can access the Strategic Maturity Assessment online at https://nav.ac/dma7t.",
+            model="google/gemini-2.5-flash-lite",
+            total_tokens=40
+        )
+        mock_val.return_value = MagicMock(status=ValidationStatus.PASS, violations=[], warnings=[])
+
+        events = []
+        async for chunk in orchestrator.answer_stream(QARequest(
+            session_id=sess_id,
+            conversation_id=conv_id,
+            question="Actually, I've changed my mind. Send me the assessment link."
+        )):
+            events.append(chunk)
+
+        done_event = [e for e in events if e.get("type") == "done"][0]
+        answer = done_event.get("answer", "")
+        metadata = done_event.get("metadata", {})
+
+        # Must NOT return false appointment cancellation message
+        assert "don't currently have an active appointment" not in answer.lower()
+        assert metadata.get("appointment_booking", {}).get("state") != "no_active_booking"
+        # Returns canonical assessment link
+        assert "https://nav.ac/dma7t" in answer
+
+        # Check conversation metadata has cleared the stale objection
+        conv_after = await orchestrator.conversation_service.get_conversation_context(conv_id)
+        assert conv_after.metadata.get("assessment_objection_active") is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("access_query", [
+    "Send me the assessment link.",
+    "Can you share the SMAF URL?",
+    "Give me access to the assessment.",
+    "Send me the DMA7T link.",
+])
+async def test_direct_assessment_access_queries_non_streaming(db_session, access_query):
+    """Direct Access: Various direct access phrasings return canonical link without booking interception."""
+    orchestrator = ConversationQAOrchestrator(db_session)
+    session_res = await orchestrator.guest_session_service.resolve(None)
+    sess_id = session_res.session_id
+
+    with patch.object(orchestrator, "_generate_response") as mock_gen, \
+         patch.object(orchestrator, "_validate_response") as mock_val:
+
+        mock_val.return_value = MagicMock(status=ValidationStatus.PASS, violations=[], warnings=[])
+        mock_gen.return_value = MagicMock(
+            response=f"You can access the assessment tool directly at https://nav.ac/dma7t.",
+            model="google/gemini-2.5-flash-lite",
+            total_tokens=30
+        )
+
+        res = await orchestrator.answer(QARequest(session_id=sess_id, question=access_query))
+        assert res.status == QAStatus.SUCCESS
+        assert "https://nav.ac/dma7t" in res.answer
+        assert "don't currently have an active appointment" not in res.answer.lower()
+        assert res.metadata.get("appointment_booking", {}).get("state") != "no_active_booking"
+
+
+@pytest.mark.asyncio
+async def test_booking_intent_with_changed_mind_continues_to_booking(db_session):
+    """Booking intent: 'I've changed my mind; I'd like to book now.' continues through booking flow."""
+    orchestrator = ConversationQAOrchestrator(db_session)
+    session_res = await orchestrator.guest_session_service.resolve(None)
+    sess_id = session_res.session_id
+
+    # Turn 1: user initiates booking then declines
+    r1 = await orchestrator.answer(QARequest(session_id=sess_id, question="I want to book an appointment with Nav."))
+    conv_id = r1.conversation_id
+    await orchestrator.answer(QARequest(session_id=sess_id, conversation_id=conv_id, question="Actually not now, I decline."))
+
+    # Turn 2: user says "I've changed my mind; I'd like to book now."
+    r_book = await orchestrator.answer(QARequest(
+        session_id=sess_id,
+        conversation_id=conv_id,
+        question="I've changed my mind; I'd like to book now."
+    ))
+    assert r_book.status == QAStatus.SUCCESS
+    # Must route to booking detail collection, NOT cancellation
+    assert r_book.metadata.get("appointment_booking") is not None
+    assert r_book.metadata["appointment_booking"].get("state") in ("collecting_details", "awaiting_booking_slot")
+
+
+def test_prompt_builder_prior_refusal_cleared_by_renewed_consent():
+    """Prompt Builder: Prior assessment refusal is overridden by subsequent link request."""
+    from app.conversation.schemas import ConversationContext, Message, MessageRole
+    from app.response.prompt_loader import PromptLoader
+    from app.response.prompt_builder import ResponsePromptBuilder
+    from app.response.schemas import ResponseGenerationRequest
+    from app.intelligence.schemas import IntentResult, IntentType, RoutingDecision
+
+    prompt_builder = ResponsePromptBuilder(ivan_prompt=PromptLoader().load())
+    now = datetime.now(timezone.utc)
+    conv_meta = {"assessment_objection_active": True}
+    context = ConversationContext(
+        conversation_id="conv-renewed",
+        session_id="sess-renewed",
+        metadata=conv_meta,
+        recent_messages=[
+            Message(
+                id="m1",
+                conversation_id="conv-renewed",
+                role=MessageRole.USER,
+                content="I don't want to take an assessment. Just give me advice.",
+                created_at=now
+            ),
+            Message(
+                id="m2",
+                conversation_id="conv-renewed",
+                role=MessageRole.ASSISTANT,
+                content="Understood. Here is advice on your operational realities.",
+                created_at=now
+            )
+        ]
+    )
+
+    req = ResponseGenerationRequest(
+        current_user_message="Actually, I've changed my mind. Send me the assessment link.",
+        conversation_context=context,
+        intent_result=IntentResult(intent_type=IntentType.INFORMATIONAL, requires_knowledge=True, query="send me assessment link"),
+        routing_decision=RoutingDecision(knowledge_base_filters=["SMAF Framework"]),
+        retrieved_evidence=[]
+    )
+
+    messages = prompt_builder.build(req)
+    prompt_text = messages[-1].content
+
+    # The objection directive must NOT be present
+    assert "CRITICAL DIRECTIVE - USER ASSESSMENT OBJECTION RESPECTED:" not in prompt_text
+    assert "Do NOT provide the assessment link." not in prompt_text
+    # Canonical link must be injected in VERIFIED GENERAL ASSESSMENT KNOWLEDGE
+    assert "https://nav.ac/dma7t" in prompt_text
+    assert "VERIFIED GENERAL ASSESSMENT KNOWLEDGE" in prompt_text
+    # Stale objection in metadata must be cleared
+    assert context.metadata.get("assessment_objection_active") is False
+
+
+def test_prompt_builder_current_refusal_respects_objection():
+    """Prompt Builder: Current refusal prevents link delivery and sets objection directive."""
+    from app.conversation.schemas import ConversationContext
+    from app.response.prompt_loader import PromptLoader
+    from app.response.prompt_builder import ResponsePromptBuilder
+    from app.response.schemas import ResponseGenerationRequest
+    from app.intelligence.schemas import IntentResult, IntentType, RoutingDecision
+
+    prompt_builder = ResponsePromptBuilder(ivan_prompt=PromptLoader().load())
+    conv_meta = {}
+    context = ConversationContext(
+        conversation_id="conv-refusal",
+        session_id="sess-refusal",
+        metadata=conv_meta,
+        recent_messages=[]
+    )
+
+    req = ResponseGenerationRequest(
+        current_user_message="I don't want to take an assessment. Just give me advice.",
+        conversation_context=context,
+        intent_result=IntentResult(intent_type=IntentType.STRATEGIC, requires_knowledge=False, query="advice"),
+        routing_decision=RoutingDecision(knowledge_base_filters=[]),
+        retrieved_evidence=[]
+    )
+
+    messages = prompt_builder.build(req)
+    prompt_text = messages[-1].content
+
+    assert "CRITICAL DIRECTIVE - USER ASSESSMENT OBJECTION RESPECTED:" in prompt_text
+    assert "Do NOT provide the assessment link." in prompt_text
+    assert "https://nav.ac/dma7t" not in prompt_text

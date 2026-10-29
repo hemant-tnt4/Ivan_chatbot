@@ -6,7 +6,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assessment.service import AssessmentService
-from app.booking.schemas import BookingState as BookingWorkflowState, BookingStatus
+from app.booking.schemas import (
+    BookingResponseCategory,
+    BookingState as BookingWorkflowState,
+    BookingStatus,
+)
 from app.booking.service import AppointmentBookingService
 from app.db.models import AppointmentModel
 from app.context.assembler import ContextAssembler
@@ -430,6 +434,42 @@ class ConversationQAOrchestrator:
 
         logger.info("ConversationQAOrchestrator initialized")
 
+    BOOKING_CONTEXT_PATTERN = re.compile(
+        r"\b(?:book|booking|schedule|scheduling|arrange|appointment|meeting|call|connect|speak|talk|meet|calendar|slot|availability)\b",
+        re.IGNORECASE,
+    )
+    ASSISTANT_BOOKING_PROMPT_PATTERN = re.compile(
+        r"\b(?:meeting|appointment|book(?:ing)?|schedule|scheduling|availability|time\s+slot|full\s+name|email\s+address|mobile\s+number)\b",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def _is_booking_consent(
+        cls,
+        question: str,
+        recent_assistant_texts: list,
+        is_assessment_access: bool,
+    ) -> bool:
+        """Explicit consent to book, without misreading a bare 'I changed my mind'.
+
+        A message that only matches the weak 'I changed my mind' alternative counts as
+        booking consent only when the conversation is actually about booking: the message
+        itself has booking words, or the last assistant turn was a booking prompt.
+        Anything unclear falls through to intent analysis instead of the booking shortcut.
+        """
+        if is_assessment_access or not question:
+            return False
+        match = cls.EXPLICIT_CONSENT_BOOKING_PATTERN.search(question)
+        if not match:
+            return False
+        is_weak = bool(re.fullmatch(r"(?:i|we)\s+changed\s+my\s+mind", match.group(0).strip(), re.IGNORECASE))
+        if not is_weak:
+            return True
+        if cls.BOOKING_CONTEXT_PATTERN.search(question):
+            return True
+        last_assistant = recent_assistant_texts[-1] if recent_assistant_texts else ""
+        return bool(cls.ASSISTANT_BOOKING_PROMPT_PATTERN.search(last_assistant or ""))
+
     async def answer(self, request: QARequest) -> QAResponse:
         """
         Answer a user question through the complete pipeline.
@@ -548,10 +588,31 @@ class ConversationQAOrchestrator:
 
             # Guardrail: If user previously declined booking, cancel any lingering unconfirmed pending booking in DB
             is_previously_declined = conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
-            is_current_declination_or_cancel = bool(
-                self.CONFIRMATION_DECLINATION_PATTERN.search(request.question)
-                or AppointmentBookingService.CANCEL_PATTERN.search(request.question)
-                or AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question)
+            _recent_assistant_texts = [
+                (getattr(m, "content", "") or "")
+                for m in (getattr(conversation_context, "recent_messages", None) or [])
+                if str(getattr(getattr(m, "role", None), "value", getattr(m, "role", ""))).lower() == "assistant"
+            ]
+            is_assessment_access = (
+                AppointmentBookingService.is_assessment_access_request(request.question)
+                or AppointmentBookingService.is_contextual_assessment_link_request(
+                    request.question, _recent_assistant_texts
+                )
+            )
+            _curr_field = AppointmentBookingService._missing_fields(existing_booking)[0] if (existing_booking and AppointmentBookingService._missing_fields(existing_booking)) else None
+            _booking_resp_cat = AppointmentBookingService.classify_booking_response(
+                request.question,
+                current_field=_curr_field,
+                booking=existing_booking
+            )
+            is_current_declination_or_cancel = (
+                bool(
+                    self.CONFIRMATION_DECLINATION_PATTERN.search(request.question)
+                    or AppointmentBookingService.CANCEL_PATTERN.search(request.question)
+                    or AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question)
+                    or _booking_resp_cat in (BookingResponseCategory.PRIVACY_REFUSAL, BookingResponseCategory.BOOKING_CANCELLATION)
+                )
+                and not is_assessment_access
             )
             is_renewed_intent = (
                 is_previously_declined
@@ -559,11 +620,11 @@ class ConversationQAOrchestrator:
                 and (
                     bool(AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question))
                     or bool(AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(request.question))
-                    or bool(AppointmentBookingService.RESUME_BOOKING_PATTERN.search(request.question))
+                    or bool(AppointmentBookingService.is_resume_booking_request(request.question))
                 )
             )
             is_explicit_consent = (
-                bool(self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question))
+                self._is_booking_consent(request.question, _recent_assistant_texts, is_assessment_access)
                 or is_renewed_intent
             )
 
@@ -607,12 +668,21 @@ class ConversationQAOrchestrator:
                         AppointmentBookingService.INQUIRY_QUESTION_PATTERN.search(request.question)
                         or "?" in request.question
                     )
-                    is_privacy_refusal = bool(AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question))
-                    is_cancel_or_mind_change = bool(AppointmentBookingService.CANCEL_PATTERN.search(request.question))
+                    is_privacy_refusal = (
+                        bool(AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question))
+                        or _booking_resp_cat == BookingResponseCategory.PRIVACY_REFUSAL
+                    )
+                    is_cancel_or_mind_change = (
+                        bool(AppointmentBookingService.CANCEL_PATTERN.search(request.question))
+                        and not is_assessment_access
+                    )
                     is_declination = (
-                        is_privacy_refusal
-                        or is_cancel_or_mind_change
-                        or bool(self.CONFIRMATION_DECLINATION_PATTERN.search(q_clean))
+                        (
+                            is_privacy_refusal
+                            or is_cancel_or_mind_change
+                            or bool(self.CONFIRMATION_DECLINATION_PATTERN.search(q_clean))
+                        )
+                        and not is_assessment_access
                     )
                     is_ambiguous = bool(self.CONFIRMATION_AMBIGUOUS_PATTERN.search(q_clean)) and not is_declination
                     is_affirmative = (
@@ -786,11 +856,11 @@ class ConversationQAOrchestrator:
                         active_booking = None
                     if not has_inquiry:
                         if conv_metadata.get("contact_info_provided"):
-                            answer = "I've cancelled the appointment workflow as requested. How else can I assist you today?"
+                            answer = "I've cancelled this appointment request as requested. How else can I assist you today?"
                         else:
                             issue_ctx = f" regarding {topic}" if topic else ""
                             answer = (
-                                f"I've cancelled the appointment workflow as requested. "
+                                f"I've cancelled this appointment request as requested. "
                                 f"If you change your mind or prefer not to provide contact details, you can email Nav directly at **{AppointmentBookingService.NAV_DIRECT_EMAIL}**{issue_ctx}. "
                                 f"You can email him regarding the issue you are facing, and he will be happy to connect with you. How else can I assist you today?"
                             )
@@ -967,7 +1037,7 @@ class ConversationQAOrchestrator:
 
             # If confirmed booking and user wants to cancel or reschedule:
             elif existing_booking is not None and existing_booking.status == BookingStatus.CONFIRMED.value:
-                if (
+                if not is_assessment_access and (
                     AppointmentBookingService.CANCEL_PATTERN.search(request.question)
                     or AppointmentBookingService.RESCHEDULE_PATTERN.search(request.question)
                     or AppointmentBookingService.REQUESTED_TIME_TEXT_PATTERN.search(request.question)
@@ -1011,8 +1081,14 @@ class ConversationQAOrchestrator:
                         return qa_response
 
             # If user shifts mind to cancel, asks cancellation status, asks for contact info, or asks about requirements:
-            if not is_explicit_consent and (
+            if not is_explicit_consent and not is_assessment_access and (
                 AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question)
+                or _booking_resp_cat in (
+                    BookingResponseCategory.PRIVACY_REFUSAL,
+                    BookingResponseCategory.BOOKING_CANCELLATION,
+                    BookingResponseCategory.SKIP_REQUEST,
+                    BookingResponseCategory.CLARIFICATION_REQUEST,
+                )
                 or (
                     AppointmentBookingService.CANCEL_PATTERN.search(request.question)
                     and re.search(r"\b(?:book|appointment|meeting|call|session|workflow|mind)\b", request.question, re.IGNORECASE)
@@ -1347,6 +1423,7 @@ class ConversationQAOrchestrator:
                 if (
                     is_objection
                     or (new_lead_state == LeadIntentState.NOT_INTERESTED and not is_renewed_intent)
+                    or is_assessment_access
                     or AppointmentBookingService.CANCELLATION_STATUS_PATTERN.search(request.question)
                     or AppointmentBookingService.EXPLICIT_CONTACT_REQUEST_PATTERN.search(request.question)
                 ):
@@ -2123,7 +2200,7 @@ class ConversationQAOrchestrator:
                 is_objection=is_objection,
                 conversation_context=conversation_context
             )
-            if active_booking and not is_objection:
+            if active_booking and active_booking.status != BookingStatus.CANCELLED.value and not is_objection:
                 missing_fields = AppointmentBookingService._missing_fields(active_booking)
                 qa_response.metadata["appointment_booking"] = {
                     "state": "collecting_details",
@@ -2272,10 +2349,31 @@ class ConversationQAOrchestrator:
             is_early_objection = bool(self.lead_classifier.is_objection(request.question))
 
             is_previously_declined = conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
-            is_current_declination_or_cancel = bool(
-                self.CONFIRMATION_DECLINATION_PATTERN.search(request.question)
-                or AppointmentBookingService.CANCEL_PATTERN.search(request.question)
-                or AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question)
+            _recent_assistant_texts = [
+                (getattr(m, "content", "") or "")
+                for m in (getattr(conversation_context, "recent_messages", None) or [])
+                if str(getattr(getattr(m, "role", None), "value", getattr(m, "role", ""))).lower() == "assistant"
+            ]
+            is_assessment_access = (
+                AppointmentBookingService.is_assessment_access_request(request.question)
+                or AppointmentBookingService.is_contextual_assessment_link_request(
+                    request.question, _recent_assistant_texts
+                )
+            )
+            _stream_curr_field = AppointmentBookingService._missing_fields(existing_booking)[0] if (existing_booking and AppointmentBookingService._missing_fields(existing_booking)) else None
+            _stream_booking_resp_cat = AppointmentBookingService.classify_booking_response(
+                request.question,
+                current_field=_stream_curr_field,
+                booking=existing_booking
+            )
+            is_current_declination_or_cancel = (
+                bool(
+                    self.CONFIRMATION_DECLINATION_PATTERN.search(request.question)
+                    or AppointmentBookingService.CANCEL_PATTERN.search(request.question)
+                    or AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question)
+                    or _stream_booking_resp_cat in (BookingResponseCategory.PRIVACY_REFUSAL, BookingResponseCategory.BOOKING_CANCELLATION)
+                )
+                and not is_assessment_access
             )
             is_renewed_intent = (
                 is_previously_declined
@@ -2283,11 +2381,11 @@ class ConversationQAOrchestrator:
                 and (
                     bool(AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question))
                     or bool(AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(request.question))
-                    or bool(AppointmentBookingService.RESUME_BOOKING_PATTERN.search(request.question))
+                    or bool(AppointmentBookingService.is_resume_booking_request(request.question))
                 )
             )
             is_explicit_consent = (
-                bool(self.EXPLICIT_CONSENT_BOOKING_PATTERN.search(request.question))
+                self._is_booking_consent(request.question, _recent_assistant_texts, is_assessment_access)
                 or is_renewed_intent
             )
 
@@ -2330,12 +2428,21 @@ class ConversationQAOrchestrator:
                         AppointmentBookingService.INQUIRY_QUESTION_PATTERN.search(request.question)
                         or "?" in request.question
                     )
-                    is_privacy_refusal = bool(AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question))
-                    is_cancel_or_mind_change = bool(AppointmentBookingService.CANCEL_PATTERN.search(request.question))
+                    is_privacy_refusal = (
+                        bool(AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question))
+                        or _stream_booking_resp_cat == BookingResponseCategory.PRIVACY_REFUSAL
+                    )
+                    is_cancel_or_mind_change = (
+                        bool(AppointmentBookingService.CANCEL_PATTERN.search(request.question))
+                        and not is_assessment_access
+                    )
                     is_declination = (
-                        is_privacy_refusal
-                        or is_cancel_or_mind_change
-                        or bool(self.CONFIRMATION_DECLINATION_PATTERN.search(q_clean))
+                        (
+                            is_privacy_refusal
+                            or is_cancel_or_mind_change
+                            or bool(self.CONFIRMATION_DECLINATION_PATTERN.search(q_clean))
+                        )
+                        and not is_assessment_access
                     )
                     is_ambiguous = bool(self.CONFIRMATION_AMBIGUOUS_PATTERN.search(q_clean)) and not is_declination
                     is_affirmative = (
@@ -2396,7 +2503,7 @@ class ConversationQAOrchestrator:
                             f"I completely understand! If you are not comfortable providing {declined_detail}, "
                             f"you can directly email Nav at **{AppointmentBookingService.NAV_DIRECT_EMAIL}**{issue_ctx}. "
                             f"Feel free to share the details or issues you're facing, and he will get in touch with you directly.\n\n"
-                            f"I have cancelled the booking workflow. How else can I help you today?"
+                            f"I've closed the appointment booking request for now. How else can I help you today?"
                         )
                         conv_metadata["unresolved_topic_state"] = {}
                         await self._persist_conversation(
@@ -2501,11 +2608,11 @@ class ConversationQAOrchestrator:
                             active_booking = None
                         if not has_inquiry:
                             if conv_metadata.get("contact_info_provided"):
-                                answer = "I've cancelled the appointment workflow as requested. How else can I assist you today?"
+                                answer = "I've cancelled this appointment request as requested. How else can I assist you today?"
                             else:
                                 issue_ctx = f" regarding {topic}" if topic else ""
                                 answer = (
-                                    f"I've cancelled the appointment workflow as requested. "
+                                    f"I've cancelled this appointment request as requested. "
                                     f"If you change your mind or prefer not to provide contact details, you can email Nav directly at **{AppointmentBookingService.NAV_DIRECT_EMAIL}**{issue_ctx}. "
                                     f"You can email him regarding the issue you are facing, and he will be happy to connect with you. How else can I assist you today?"
                                 )
@@ -2652,7 +2759,7 @@ class ConversationQAOrchestrator:
 
             # If confirmed booking and user wants to cancel or reschedule:
             elif existing_booking is not None and existing_booking.status == BookingStatus.CONFIRMED.value:
-                if (
+                if not is_assessment_access and (
                     AppointmentBookingService.CANCEL_PATTERN.search(request.question)
                     or AppointmentBookingService.RESCHEDULE_PATTERN.search(request.question)
                     or AppointmentBookingService.REQUESTED_TIME_TEXT_PATTERN.search(request.question)
@@ -2692,8 +2799,14 @@ class ConversationQAOrchestrator:
                         return
 
             # If user shifts mind to cancel, asks cancellation status, asks for contact info, or asks about requirements:
-            if not is_explicit_consent and (
+            if not is_explicit_consent and not is_assessment_access and (
                 AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question)
+                or _stream_booking_resp_cat in (
+                    BookingResponseCategory.PRIVACY_REFUSAL,
+                    BookingResponseCategory.BOOKING_CANCELLATION,
+                    BookingResponseCategory.SKIP_REQUEST,
+                    BookingResponseCategory.CLARIFICATION_REQUEST,
+                )
                 or (
                     AppointmentBookingService.CANCEL_PATTERN.search(request.question)
                     and re.search(r"\b(?:book|appointment|meeting|call|session|workflow|mind)\b", request.question, re.IGNORECASE)
@@ -2972,6 +3085,7 @@ class ConversationQAOrchestrator:
                 if (
                     is_objection
                     or (new_lead_state == LeadIntentState.NOT_INTERESTED and not is_renewed_intent)
+                    or is_assessment_access
                     or AppointmentBookingService.CANCELLATION_STATUS_PATTERN.search(request.question)
                     or AppointmentBookingService.EXPLICIT_CONTACT_REQUEST_PATTERN.search(request.question)
                 ):
@@ -3481,15 +3595,18 @@ class ConversationQAOrchestrator:
         Returns:
             (is_general_access_query, has_assessment_objection, is_org_business_problem)
         """
-        is_general_access_query = bool(re.search(
-            r"\b(?:where|how)\s+(?:can|do|to)\s+(?:i|we|one|someone)?\s*(?:take|fill|complete|access|find|start|do)\s+(?:the\s+)?(?:assessment|smaf|strategic maturity)\b|"
-            r"\b(?:where|how)\s+(?:is|to\s+find|to\s+get)\s+(?:the\s+)?(?:assessment|smaf|strategic maturity)\b|"
-            r"\b(?:link|url)\s+(?:to|for)\s+(?:the\s+)?(?:assessment|smaf|strategic maturity)\b|"
-            r"\b(?:take|fill|complete|start|access|do)\s+(?:the\s+)?(?:assessment|smaf)\b|"
-            r"\b(?:what\s+does\s+the\s+assessment\s+evaluate|assessment\s+pillars|assessment\s+stages|maturity\s+stages|sample\s+report)\b",
-            question,
-            re.IGNORECASE
-        ))
+        is_general_access_query = (
+            AppointmentBookingService.is_assessment_access_request(question)
+            or bool(re.search(
+                r"\b(?:where|how)\s+(?:can|do|to)\s+(?:i|we|one|someone)?\s*(?:take|fill|complete|access|find|start|do)\s+(?:the\s+)?(?:assessment|smaf|strategic maturity)\b|"
+                r"\b(?:where|how)\s+(?:is|to\s+find|to\s+get)\s+(?:the\s+)?(?:assessment|smaf|strategic maturity)\b|"
+                r"\b(?:link|url)\s+(?:to|for)\s+(?:the\s+)?(?:assessment|smaf|strategic maturity)\b|"
+                r"\b(?:take|fill|complete|start|access|do)\s+(?:the\s+)?(?:assessment|smaf)\b|"
+                r"\b(?:what\s+does\s+the\s+assessment\s+evaluate|assessment\s+pillars|assessment\s+stages|maturity\s+stages|sample\s+report)\b",
+                question,
+                re.IGNORECASE
+            ))
+        )
 
         is_current_assessment_objection = bool(re.search(
             r"\b(?:don't|do not|doubt|not sure|won't|will not|no need for|against|skip)\s+.*(?:assessment|smaf|evaluat)\b|\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment)\b",
@@ -3498,21 +3615,23 @@ class ConversationQAOrchestrator:
         ))
         if is_current_assessment_objection:
             conv_metadata["assessment_objection_active"] = True
+            has_assessment_objection = True
         elif is_general_access_query:
             conv_metadata["assessment_objection_active"] = False
-
-        has_assessment_objection = bool(conv_metadata.get("assessment_objection_active"))
-        if not has_assessment_objection and conversation_context and conversation_context.recent_messages:
-            for m in conversation_context.recent_messages:
-                if getattr(m, "role", None) in (MessageRole.USER, "user", "USER"):
-                    if re.search(
-                        r"\b(?:don't|do not|doubt|not sure|won't|will not|no need for|against|skip)\s+.*(?:assessment|smaf|evaluat)\b|\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment)\b",
-                        getattr(m, "content", ""),
-                        re.IGNORECASE
-                    ):
-                        has_assessment_objection = True
-                        conv_metadata["assessment_objection_active"] = True
-                        break
+            has_assessment_objection = False
+        else:
+            has_assessment_objection = bool(conv_metadata.get("assessment_objection_active"))
+            if not has_assessment_objection and conversation_context and conversation_context.recent_messages:
+                for m in conversation_context.recent_messages:
+                    if getattr(m, "role", None) in (MessageRole.USER, "user", "USER"):
+                        if re.search(
+                            r"\b(?:don't|do not|doubt|not sure|won't|will not|no need for|against|skip)\s+.*(?:assessment|smaf|evaluat)\b|\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment)\b",
+                            getattr(m, "content", ""),
+                            re.IGNORECASE
+                        ):
+                            has_assessment_objection = True
+                            conv_metadata["assessment_objection_active"] = True
+                            break
 
         is_direct_org_problem = bool(re.search(
             r"\b(?:silos?|teams?.*silos?|working in silos|data.*(?:struggl|fail|poor).*decisions?|data.*not.*decisions?|inconsistent.*(?:customer\s+experience|cx)|invested in technology.*(?:not seeing|expected|results|outcomes)|doing most things manually|processes? cannot keep up|digital transformation.*going wrong)\b",

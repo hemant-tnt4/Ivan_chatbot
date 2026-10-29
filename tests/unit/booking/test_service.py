@@ -766,3 +766,83 @@ async def test_conflicting_slot_uses_booking_id_after_rollback_without_expired_l
         booking_id,
         booking_id
     ]
+
+
+def test_is_assessment_access_request_recognition():
+    """Verify that is_assessment_access_request identifies all required link/access phrasings."""
+    positives = [
+        "Send me the assessment link.",
+        "I've changed my mind. Send me the assessment link.",
+        "Actually, I've changed my mind. Send me the assessment link.",
+        "Can you share the SMAF URL?",
+        "Give me access to the assessment.",
+        "Send me the DMA7T link.",
+        "Where can I take the assessment?",
+        "How can I access the assessment?",
+        "Can I get the link for the SMAF assessment?",
+        "Send the DMA7T URL.",
+        "I'd like to take the assessment.",
+    ]
+    for p in positives:
+        assert AppointmentBookingService.is_assessment_access_request(p), f"Should match: {p}"
+
+    negatives = [
+        "What does the assessment evaluate?",
+        "What are the assessment pillars?",
+        "Tell me about the assessment methodology.",
+        "I don't want to take an assessment. Just give me advice.",
+        "Cancel my appointment.",
+        "Cancel the appointment.",
+        "I changed my mind, cancel the appointment.",
+        "I changed my mind; I'd like to book now.",
+        "Stop discussing CRM integrations.",
+        "Tell me about business maturity/readiness.",
+    ]
+    for n in negatives:
+        assert not AppointmentBookingService.is_assessment_access_request(n), f"Should not match: {n}"
+
+
+def test_cancel_pattern_does_not_falsely_match_assessment_access_change_of_mind():
+    """Verify CANCEL_PATTERN does not match 'changed mind' when requesting assessment link."""
+    assert not AppointmentBookingService.CANCEL_PATTERN.search("I've changed my mind. Send me the assessment link.")
+    assert not AppointmentBookingService.CANCEL_PATTERN.search("Actually, I've changed my mind. Send me the assessment link.")
+    assert not AppointmentBookingService.CANCEL_PATTERN.search("I changed my mind. Can you share the SMAF URL?")
+    assert not AppointmentBookingService.CANCEL_PATTERN.search("I changed my mind. Give me access to the assessment.")
+    assert not AppointmentBookingService.CANCEL_PATTERN.search("I've changed my mind. Send me the DMA7T link.")
+
+    # Genuine cancellations remain matched
+    assert AppointmentBookingService.CANCEL_PATTERN.search("Cancel my appointment.")
+    assert AppointmentBookingService.CANCEL_PATTERN.search("Cancel the appointment.")
+    assert AppointmentBookingService.CANCEL_PATTERN.search("I changed my mind, cancel the appointment.")
+    assert AppointmentBookingService.CANCEL_PATTERN.search("Actually, I changed my mind.")
+    assert AppointmentBookingService.CANCEL_PATTERN.search("I changed my mind")
+
+
+@pytest.mark.asyncio
+async def test_handle_chat_turn_protects_assessment_link_when_no_booking():
+    """Verify handle_chat_turn returns None (routing to RAG) for assessment request without active booking."""
+    session = AsyncMock()
+    session.execute.return_value = _db_result(booking=None)
+    service = AppointmentBookingService(session)
+
+    conv_id = uuid4()
+    contact_id = "contact-123"
+
+    # Assessment request with changed mind wording -> must NOT return no_active_booking
+    res = await service.handle_chat_turn(
+        conversation_id=conv_id,
+        contact_id=contact_id,
+        user_message="Actually, I've changed my mind. Send me the assessment link."
+    )
+    assert res is None, "Assessment link request must not be intercepted by booking cancellation"
+
+    # Genuine cancellation with no booking -> MUST return no_active_booking
+    res_cancel = await service.handle_chat_turn(
+        conversation_id=conv_id,
+        contact_id=contact_id,
+        user_message="Cancel the appointment."
+    )
+    assert res_cancel is not None
+    answer, metadata = res_cancel
+    assert "don't currently have an active appointment" in answer.lower()
+    assert metadata.get("state") == "no_active_booking"

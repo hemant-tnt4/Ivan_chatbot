@@ -1419,18 +1419,22 @@ class Retriever:
         and verified access destinations (https://nav.ac/dma7t, https://nav.ac/dmars).
         """
         import re
+        from app.booking.service import AppointmentBookingService
         q_lower = query_text.lower()
 
         # Check if query pertains to assessment access, where to take/fill, link, evaluation scope, or business diagnosis
-        is_assessment_query = bool(re.search(
-            r"\b(?:where|how)\s+(?:can|do|to)\s+(?:i|we|one|someone)?\s*(?:take|fill|complete|access|find|start|do)\s+(?:the\s+)?(?:strategic\s+maturity\s+)?(?:assessment|smaf|framework)\b|"
-            r"\b(?:where|how)\s+(?:is|to\s+find|to\s+get)\s+(?:the\s+)?(?:strategic\s+maturity\s+)?(?:assessment|smaf)\b|"
-            r"\b(?:link|url)\s+(?:to|for)\s+(?:the\s+)?(?:strategic\s+maturity\s+)?(?:assessment|smaf)\b|"
-            r"\b(?:take|fill|complete|start|access|do)\s+(?:the\s+)?(?:strategic\s+maturity\s+)?(?:assessment|smaf)\b|"
-            r"\b(?:what\s+does\s+the\s+(?:strategic\s+maturity\s+)?assessment\s+evaluate|assessment\s+pillars|assessment\s+stages|maturity\s+stages|sample\s+report)\b|"
-            r"\b(?:silos?|teams?.*silos?|working in silos|data.*(?:struggl|fail|poor).*decisions?|data.*not.*decisions?|inconsistent.*(?:customer\s+experience|cx)|invested in technology.*not seeing.*(?:results|outcomes)|doing most things manually|processes? cannot keep up|digital transformation.*going wrong)\b",
-            q_lower
-        ))
+        is_assessment_query = (
+            AppointmentBookingService.is_assessment_access_request(query_text)
+            or bool(re.search(
+                r"\b(?:where|how)\s+(?:can|do|to)\s+(?:i|we|one|someone)?\s*(?:take|fill|complete|access|find|start|do)\s+(?:the\s+)?(?:strategic\s+maturity\s+)?(?:assessment|smaf|framework)\b|"
+                r"\b(?:where|how)\s+(?:is|to\s+find|to\s+get)\s+(?:the\s+)?(?:strategic\s+maturity\s+)?(?:assessment|smaf)\b|"
+                r"\b(?:link|url)\s+(?:to|for)\s+(?:the\s+)?(?:strategic\s+maturity\s+)?(?:assessment|smaf)\b|"
+                r"\b(?:take|fill|complete|start|access|do)\s+(?:the\s+)?(?:strategic\s+maturity\s+)?(?:assessment|smaf)\b|"
+                r"\b(?:what\s+does\s+the\s+(?:strategic\s+maturity\s+)?assessment\s+evaluate|assessment\s+pillars|assessment\s+stages|maturity\s+stages|sample\s+report)\b|"
+                r"\b(?:silos?|teams?.*silos?|working in silos|data.*(?:struggl|fail|poor).*decisions?|data.*not.*decisions?|inconsistent.*(?:customer\s+experience|cx)|invested in technology.*not seeing.*(?:results|outcomes)|doing most things manually|processes? cannot keep up|digital transformation.*going wrong)\b",
+                q_lower
+            ))
+        )
 
         if not is_assessment_query:
             return None

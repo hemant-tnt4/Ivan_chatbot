@@ -4,6 +4,7 @@ import json
 import re
 from typing import List, Optional, Dict, Any
 
+from app.booking.service import AppointmentBookingService
 from app.context.schemas import LLMMessage
 from app.conversation.schemas import MessageRole
 from app.core.logging import logger
@@ -36,6 +37,36 @@ class ResponsePromptBuilder:
     - System prompt = canonical Ivan instructions
     - Everything else = data/context
     """
+
+    # First-person business situations where the SMAF assessment is a relevant next step
+    # (AI readiness, maturity baseline, leadership misalignment, unclear gaps,
+    # investment priorities, request for a practical assessment tool).
+    ASSESSMENT_NEED_PATTERN = re.compile(
+        r"\b(?:ai|digital|data|business|organi[sz]ational|company|strategic)\s+(?:readiness|maturity)\b|"
+        r"\b(?:are|is|how)\s+(?:we|our\s+(?:business|company|organi[sz]ation|team))\s+ready\b|"
+        r"\b(?:my|our|the)\s+(?:business|company|organi[sz]ation|team)\s+(?:is\s+|really\s+)*ready\b|"
+        r"\b(?:not\s+sure|unsure|uncertain|unclear|no\s+idea|don'?t\s+know)\b.{0,80}\b(?:ready|readiness|where\s+(?:to\s+start|we\s+stand)|prioriti[sz]|invest|weak|gaps?)\b|"
+        r"\b(?:leadership|leaders|executives?|c-?suite|management|board|stakeholders)\b.{0,80}\b(?:not\s+aligned|misaligned|disagree\w*|different\s+(?:views|priorities|pages?)|alignment)\b|"
+        r"\bmisalign\w*\b|"
+        r"\b(?:identify|find|spot|understand|know|see)\b.{0,50}\b(?:gaps?|weakness(?:es)?|blind\s+spots?|where\s+we\s+stand|starting\s+point|baseline)\b|"
+        r"\b(?:where|what)\b.{0,40}\b(?:to\s+)?(?:invest|prioriti[sz]e)\b|"
+        r"\b(?:tool|framework|method|way|checklist)\b.{0,50}\b(?:assess|measure|benchmark|evaluate|baseline|diagnose)\w*\b|"
+        r"\b(?:assess|measure|benchmark|evaluate|baseline|diagnose)\w*\b.{0,50}\b(?:our|my)\s+(?:maturity|readiness|capabilit\w+|organi[sz]ation|company|business)\b|"
+        r"\b(?:how\s+(?:should|can|do|would)\s+(?:we|i)\s+(?:assess|gauge|measure))\b|"
+        r"\b(?:whether|if)\s+(?:we(?:'re|\s+are)|i(?:'m|\s+am))\s+ready\b|"
+        r"\bready\s+(?:to|for)\s+(?:scale|scaling|adopt|adopting|implement|implementing)\b",
+        re.IGNORECASE,
+    )
+    ASSESSMENT_OBJECTION_PATTERN = re.compile(
+        r"\b(?:don't|do not|doubt|not sure|won't|will not|no need for|against|skip)\s+.*(?:assessment|smaf|evaluat)\b|"
+        r"\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment)\b",
+        re.IGNORECASE,
+    )
+    ASSESSMENT_REVIVAL_PATTERN = re.compile(
+        r"\b(?:changed\s+my\s+mind|on\s+second\s+thought|actually,?\s+(?:i(?:'d|\s+would)\s+(?:like|want)|let'?s|send|share|give))\b|"
+        r"\b(?:send|share|give)\s+(?:me\s+)?(?:the\s+)?link\b",
+        re.IGNORECASE,
+    )
 
     def __init__(self, ivan_prompt: str, token_counter: Optional[TokenCounter] = None):
         """
@@ -157,6 +188,8 @@ class ResponsePromptBuilder:
             "- When a user describes an organizational or business problem (e.g., manual work, data underutilization, inconsistent CX, tech investment without business yield, scaling bottlenecks):\n"
             "  1. Acknowledge the core business concern and offer a relevant initial insight into what may need examination (e.g. process maturity, system integration, governance, or organizational readiness).\n"
             "  2. Proactively connect the problem to the Strategic Maturity Assessment Framework (SMAF) when an organizational baseline across technology, data, customer experience, talent, and leadership would help establish their starting point. The user does not need to mention the word 'assessment'.\n"
+            "  3. When you recommend SMAF, make it actionable: say in one or two sentences why it fits THIS user's situation, and include the verified link https://nav.ac/dma7t as an optional next step. Never name SMAF as a recommendation without the link, unless the link was already shared in the immediately preceding assistant turn.\n"
+            "  4. Give useful guidance first; the recommendation supplements the advice and never replaces it. Do not hard-sell.\n"
             "- For direct assessment-access queries ('Where can I fill the assessment?'): Provide the verified link (https://nav.ac/dma7t) immediately with a brief explanation. Do not force unnecessary diagnostic questions.\n"
             "- For informational requests: Answer directly and accurately without forcing an unprompted assessment recommendation.\n"
             "- For assessment objections ('I don't think an assessment will help'): Respect the objection immediately, acknowledge their view, and continue helpfully without pressuring them.\n"
@@ -365,7 +398,8 @@ class ResponsePromptBuilder:
         is_kb_filter_smaf = bool(
             request.routing_decision and request.routing_decision.knowledge_base_filters and "SMAF Framework" in request.routing_decision.knowledge_base_filters
         )
-        is_smaf_context = is_intent_assessment or is_kb_filter_smaf or bool(re.search(
+        has_assessment_need = bool(self.ASSESSMENT_NEED_PATTERN.search(request.current_user_message or ""))
+        is_smaf_context = is_intent_assessment or is_kb_filter_smaf or has_assessment_need or bool(re.search(
             r"\b(?:smaf|strategic\s+maturity|assessment|the\s+assessment)\b|"
             r"\b(?:where|how)\s+(?:can|do|to)\s+(?:i|we|one|someone)?\s*(?:take|fill|complete|access|find|start|do)\s+(?:the\s+)?(?:assessment|smaf)\b|"
             r"\b(?:where|how)\s+(?:is|to\s+find|to\s+get)\s+(?:the\s+)?(?:assessment|smaf)\b|"
@@ -379,32 +413,41 @@ class ResponsePromptBuilder:
         # Assessment objection handling
         conv_meta = (request.conversation_context.metadata or {}) if request.conversation_context else {}
         has_prior_assessment_objection = bool(conv_meta.get("assessment_objection_active"))
-        if not has_prior_assessment_objection and request.conversation_context and request.conversation_context.recent_messages:
+        if request.conversation_context and request.conversation_context.recent_messages:
+            # Walk user turns in order: the latest of objection vs. renewed interest wins.
             for m in request.conversation_context.recent_messages:
                 if getattr(m, "role", None) in (MessageRole.USER, "user", "USER"):
-                    if re.search(
-                        r"\b(?:don't|do not|doubt|not sure|won't|will not|no need for|against|skip)\s+.*(?:assessment|smaf|evaluat)\b|\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment)\b",
-                        getattr(m, "content", ""),
-                        re.IGNORECASE
-                    ):
+                    content = getattr(m, "content", "") or ""
+                    if self.ASSESSMENT_OBJECTION_PATTERN.search(content):
                         has_prior_assessment_objection = True
-                        break
+                    elif (
+                        AppointmentBookingService.is_assessment_access_request(content)
+                        or self.ASSESSMENT_REVIVAL_PATTERN.search(content)
+                    ):
+                        has_prior_assessment_objection = False
 
-        is_current_assessment_objection = bool(re.search(
-            r"\b(?:don't|do not|doubt|not sure|won't|will not|no need for|against|skip)\s+.*(?:assessment|smaf|evaluat)\b|\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment)\b",
-            request.current_user_message or "",
-            re.IGNORECASE
-        ))
-        is_direct_assessment_query = bool(re.search(
-            r"\b(?:where|how)\s+(?:can|do|to)\s+(?:i|we|one|someone)?\s*(?:take|fill|complete|access|find|start|do)\s+(?:the\s+)?(?:assessment|smaf)\b|"
-            r"\b(?:where|how)\s+(?:is|to\s+find|to\s+get)\s+(?:the\s+)?(?:assessment|smaf)\b|"
-            r"\b(?:link|url)\s+(?:to|for)\s+(?:the\s+)?(?:assessment|smaf)\b|"
-            r"\b(?:assessment|smaf|dma7t|pillars|stages)\b",
-            request.current_user_message or "",
-            re.IGNORECASE
-        ))
-        if is_direct_assessment_query:
+        is_current_assessment_objection = bool(
+            self.ASSESSMENT_OBJECTION_PATTERN.search(request.current_user_message or "")
+        )
+        is_direct_assessment_query = (
+            AppointmentBookingService.is_assessment_access_request(request.current_user_message)
+            or (
+                bool(self.ASSESSMENT_REVIVAL_PATTERN.search(request.current_user_message or ""))
+                and not is_current_assessment_objection
+            )
+            or bool(re.search(
+                r"\b(?:where|how)\s+(?:can|do|to)\s+(?:i|we|one|someone)?\s*(?:take|fill|complete|access|find|start|do)\s+(?:the\s+)?(?:assessment|smaf)\b|"
+                r"\b(?:where|how)\s+(?:is|to\s+find|to\s+get)\s+(?:the\s+)?(?:assessment|smaf)\b|"
+                r"\b(?:link|url)\s+(?:to|for)\s+(?:the\s+)?(?:assessment|smaf)\b|"
+                r"\b(?:assessment|smaf|dma7t|pillars|stages)\b",
+                request.current_user_message or "",
+                re.IGNORECASE
+            ))
+        )
+        if is_direct_assessment_query and not is_current_assessment_objection:
             has_prior_assessment_objection = False
+            if conv_meta:
+                conv_meta["assessment_objection_active"] = False
 
         is_assessment_objection = is_current_assessment_objection or has_prior_assessment_objection
 
@@ -450,14 +493,41 @@ class ResponsePromptBuilder:
             re.search(r"\b(?:smaf|strategic maturity assessment|nav\.ac/dma7t)\b", content, re.IGNORECASE)
             for content in recent_assistant_turns
         )
-        if smaf_already_pitched and not is_direct_assessment_query and not is_assessment_objection:
-            parts.append(
-                "CONVERSATIONAL CONTINUITY DIRECTIVE:\n"
-                "The Strategic Maturity Assessment was already introduced or recommended in recent dialogue.\n"
-                "- Do NOT re-introduce, re-pitch, or repeat the assessment link or recommendation in this response.\n"
-                "- Do NOT append a generic closing question about taking the assessment.\n"
-                "- Engage with the user's latest follow-up question or perspective directly and build on the conversation naturally."
-            )
+        link_recently_shared = any(
+            "nav.ac/dma7t" in (content or "").lower() for content in recent_assistant_turns[-2:]
+        )
+        if not is_direct_assessment_query and not is_assessment_objection:
+            if smaf_already_pitched and has_assessment_need:
+                link_rule = (
+                    "The link was already shared in the last couple of turns: refer to 'the assessment link I shared' instead of pasting it again."
+                    if link_recently_shared
+                    else "Include the verified link https://nav.ac/dma7t."
+                )
+                parts.append(
+                    "ASSESSMENT RECOMMENDATION GUIDANCE (CONTEXT-SENSITIVE FOLLOW-UP):\n"
+                    "The assessment was introduced earlier, but the user's current message describes a business problem it directly helps with.\n"
+                    "- Answer the current message first with substantive guidance.\n"
+                    "- You may then reconnect the assessment in ONE sentence tied specifically to what the user just said (not a repeat of the earlier pitch or a re-explanation of SMAF).\n"
+                    f"- {link_rule}\n"
+                    "- Do not append a generic closing question about taking the assessment."
+                )
+            elif smaf_already_pitched:
+                parts.append(
+                    "CONVERSATIONAL CONTINUITY DIRECTIVE:\n"
+                    "The Strategic Maturity Assessment was already introduced or recommended in recent dialogue.\n"
+                    "The current message does not raise a new problem it would help with.\n"
+                    "- Do NOT re-introduce, re-pitch, or repeat the assessment link or recommendation in this response.\n"
+                    "- Do NOT append a generic closing question about taking the assessment.\n"
+                    "- Engage with the user's latest follow-up question or perspective directly and build on the conversation naturally."
+                )
+            elif has_assessment_need:
+                parts.append(
+                    "ASSESSMENT RECOMMENDATION GUIDANCE (RELEVANT BUSINESS NEED DETECTED):\n"
+                    "The user's message describes AI readiness, maturity, alignment, capability-gap or investment-priority concerns that the Strategic Maturity Assessment (SMAF) addresses.\n"
+                    "- First give useful initial guidance on their situation.\n"
+                    "- Then recommend the assessment as an optional next step: one or two sentences on why it fits THEIR situation (a baseline across technology, data, customer experience, talent, and leadership; it surfaces gaps and priorities), and include the verified link https://nav.ac/dma7t.\n"
+                    "- Do not hard-sell, and do not recommend it if the user is only asking a general informational question."
+                )
 
         # Current User Message
         parts.append(f"\nCURRENT USER MESSAGE:\n{request.current_user_message}")
@@ -481,7 +551,6 @@ class ResponsePromptBuilder:
         if not prior_topic and request.user_memory and isinstance(request.user_memory, dict):
             prior_topic = request.user_memory.get("normalized_meeting_reason") or request.user_memory.get("issue")
         if not prior_topic and request.conversation_context and getattr(request.conversation_context, "recent_messages", None):
-            from app.booking.service import AppointmentBookingService
             for msg in reversed(request.conversation_context.recent_messages):
                 if getattr(msg, "role", None) in (MessageRole.USER, "user", "User"):
                     issue = AppointmentBookingService.extract_issue_from_user_message(getattr(msg, "content", ""))
