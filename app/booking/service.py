@@ -384,6 +384,10 @@ class AppointmentBookingService:
             re.IGNORECASE
         ):
             return None
+        # Reject strings that are too long to be a concise meeting reason (introductory context bleed).
+        # Legitimate meeting topics are rarely more than ~100 characters.
+        if len(clean) > 100:
+            return None
         return clean
 
     @classmethod
@@ -813,10 +817,9 @@ class AppointmentBookingService:
 
                     issue_ctx = self._format_meeting_context(prior_issue)
                     return (
-                        f"I completely understand! If you are not comfortable providing {declined_detail}, "
-                        f"you can directly email Nav at **{self.NAV_DIRECT_EMAIL}**{issue_ctx}. "
-                        f"Feel free to share the details or issues you're facing, and he will get in touch with you directly.\n\n"
-                        f"How else can I help you today?",
+                        f"I completely understand. If you'd prefer not to share your personal details here, "
+                        f"you can contact Nav directly at **{self.NAV_DIRECT_EMAIL}**{issue_ctx}. "
+                        f"You can explain your requirements directly to him, and he'll be able to guide you on the next steps.",
                         {"state": "cancelled_privacy_refusal", "direct_email_provided": True}
                     )
                 if not self.BOOKING_INTENT_PATTERN.search(user_message):
@@ -1021,12 +1024,12 @@ class AppointmentBookingService:
             else:
                 declined_detail = "your email or phone number"
 
+            topic_str = booking.issue or ""
+            topic_ctx = f" to discuss {topic_str}" if topic_str else (issue_ctx or "")
             return (
-                f"I understand, and you don't need to share information you're uncomfortable providing. "
-                f"If you are not comfortable providing {declined_detail}, "
-                f"you can directly email Nav at **{self.NAV_DIRECT_EMAIL}**{issue_ctx}. "
-                f"Feel free to share the details or issues you're facing, and he will get in touch with you directly.\n\n"
-                f"I've closed the appointment booking request for now. How else can I help you today?",
+                f"I completely understand. If you'd prefer not to share your personal details here, "
+                f"you can contact Nav directly at **{self.NAV_DIRECT_EMAIL}**{topic_ctx}. "
+                f"You can explain your requirements directly to him, and he'll be able to guide you on the next steps.",
                 self._chat_metadata(booking, "cancelled_privacy_refusal")
             )
 
@@ -2074,6 +2077,21 @@ class AppointmentBookingService:
     def extract_issue_from_user_message(cls, message: str) -> Optional[str]:
         return cls._extract_issue_from_user_message(message)
 
+    _SELF_INTRO_PATTERN = re.compile(
+        r"\b(?:i(?:'m|\s+am)\s+(?:the\s+)?(?:cto|ceo|coo|cfo|ciso|vp|director|head|manager|founder|co-founder|president|partner|lead|senior|principal|chief)\b|"
+        r"(?:my|our)\s+(?:company|organization|org|firm|business|startup|team|department|dept)\s+(?:is|are|was|has)\b|"
+        r"\b(?:our\s+budget|my\s+budget)\s+is\b)",
+        re.IGNORECASE
+    )
+
+    # Pattern to extract a business intent clause from within a compound intro message
+    _EMBEDDED_INTENT_PATTERN = re.compile(
+        r"(?:i\s+want\s+to|we\s+want\s+to|i'd\s+like\s+to|we'd\s+like\s+to|i\s+need\s+to|we\s+need\s+to|i\s+am\s+looking\s+to|we\s+are\s+looking\s+to|i'm\s+looking\s+to|we're\s+looking\s+to)\s+"
+        r"(?:integrate|implement|deploy|adopt|use|leverage|explore|build|develop|improve|scale|optimise|optimize|transform|automate|streamline)\s+"
+        r"([^.!?]{5,120})",
+        re.IGNORECASE
+    )
+
     @staticmethod
     def _extract_issue_from_user_message(message: str) -> Optional[str]:
         """Extracts substantive business problem, challenge, or topic from a user message."""
@@ -2091,7 +2109,7 @@ class AppointmentBookingService:
             or AppointmentBookingService.NAME_PATTERN.search(msg_clean)
             or (
                 len(msg_clean.split()) in (2, 3)
-                and bool(re.fullmatch(r"[A-Za-z'’-]+(?:\s+[A-Za-z'’-]+){1,2}", msg_clean))
+                and bool(re.fullmatch(r"[A-Za-z''-]+(?:\s+[A-Za-z''-]+){1,2}", msg_clean))
                 and not re.search(r"\b(?:ai|data|cloud|strategy|transformation|issue|problem|help|question|discuss|meeting|appointment|roadmap)\b", msg_clean, re.IGNORECASE)
             )
         ):
@@ -2115,8 +2133,37 @@ class AppointmentBookingService:
         if AppointmentBookingService.INQUIRY_QUESTION_PATTERN.search(msg_clean):
             return None
 
-
-
+        # Guard: multi-sentence introductory messages that contain role/company self-identification
+        # may embed a business intent but should never be stored verbatim as the meeting reason.
+        # Try to extract only the embedded business intent clause; if none is found, return None.
+        is_self_intro = bool(AppointmentBookingService._SELF_INTRO_PATTERN.search(msg_clean))
+        sentences = [s.strip() for s in re.split(r'(?<=[.!?])\s+', msg_clean) if s.strip()]
+        is_multi_sentence = len(sentences) > 1
+        if is_self_intro or (is_multi_sentence and len(msg_clean) > 100):
+            # First try: "discuss X with Nav"
+            discuss_match = re.search(r"\bdiscuss\s+(.+?)\s+with\s+(?:the\s+)?(?:nav|him)\b", msg_clean, re.IGNORECASE)
+            if discuss_match:
+                norm = AppointmentBookingService.normalize_meeting_reason(discuss_match.group(1).strip().rstrip("?.!"))
+                if norm:
+                    return norm
+            # Second try: embedded action intent ("I want to integrate AI into...")
+            intent_match = AppointmentBookingService._EMBEDDED_INTENT_PATTERN.search(msg_clean)
+            if intent_match:
+                clause = intent_match.group(1).strip().rstrip(".,;")
+                # Build natural reason: "integrate AI into our CX department"
+                verb_match = re.search(
+                    r"(?:i\s+want\s+to|we\s+want\s+to|i'd\s+like\s+to|we'd\s+like\s+to|i\s+need\s+to|we\s+need\s+to|i\s+am\s+looking\s+to|we\s+are\s+looking\s+to|i'm\s+looking\s+to|we're\s+looking\s+to)\s+"
+                    r"((?:integrate|implement|deploy|adopt|use|leverage|explore|build|develop|improve|scale|optimise|optimize|transform|automate|streamline)\s+[^.!?]{5,120})",
+                    msg_clean,
+                    re.IGNORECASE
+                )
+                if verb_match:
+                    candidate = verb_match.group(1).strip().rstrip(".,;")
+                    norm = AppointmentBookingService.normalize_meeting_reason(candidate)
+                    if norm:
+                        return norm
+            # Could not extract a clean clause from an intro message — do not use the full message
+            return None
 
         # Extract from phrases like "I want to discuss ... with Nav"
         discuss_match = re.search(r"\bdiscuss\s+(.+?)\s+with\s+(?:the\s+)?(?:nav|him)\b", msg_clean, re.IGNORECASE)
@@ -2149,6 +2196,7 @@ class AppointmentBookingService:
             return norm
 
         return None
+
 
     async def _get_prior_issue_from_conversation(self, conversation_id: uuid.UUID) -> Optional[str]:
         """Look back through recent user messages in the conversation to find a stated issue."""

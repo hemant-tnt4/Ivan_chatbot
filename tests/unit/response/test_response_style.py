@@ -340,3 +340,32 @@ def test_acceptance_criteria_ai_governance(canonical_prompt):
     assert "Question: What is AI governance?" in canonical_prompt
     answer = "AI governance is the set of policies and controls that help businesses use AI responsibly, manage risks, and maintain human oversight."
     assert "?" not in answer
+
+
+def test_canonical_prompt_contains_global_formatting_rules(canonical_prompt):
+    """Verify canonical prompt contains explicit global formatting rules."""
+    assert "Headlines and Headings:" in canonical_prompt
+    assert "Bold headlines and short section headings" in canonical_prompt
+    assert "Bullet Points and Numbered Lists:" in canonical_prompt
+    assert "Keep each bullet concise and focused on one idea" in canonical_prompt
+    assert "Highlight Important Information:" in canonical_prompt
+    assert "Bold important phrases, key recommendations, relevant conclusions" in canonical_prompt
+    assert "Do not bold entire paragraphs" in canonical_prompt
+    assert "Conversational Responses:" in canonical_prompt
+    assert "Simple greetings, acknowledgements, short follow-up questions" in canonical_prompt
+    assert "Markdown Correctness:" in canonical_prompt
+    assert "Ensure bold markers (**) are properly paired" in canonical_prompt
+
+
+def test_prompt_builder_includes_global_formatting_directive(prompt_builder):
+    """Verify prompt builder appends global formatting directive to system message."""
+    request = ResponseGenerationRequest(current_user_message="Explain our options")
+    messages = prompt_builder.build(request)
+    assert messages[0].role == MessageRole.SYSTEM
+    content = messages[0].content
+    assert "GLOBAL RESPONSE FORMATTING RULES (HEADLINES, BULLETS, EMPHASIS & MARKDOWN INTEGRITY):" in content
+    assert "Bold headlines and short section headings" in content
+    assert "Use bullet points ('- ') when presenting multiple recommendations" in content
+    assert "Highlight Important Information:" in content
+    assert "Markdown Correctness:" in content
+

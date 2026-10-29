@@ -48,8 +48,11 @@ class ResponsePromptBuilder:
         r"\b(?:not\s+sure|unsure|uncertain|unclear|no\s+idea|don'?t\s+know)\b.{0,80}\b(?:ready|readiness|where\s+(?:to\s+start|we\s+stand)|prioriti[sz]|invest|weak|gaps?)\b|"
         r"\b(?:leadership|leaders|executives?|c-?suite|management|board|stakeholders)\b.{0,80}\b(?:not\s+aligned|misaligned|disagree\w*|different\s+(?:views|priorities|pages?)|alignment)\b|"
         r"\bmisalign\w*\b|"
-        r"\b(?:identify|find|spot|understand|know|see)\b.{0,50}\b(?:gaps?|weakness(?:es)?|blind\s+spots?|where\s+we\s+stand|starting\s+point|baseline)\b|"
+        r"\b(?:identify|find|spot|understand|know|see)\b.{0,50}\b(?:gaps?|weakness(?:es)?|blind\s+spots?|where\s+we\s+stand|starting\s+point|baseline|governance\s+gaps?|capability\s+gaps?)\b|"
+        r"\b(?:governance\s+gaps?|capability\s+gaps?|organi[sz]ational\s+preparedness)\b|"
         r"\b(?:where|what)\b.{0,40}\b(?:to\s+)?(?:invest|prioriti[sz]e)\b|"
+        r"\b(?:prioriti[sz]e\s+(?:ai\s+)?initiatives\s+based\s+on\s+readiness|maturity-based\s+roadmap|readiness\s+roadmap|structured\s+roadmap)\b|"
+        r"\b(?:investing\s+(?:in\s+ai\s+)?without\s+understanding|risk\s+of\s+investing)\b|"
         r"\b(?:tool|framework|method|way|checklist)\b.{0,50}\b(?:assess|measure|benchmark|evaluate|baseline|diagnose)\w*\b|"
         r"\b(?:assess|measure|benchmark|evaluate|baseline|diagnose)\w*\b.{0,50}\b(?:our|my)\s+(?:maturity|readiness|capabilit\w+|organi[sz]ation|company|business)\b|"
         r"\b(?:how\s+(?:should|can|do|would)\s+(?:we|i)\s+(?:assess|gauge|measure))\b|"
@@ -170,7 +173,7 @@ class ResponsePromptBuilder:
             "- Use conversation history and summary only for relevant context (such as resolving references like 'that requirement' or recalling specific user metrics), never to override the user's new question.\n"
             "- Do NOT repeat Nav's email or LinkedIn contact details if they were already provided in the preceding turn or following a booking cancellation, unless the user specifically asks how to contact Nav.\n"
             "- Distinguish a broad aspiration or goal (e.g., wanting to integrate AI into business operations) from a confirmed business problem. "
-            "When the user asks what problem they are facing and only a broad goal was previously mentioned: clarify that while they expressed interest in that goal, the specific operational problem or bottleneck has not been identified yet, and ask ONE focused operational diagnostic question to help identify it."
+            "When the user asks what problem they are facing or expresses uncertainty, do NOT merely state that they haven't identified a problem. Acknowledge uncertainty warmly, recall their stated goals and constraints, suggest a sensible starting area, and ask ONE focused operational diagnostic question to help identify it."
         )
         role_directive = (
             "\n\nUNIVERSAL ROLE CONSTRAINT DIRECTIVE (NO TASK EXECUTION & ZERO FABRICATED USER DATA):\n"
@@ -197,6 +200,20 @@ class ResponsePromptBuilder:
             "- Verified URLs: Assessment tool is https://nav.ac/dma7t; sample report is https://nav.ac/dmars. SMAF expands to 'Strategic Maturity Assessment Framework'.\n"
             "- Structure: SMAF 5x5 (30 vectors across 5 pillars). Plain language only; never reveal formulas or scoring arithmetic."
         )
+        discovery_directive = (
+            "\n\nCONSULTATIVE DISCOVERY & UNCERTAINTY HANDLING:\n"
+            "- When a user wants to integrate or adopt AI but expresses uncertainty or doesn't know where to start ('I want to integrate AI into my business, but I don't know where to start', 'not sure where to begin'):\n"
+            "  1. Understand this as a request for guided discovery, NOT as a failure to state a problem. NEVER merely tell the user that they have not identified a business problem.\n"
+            "  2. Acknowledge the uncertainty warmly without judgment (e.g., 'That's completely fine. You don't need to know exactly where to start; we can work through it together.').\n"
+            "  3. Seamlessly connect to and recall the user's previously stated business context, roles, and constraints (e.g., company name, role like CTO, limited budget, or CX priority) without inventing unstated facts.\n"
+            "  4. Suggest a sensible, focused starting area based on that context (e.g., starting with their stated focus department like CX rather than trying to transform every department at once).\n"
+            "  5. Ask exactly ONE concrete, easy-to-answer question about their day-to-day workflow (e.g., how customer queries are currently received and handled, such as phone, email, live chat, or WhatsApp, and how much is manual).\n"
+            "- Conversation-Progression Safeguards (Changing Tactics):\n"
+            "  If Ivan has already asked the user a diagnostic question and the user indicates they do not know (e.g., 'I don't know what to look for', 'I'm not sure'):\n"
+            "  DO NOT repeat the previous question, DO NOT ask another broad question, and DO NOT repeat that they haven't identified a problem.\n"
+            "  Change tactics: ask a simpler, highly concrete question about their current workflow (e.g., asking which communication channel—email, phone, or live chat—they use most, or where the team spends the most hours each week).\n"
+            "- Avoid asking multiple broad questions in one turn. Maintain a structured, progressive, low-friction dialogue."
+        )
         alignment_directive = (
             "\n\nCONVERSATIONAL CONTINUITY, PROGRESSIVE DISCLOSURE & ADAPTIVE DEPTH:\n"
             "- Identity & Self-Introduction Suppression: When the user asks 'Who are you?', introduce yourself concisely as Nav Thethi's digital twin and strategic advisor. "
@@ -209,7 +226,16 @@ class ResponsePromptBuilder:
             "- Multi-Turn Continuity & Anti-Repetition: On follow-up questions (such as 'Tell me more about his approach to AI maturity'), build directly on the established context. "
             "Introduce relevant new details without restarting Nav's biography, repeating previously defined concepts verbatim, re-pitching the assessment, or appending generic closings ('How can I help you explore?' or 'Would you like to explore further?'). Answer the specific follow-up directly and stop."
         )
-        content = f"{content}{topic_directive}{role_directive}{consultative_directive}{alignment_directive}"
+        formatting_directive = (
+            "\n\nGLOBAL RESPONSE FORMATTING RULES (HEADLINES, BULLETS, EMPHASIS & MARKDOWN INTEGRITY):\n"
+            "- Headlines and Headings: Bold headlines and short section headings (using Markdown bold syntax, e.g., '**Recommended approach**' or '**Key Benefits**') when they improve readability and scannability. When a response contains distinct sections, separate them clearly. Do not introduce unnecessary headings into short conversational replies.\n"
+            "- Bullet Points and Numbered Lists: Use bullet points ('- ') when presenting multiple recommendations, options, benefits, risks, reasons, features, or key takeaways. Keep each bullet concise and focused on one idea; do not combine several unrelated ideas into one long bullet. Use numbered lists ('1. ', '2. ') when explaining a sequence of steps, an ordered process, or sequential instructions. Do not force every sentence or answer into a list.\n"
+            "- Highlight Important Information: Bold important phrases, key recommendations, relevant conclusions, and labels selectively when this helps users scan the answer. Emphasize critical distinctions or action items selectively. Do not bold entire paragraphs, and avoid excessive bolding that makes the response noisy or difficult to read.\n"
+            "- Paragraphs and Readability: Keep paragraphs short and easy to scan. Break up dense explanations into logical sections. Prefer a clear structure over long, uninterrupted blocks of text. Match response depth and length to the user's question.\n"
+            "- Conversational Responses: Simple greetings, acknowledgements, short follow-up questions, and natural conversational replies must remain natural, direct, and concise. Do not force headings, bullets, or bold text into every response. Preserve conversational flow when the user is exploring an idea or discussing a problem.\n"
+            "- Markdown Correctness: Generate valid, consistent Markdown. Ensure bold markers ('**') are properly paired. Ensure bullet and numbered lists have correct formatting. Preserve URLs and Markdown links cleanly ('[Link Text](https://...)'). Avoid malformed formatting, unnecessary nested lists, and raw formatting artifacts. Do not return literal Markdown syntax incorrectly escaped or duplicated."
+        )
+        content = f"{content}{topic_directive}{role_directive}{consultative_directive}{discovery_directive}{alignment_directive}{formatting_directive}"
         if validation_feedback:
             content = (
                 f"{content}\n\nRESPONSE REVISION REQUIREMENT:\n"
@@ -560,18 +586,87 @@ class ResponsePromptBuilder:
                             prior_topic = norm
                             break
 
-        if prior_topic:
+        # Check user context facts
+        user_mem = request.user_memory or {}
+        user_role = user_mem.get("role")
+        user_company = user_mem.get("company")
+        user_budget = user_mem.get("budget") or user_mem.get("budget_constraint")
+        user_obj = user_mem.get("objective") or user_mem.get("business_objective")
+        user_dept = user_mem.get("focus_department")
+
+        context_items = []
+        if user_company:
+            context_items.append(f"Company: {user_company}")
+        if user_role:
+            context_items.append(f"Role: {user_role}")
+        if user_budget:
+            context_items.append(f"Budget: {user_budget}")
+        if prior_topic or user_obj:
+            context_items.append(f"Original Objective / Focus: {prior_topic or user_obj}")
+        if user_dept:
+            context_items.append(f"Priority Area: {user_dept}")
+
+        context_summary_str = "; ".join(context_items) if context_items else (prior_topic or "AI Integration")
+
+        is_uncertainty_query = bool(re.search(
+            r"\b(?:don'?t\s+know\s+where\s+to\s+start|not\s+sure\s+where\s+to\s+start|where\s+to\s+begin|don'?t\s+know\s+what\s+to\s+look\s+for|not\s+sure\s+what\s+to\s+look\s+for|don'?t\s+know|not\s+sure|unsure)\b",
+            request.current_user_message or "",
+            re.IGNORECASE
+        ))
+
+        # Check if the preceding assistant message asked a diagnostic question
+        last_asst_msg = ""
+        if request.conversation_context and request.conversation_context.recent_messages:
+            for m in reversed(request.conversation_context.recent_messages):
+                if getattr(m, "role", None) in (MessageRole.ASSISTANT, "assistant", "ASSISTANT"):
+                    last_asst_msg = getattr(m, "content", "") or ""
+                    break
+        had_prior_diagnostic_prompt = bool(re.search(
+            r"\b(?:"
+            r"how\s+does\s+your\s+team|"
+            r"what\s+(?:\w+\s+){0,6}(?:problem|challenge|bottleneck|issue|goal|focus|priority)|"
+            r"which\s+(?:\w+\s+){0,4}(?:area|department|process|workflow)|"
+            r"where\s+should\s+we\s+start|"
+            r"what\s+would\s+you\s+like\s+to\s+improve|"
+            r"how\s+(?:\w+\s+){0,4}(?:handle|receive|manage|process)\s+customer"
+            r")\b",
+            last_asst_msg,
+            re.IGNORECASE
+        ))
+
+        if is_uncertainty_query and had_prior_diagnostic_prompt:
             topic_guideline = (
-                f"- User's previously stated topic/meeting goal: \"{prior_topic}\".\n"
-                "- Distinguish a broad aspiration or goal (e.g., wanting to discuss integrating AI into a department, digital transformation) from a specific, confirmed operational business problem or bottleneck.\n"
-                "- When the user asks what business problem, issue, or topic they mentioned earlier or are talking about:\n"
-                f"  1. Clarify collaboratively and accurately recall their stated topic/goal (e.g. wanting to discuss {prior_topic}), "
-                "acknowledging relevant context or constraints they raised in the conversation (such as a limited budget) if discussed.\n"
-                "  2. Clarify that while they identified that goal/topic, they have not yet pinpointed a specific operational bottleneck or day-to-day business problem, "
-                "so that would be a valuable area to explore together or with Nav.\n"
-                "  3. NEVER claim the user never provided a reason or that their statement was missing.\n"
-                "  4. NEVER invent or assume operational bottlenecks (like customer churn, high ticket volume, slow response times, or support costs) that the user did not state.\n"
-                "  5. Do NOT repeat contact details or offer booking in this response unless explicitly requested."
+                f"- User's established business context: {context_summary_str}.\n"
+                "- REPEAT UNCERTAINTY SAFEGUARD (CHANGE TACTICS):\n"
+                "  The user previously received a diagnostic question and has now responded with continued uncertainty (e.g. 'I don't know what to look for', 'I'm not sure').\n"
+                "  You MUST change tactics:\n"
+                "  1. Do NOT repeat that they haven't identified a business problem.\n"
+                "  2. Do NOT repeat the previous broad question.\n"
+                "  3. Ask a simpler, highly concrete question about their current day-to-day workflow (e.g., asking which communication channel—email, phone, or live chat—they use most, or where the team spends the most hours each week).\n"
+                "  4. Do NOT invent company processes, pain points, technical capabilities, or budget amounts that the user did not state."
+            )
+        elif is_uncertainty_query:
+            topic_guideline = (
+                f"- User's established business context: {context_summary_str}.\n"
+                "- CONSULTATIVE GUIDED DISCOVERY REQUIRED:\n"
+                "  The user stated they want to integrate AI but don't know where to start.\n"
+                "  You MUST:\n"
+                "  1. Acknowledge uncertainty warmly without judgment ('That's completely fine. You don't need to know exactly where to start; we can work through it together.').\n"
+                f"  2. Recall the user's previously stated business context ({context_summary_str}) without discarding their focus or inventing unstated facts.\n"
+                "  3. Suggest a sensible starting area based on this context (e.g., starting with their stated focus department like CX rather than trying to transform every department at once).\n"
+                "  4. Ask ONE concrete, easy-to-answer diagnostic question about their day-to-day workflow (e.g. how customer queries are currently received and handled, such as phone, email, live chat, or WhatsApp, and how much of that work is manual).\n"
+                "  5. Do NOT merely state that they haven't identified a business problem.\n"
+                "  6. Do NOT repeat contact details or offer booking in this response."
+            )
+        elif prior_topic or context_items:
+            topic_guideline = (
+                f"- User's established business context: {context_summary_str}.\n"
+                "- Apply this context consistently across turns. When the user asks about broader AI integration or where to start, build on their established context (e.g., their CX priority and budget) rather than discarding it.\n"
+                "- Distinguish a broad aspiration or goal from a specific, confirmed operational bottleneck. When asked what problem they are facing, recall their stated goal and constraints collaboratively without claiming information was missing, and without inventing unstated operational issues.\n"
+                f"- Clarify collaboratively and accurately recall their stated topic/goal ('{context_summary_str}'), noting that you have not yet pinpointed a specific operational bottleneck.\n"
+                "- NEVER claim the user never provided a reason or that information was missing.\n"
+                "- NEVER invent or assume operational bottlenecks that the user did not state.\n"
+                "- Do NOT repeat contact details or offer booking in this response."
             )
         else:
             topic_guideline = (

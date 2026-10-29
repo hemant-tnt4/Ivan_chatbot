@@ -1,4 +1,4 @@
- from datetime import date as Date
+from datetime import date as Date
 from datetime import datetime
 from enum import StrEnum
 from typing import Optional

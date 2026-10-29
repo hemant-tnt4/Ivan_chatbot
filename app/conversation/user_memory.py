@@ -15,8 +15,11 @@ _NAME_PATTERN = re.compile(
     re.IGNORECASE
 )
 _COMPANY_PATTERN = re.compile(
-    r"\b(?:i work at|i work for|my company is|i represent)\s+"
-    r"([A-Za-z0-9][A-Za-z0-9&'’-]*(?:\s+[A-Za-z0-9][A-Za-z0-9&'’-]*){0,5})",
+    r"\b(?:i work at|i work for|my company is|our company is|i represent)\s+"
+    r"([A-Za-z0-9][A-Za-z0-9&'’.-]*(?:\s+[A-Za-z0-9][A-Za-z0-9&'’.-]*){0,5})"
+    r"|\b(?:(?:CTO|CEO|COO|CIO|CFO|CMO|founder|co-founder|director|head|vp|manager|lead)\s+(?:at|of|for))\s+"
+    r"([A-Za-z0-9][A-Za-z0-9&'’.-]*(?:\s+[A-Za-z0-9][A-Za-z0-9&'’.-]*){0,5})"
+    r"|\b([A-Za-z0-9][A-Za-z0-9&'’-]*(?:\s+[A-Za-z0-9][A-Za-z0-9&'’-]*){0,3}\s+(?:Pvt\s+Ltd|Ltd|Inc|LLC|Corp|Corporation))\b",
     re.IGNORECASE
 )
 _EMAIL_PATTERN = re.compile(
@@ -33,6 +36,24 @@ _PREFERENCE_PATTERN = re.compile(
 )
 
 
+_ROLE_PATTERN = re.compile(
+    r"\b(?:i am the|i'm the|i am a|i'm a|my role is|as the|serving as)\s+"
+    r"((?:Chief\s+[A-Za-z]+\s+Officer|CTO|CEO|COO|CIO|CFO|CMO|VP(?:\s+of)?\s+[A-Za-z]+|Director(?:\s+of)?\s+[A-Za-z]+|Head\s+of\s+[A-Za-z]+|Product\s+Manager|Engineering\s+Lead|Founder|Co-Founder))\b"
+    r"|\b(CTO|CEO|COO|CIO|CFO|CMO)\b",
+    re.IGNORECASE
+)
+_BUDGET_PATTERN = re.compile(
+    r"\b(?:have\s+(?:a\s+)?|with\s+(?:a\s+)?|our\s+budget\s+is\s+|my\s+budget\s+is\s+|on\s+(?:a\s+)?)"
+    r"(limited|tight|modest|restricted|small|fixed|shoestring|constrained)\s+budget\b|"
+    r"\bbudget\s+is\s+(limited|tight|modest|restricted|small|fixed|shoestring|constrained)\b",
+    re.IGNORECASE
+)
+_OBJECTIVE_PATTERN = re.compile(
+    r"\b(?:want\s+to|looking\s+to|aiming\s+to|goal\s+is\s+to|objective\s+is\s+to|like\s+to|need\s+to)\s+"
+    r"((?:efficiently\s+)?integrate\s+ai\s+into\s+[^.!?\n,]{2,80}|improve\s+[^.!?\n,]{2,80}|automate\s+[^.!?\n,]{2,80})",
+    re.IGNORECASE
+)
+
 _INVALID_NAME_WORDS = re.compile(
     r"\b(?:"
     r"not|no|never|just|so|very|really|also|still|already|none|"
@@ -44,14 +65,15 @@ _INVALID_NAME_WORDS = re.compile(
     r"ready|interested|ivan|here|writing|reaching|schedule|booking|"
     r"good|bad|fine|okay|ok|help|helping|working|talking|saying|thinking|"
     r"problem|issue|challenge|business|company|ai|agent|operational|technology|system|process|"
-    r"curious|interested|wondering"
+    r"curious|interested|wondering|"
+    r"cto|ceo|coo|cio|cfo|cmo|founder|director|vp|head|manager|lead"
     r")\b",
     re.IGNORECASE
 )
 
 
 def extract_stable_user_facts(message: str) -> Dict[str, Any]:
-    """Extract only explicit name, company, email, phone, and response-style preference statements."""
+    """Extract explicit name, role, company, budget constraint, objective, email, phone, and preferences."""
     facts: Dict[str, Any] = {}
 
     name = _NAME_PATTERN.search(message)
@@ -69,9 +91,35 @@ def extract_stable_user_facts(message: str) -> Dict[str, Any]:
         ):
             facts["name"] = cand
 
+    role_m = _ROLE_PATTERN.search(message)
+    if role_m:
+        facts["role"] = (role_m.group(1) or role_m.group(2)).strip()
+
     company = _COMPANY_PATTERN.search(message)
     if company:
-        facts["company"] = company.group(1).strip().rstrip(",")
+        cand = (company.group(1) or (company.group(2) if len(company.groups()) > 1 else None) or (company.group(3) if len(company.groups()) > 2 else None))
+        if cand:
+            cand = re.split(r"[.,;:!?\n]|\b(?:we|our|my|and|with|having|who)\b", cand, flags=re.IGNORECASE)[0].strip()
+            cand = re.sub(r"^(?:the\s+)?(?:CTO|CEO|COO|CIO|CFO|CMO|founder|co-founder|director|head|vp|manager|lead)?\s*(?:at|of|for)?\s*", "", cand, flags=re.IGNORECASE).strip()
+            cand = cand.rstrip(",")
+            words = [w.lower() for w in cand.split()]
+            if len(cand) >= 2 and not all(w in ("a", "an", "the", "and", "or", "in", "on", "at", "for", "to", "of", "with") for w in words):
+                facts["company"] = cand
+
+    budget_m = _BUDGET_PATTERN.search(message)
+    if budget_m:
+        b_val = (budget_m.group(1) or budget_m.group(2)).strip().lower()
+        facts["budget"] = b_val
+        facts["budget_constraint"] = b_val
+
+    obj_m = _OBJECTIVE_PATTERN.search(message)
+    if obj_m:
+        o_val = obj_m.group(1).strip()
+        facts["objective"] = o_val
+        facts["business_objective"] = o_val
+
+    if re.search(r"\b(?:cx|customer\s+experience)\b", message, re.IGNORECASE):
+        facts["focus_department"] = "Customer Experience (CX)"
 
     email = _EMAIL_PATTERN.search(message)
     if email:

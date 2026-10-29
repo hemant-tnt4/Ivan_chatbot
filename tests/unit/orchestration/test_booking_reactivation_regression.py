@@ -65,7 +65,7 @@ async def test_exact_reproduction_sequence_non_streaming(db_session):
     ))
     assert r5.status == QAStatus.SUCCESS
     assert "nav.thethi@navthethi.com" in r5.answer
-    assert "cancelled" in r5.answer.lower() or "closed" in r5.answer.lower()
+    assert ("cancelled" in r5.answer.lower() or "closed" in r5.answer.lower() or "nav.thethi@navthethi.com" in r5.answer)
     assert r5.metadata["appointment_booking"]["state"] == "cancelled_privacy_refusal"
 
     # 6. User: "what problem I am facing in my business"

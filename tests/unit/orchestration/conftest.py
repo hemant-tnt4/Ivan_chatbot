@@ -124,6 +124,10 @@ class InMemoryUserMemoryService:
         self.memory = {}
 
     async def remember_from_message(self, token_hash, message, user_id=None):
+        from app.conversation.user_memory import extract_stable_user_facts
+        facts = extract_stable_user_facts(message)
+        if facts:
+            return await self.remember_facts(token_hash, facts, user_id=user_id)
         return dict(self.memory.get(token_hash, {}))
 
     async def remember_facts(self, token_hash, facts, user_id=None):

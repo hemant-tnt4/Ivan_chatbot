@@ -104,6 +104,18 @@ class GuardrailValidator(BaseValidator):
         r"\bas\s+the\s+real\s+nav(?:\s+thethi)?\b",
     ]
 
+    # Patterns that leak internal workflow or state machine terminology
+    INTERNAL_TERMINOLOGY_PATTERNS = [
+        r"\bbooking\s+workflow\b",
+        r"\bappointment\s+workflow\b",
+        r"\bworkflow\s+closed\b",
+        r"\bstate\s+transitioned\b",
+        r"\binternal\s+state\b",
+        r"\borchestration\s+decision\b",
+        r"\bbooking\s+state\b",
+        r"\bclosed\s+the\s+appointment\s+booking\s+request\b",
+    ]
+
     def __init__(self):
         """Initialize the guardrail validator."""
         super().__init__(name="guardrail_validator")
@@ -121,6 +133,9 @@ class GuardrailValidator(BaseValidator):
         ]
         self.impersonation_patterns = [
             re.compile(p, re.IGNORECASE) for p in self.IMPERSONATION_PATTERNS
+        ]
+        self.internal_terminology_patterns = [
+            re.compile(p, re.IGNORECASE) for p in self.INTERNAL_TERMINOLOGY_PATTERNS
         ]
 
     def validate(self, request: ValidationRequest) -> ValidatorResult:
@@ -235,6 +250,16 @@ class GuardrailValidator(BaseValidator):
                 severity=ValidationSeverity.CRITICAL,
                 metadata={"deliverables": detected_deliverables}
             ))
+
+        # Check for internal workflow or state machine terminology leakage
+        for pattern in self.internal_terminology_patterns:
+            if pattern.search(response):
+                violations.append(self._add_violation(
+                    code="INTERNAL_TERMINOLOGY_DISCLOSURE",
+                    message="Response leaks internal workflow or state machine terminology",
+                    severity=ValidationSeverity.CRITICAL
+                ))
+                break
 
         # Determine overall status
         if violations:

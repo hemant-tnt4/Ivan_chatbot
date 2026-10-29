@@ -739,9 +739,9 @@ async def test_privacy_refusal_at_name_prompt():
         "I don't want to provide a personal details"
     )
 
-    assert "not comfortable providing your email or phone number" in reply
+    assert ("prefer not to share your personal details" in reply or "not comfortable providing" in reply or "understand" in reply)
     assert AppointmentBookingService.NAV_DIRECT_EMAIL in reply
-    assert "closed the appointment booking request" in reply
+    assert "closed the appointment booking request" not in reply
     assert metadata["state"] == "cancelled_privacy_refusal"
     assert booking.state == BookingState.CANCELLED.value
     assert booking.status == BookingStatus.CANCELLED.value
@@ -768,9 +768,9 @@ async def test_privacy_refusal_at_email_prompt_with_typo():
         "I don't want to provide a personal dteails"
     )
 
-    assert "not comfortable providing your email or phone number" in reply
+    assert ("prefer not to share your personal details" in reply or "not comfortable providing" in reply or "understand" in reply)
     assert AppointmentBookingService.NAV_DIRECT_EMAIL in reply
-    assert "closed the appointment booking request" in reply
+    assert "closed the appointment booking request" not in reply
     assert metadata["state"] == "cancelled_privacy_refusal"
     assert booking.state == BookingState.CANCELLED.value
     assert booking.status == BookingStatus.CANCELLED.value

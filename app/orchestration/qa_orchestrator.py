@@ -739,11 +739,11 @@ class ConversationQAOrchestrator:
                     else:
                         declined_detail = "your email or phone number"
 
+                    topic_ctx = f" to discuss {topic}" if topic else (issue_ctx or "")
                     answer = (
-                        f"I completely understand! If you are not comfortable providing {declined_detail}, "
-                        f"you can directly email Nav at **{AppointmentBookingService.NAV_DIRECT_EMAIL}**{issue_ctx}. "
-                        f"Feel free to share the details or issues you're facing, and he will get in touch with you directly.\n\n"
-                        f"I've closed the appointment booking request for now. How else can I help you today?"
+                        f"I completely understand. If you'd prefer not to share your personal details here, "
+                        f"you can contact Nav directly at **{AppointmentBookingService.NAV_DIRECT_EMAIL}**{topic_ctx}. "
+                        f"You can explain your requirements directly to him, and he'll be able to guide you on the next steps."
                     )
                     pipeline_metadata.intent_type = IntentType.CONVERSATIONAL.value
                     pipeline_metadata.routing_decision = {
@@ -2499,11 +2499,11 @@ class ConversationQAOrchestrator:
                         else:
                             declined_detail = "your email or phone number"
 
+                        topic_ctx = f" to discuss {topic}" if topic else (issue_ctx or "")
                         answer = (
-                            f"I completely understand! If you are not comfortable providing {declined_detail}, "
-                            f"you can directly email Nav at **{AppointmentBookingService.NAV_DIRECT_EMAIL}**{issue_ctx}. "
-                            f"Feel free to share the details or issues you're facing, and he will get in touch with you directly.\n\n"
-                            f"I've closed the appointment booking request for now. How else can I help you today?"
+                            f"I completely understand. If you'd prefer not to share your personal details here, "
+                            f"you can contact Nav directly at **{AppointmentBookingService.NAV_DIRECT_EMAIL}**{topic_ctx}. "
+                            f"You can explain your requirements directly to him, and he'll be able to guide you on the next steps."
                         )
                         conv_metadata["unresolved_topic_state"] = {}
                         await self._persist_conversation(
