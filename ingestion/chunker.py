@@ -5,6 +5,17 @@ from typing import List, Optional, Dict, Any
 from app.core.config import settings
 from app.core.token_counter import TokenCounter, get_token_counter
 from ingestion.schemas import IngestionFileSpec, ParsedNode, ChunkSpec
+NON_PERSON_HEADINGS = {
+    "url", "url :", "host", "nav thethi", "host: nav thethi", "co-host", "co-hosts",
+    "participants", "summary", "notes", "takeaways",
+    "limitations", "conclusion", "uncertainty", "professional role and organization",
+    "professional role", "career background", "notable achievements", "areas of expertise",
+    "main ideas discussed in this episode", "main ideas discussed", "relevance to the episode",
+    "relevance to episode", "central themes", "supported facts vs. inferences",
+    "supported facts", "inferences", "notes on uncertainty", "summary of discussion",
+    "key takeaways", "central themes and key takeaways", "episode central themes and key takeaways",
+    "episode details", "guests", "panelists", "speakers", "links", "timestamps"
+}
 
 
 class StructureAwareChunker:
@@ -39,16 +50,19 @@ class StructureAwareChunker:
             keys = []
             if not hierarchy:
                 return keys
-            top_h = hierarchy[0]
-            keys.append(top_h)
-            m = re.search(r'\|\s*([WE]\d+)\b', top_h, re.IGNORECASE)
-            if m:
-                keys.append(m.group(1).upper())
-            norm = re.sub(r'^(?:Podcast\s+Episode\s+Report:\s*["\'“”]?|Executive\s+Summary\s*["\'“”]?|#+\s*)', '', top_h).strip('"\'“” ')
-            if norm:
-                keys.append(norm)
-                if '|' in norm:
-                    keys.append(norm.split('|')[0].strip())
+            for h in hierarchy[:2]:
+                keys.append(h)
+                keys.append(h.lower())
+                m = re.search(r'\|\s*([WE]\d+)\b', h, re.IGNORECASE)
+                if m:
+                    keys.append(m.group(1).upper())
+                norm = re.sub(r'^(?:Podcast\s+Episode\s+Report:\s*["\'“”]?|Executive\s+Summary\s*["\'“”]?|#+\s*)', '', h).strip('"\'“” ')
+                if norm:
+                    keys.append(norm)
+                    keys.append(norm.lower())
+                    if '|' in norm:
+                        keys.append(norm.split('|')[0].strip())
+                        keys.append(norm.split('|')[0].strip().lower())
             return list(dict.fromkeys(keys))
 
         for node in nodes:
@@ -65,17 +79,47 @@ class StructureAwareChunker:
                 m_watch = re.search(r'https?://(?:www\.)?youtube\.com/watch\?v=[a-zA-Z0-9_\-]+|https?://nav\.ac/[^\s\)\"\'>]+', node.content)
             w_url = (m_watch.group(1) if m_watch.groups() and m_watch.group(1) else m_watch.group(0)) if m_watch else None
 
-            if d_iso or w_url:
-                for k in keys:
-                    if k not in inherited_meta_by_section:
-                        inherited_meta_by_section[k] = {}
-                    if d_iso and "publication_date" not in inherited_meta_by_section[k]:
-                        inherited_meta_by_section[k]["publication_date"] = d_iso
-                        inherited_meta_by_section[k]["raw_publication_date"] = m_date.group(1).strip()
-                    if w_url and "watch_url" not in inherited_meta_by_section[k]:
-                        inherited_meta_by_section[k]["watch_url"] = w_url
-                        inherited_meta_by_section[k]["direct_watch_url"] = w_url
-                        inherited_meta_by_section[k]["recording_url"] = w_url
+            # Detect webinar signals across node hierarchy and content
+            full_node_text = f"{' '.join(node.heading_hierarchy)} {node.content}"
+            webinar_m = re.search(r'\|\s*W(\d+)\b|\b(?:W|Webinar)\s*(\d+)\b', full_node_text, re.IGNORECASE)
+            is_web_title = bool(re.search(
+                r'\b(?:State of Strategic Maturity|Future of the C-?Suite|Stop Funding Transformation Theater|Enterprise Audit|The Integration Mandate|Why CEOs Are Losing Trust|Who Owns the Customer)\b',
+                full_node_text,
+                re.IGNORECASE
+            ))
+            is_node_webinar = bool(webinar_m) or is_web_title or "webinar link:" in node.content.lower()
+
+            w_num = None
+            if webinar_m:
+                for g in webinar_m.groups():
+                    if g and g.isdigit():
+                        w_num = int(g)
+                        break
+
+            ep_m = re.search(r'\b(?:Episode|Ep|E)\s*[:#]?\s*(\d+)\b', full_node_text, re.IGNORECASE)
+            ep_num = int(ep_m.group(1)) if ep_m else None
+
+            for k in keys:
+                if k not in inherited_meta_by_section:
+                    inherited_meta_by_section[k] = {}
+                if d_iso and "publication_date" not in inherited_meta_by_section[k]:
+                    inherited_meta_by_section[k]["publication_date"] = d_iso
+                    inherited_meta_by_section[k]["raw_publication_date"] = m_date.group(1).strip()
+                if w_url and "watch_url" not in inherited_meta_by_section[k]:
+                    inherited_meta_by_section[k]["watch_url"] = w_url
+                    inherited_meta_by_section[k]["direct_watch_url"] = w_url
+                    inherited_meta_by_section[k]["recording_url"] = w_url
+                if is_node_webinar:
+                    inherited_meta_by_section[k]["is_webinar"] = True
+                    inherited_meta_by_section[k]["content_kind"] = "webinar"
+                    inherited_meta_by_section[k]["show_name"] = "Cracking the Maturity Code with Nav Thethi"
+                    if w_num is not None and "webinar_number" not in inherited_meta_by_section[k]:
+                        inherited_meta_by_section[k]["webinar_number"] = w_num
+                        inherited_meta_by_section[k]["episode_number"] = w_num
+                        inherited_meta_by_section[k]["episode_number_normalized"] = str(w_num)
+                elif ep_num is not None and "episode_number" not in inherited_meta_by_section[k]:
+                    inherited_meta_by_section[k]["episode_number"] = ep_num
+                    inherited_meta_by_section[k]["episode_number_normalized"] = str(ep_num)
 
         def _get_inherited_meta(node_list: List[ParsedNode]) -> Optional[Dict[str, Any]]:
             merged: Dict[str, Any] = {}
@@ -83,7 +127,7 @@ class StructureAwareChunker:
                 for k in _extract_sec_keys(n.heading_hierarchy):
                     if k in inherited_meta_by_section:
                         for field, val in inherited_meta_by_section[k].items():
-                            if field not in merged and val:
+                            if field not in merged and val is not None:
                                 merged[field] = val
             return merged or None
 
@@ -240,10 +284,19 @@ class StructureAwareChunker:
                         ep_match = m
                         break
 
+        has_podcast_or_webinar_in_hierarchy = any(
+            re.search(
+                r'Podcast Episode Report|Cracking the Maturity Code|The Nav Thethi Show|State of Strategic Maturity|The Integration Mandate|Future of the C-?Suite|Stop Funding Transformation Theater',
+                h,
+                re.IGNORECASE
+            )
+            for h in (hierarchy or [])
+        )
+
         is_podcast_episode = is_podcasts_file and (
             bool(ep_match) or bool(ep_num_field) or
-            bool(re.search(r'Podcast Episode Report|Cracking the Maturity Code', raw_content, re.IGNORECASE)) or
-            any("Cracking the Maturity Code" in h for h in (hierarchy or []))
+            bool(re.search(r'Podcast Episode Report|Cracking the Maturity Code|The Nav Thethi Show|State of Strategic Maturity|The Integration Mandate', raw_content, re.IGNORECASE)) or
+            has_podcast_or_webinar_in_hierarchy
         )
 
         if is_podcast_episode:
@@ -288,29 +341,82 @@ class StructureAwareChunker:
             else:
                 meta["episode_title"] = f"Episode {ep_num}" if ep_num else "Podcast Episode"
 
-            # Guest Name & Role
-            guest_match = re.search(r'(?:-\s*\*\*Guest:\*\*|Guest:)\s*([^\n]+)', raw_content, re.IGNORECASE)
-            if not guest_match:
-                guest_match = re.search(r'###\s*Guest\s*\n+\*{0,2}([^\n\*]+)\*{0,2}', raw_content, re.IGNORECASE)
-            if guest_match:
-                guest_raw = guest_match.group(1).strip().strip('*').strip()
-                if "," in guest_raw:
-                    g_name, g_role = [x.strip() for x in guest_raw.split(",", 1)]
-                    meta["guest_name"] = g_name
-                    meta["guest_role"] = g_role
-                else:
-                    meta["guest_name"] = guest_raw
-                    meta["guest_role"] = ""
-            else:
-                # Fallback check for known guests
-                for kg in ["Hong Yi Lim", "Bill Schmarzo", "Zack Hamilton", "Germain St-Denis", "Tabitha Dunn", "Corinna Zennig", "Gary Lyng", "Olga V. Mack"]:
-                    if re.search(rf'\b{re.escape(kg)}\b', raw_content, re.IGNORECASE) or any(kg.lower() in h.lower() for h in (hierarchy or [])):
-                        meta["guest_name"] = kg
-                        meta["guest_role"] = ""
-                        break
-                else:
-                    meta["guest_name"] = ""
-                    meta["guest_role"] = ""
+            # Guest Name & Role Extraction (Hierarchy-Aware and Multi-Pattern)
+            extracted_guest = ""
+            extracted_role = ""
+
+            # Check if any heading is a direct "Guest Profile: Name"
+            if hierarchy:
+                for h in hierarchy:
+                    m_prof = re.search(r'guest profile:\s*([^\n#*]+)', h, re.IGNORECASE)
+                    if m_prof:
+                        g_cand = m_prof.group(1).strip().strip('*_#').strip()
+                        if g_cand.lower() not in NON_PERSON_HEADINGS and len(g_cand.split()) >= 2:
+                            extracted_guest = g_cand
+                            break
+
+            # Check parent heading hierarchy (e.g. ## Guests -> ### Scott Brinker, or ### 1. Scott Berg)
+            if not extracted_guest and hierarchy and len(hierarchy) >= 2:
+                for idx in range(len(hierarchy) - 1):
+                    parent_h = hierarchy[idx].strip().lower()
+                    if any(kw in parent_h for kw in ["guest", "panel", "speaker", "participant"]) and "guest profile:" not in parent_h:
+                        child_h = hierarchy[idx + 1].strip()
+                        cleaned_cand = re.sub(r'^(?:[0-9]+[.)]\s*|(?:guest|speaker|panelist):\s*)', '', child_h, flags=re.IGNORECASE).strip()
+                        
+                        # Extract parenthetical role if present, e.g. "Scott Brinker (The Architect)"
+                        paren_match = re.search(r'\(([^)]+)\)', cleaned_cand)
+                        if paren_match and not extracted_role:
+                            extracted_role = paren_match.group(1).strip()
+
+                        cleaned_cand = re.sub(r'\s*\([^)]*\)$', '', cleaned_cand).strip()
+                        cleaned_cand = re.sub(r'[*_#]', '', cleaned_cand).strip()
+                        if cleaned_cand.lower() not in NON_PERSON_HEADINGS and len(cleaned_cand.split()) >= 2:
+                            if " - " in cleaned_cand:
+                                parts = cleaned_cand.split(" - ", 1)
+                                extracted_guest = parts[0].strip()
+                                if not extracted_role:
+                                    extracted_role = parts[1].strip()
+                            elif ", " in cleaned_cand and len(cleaned_cand.split(", ")[0].split()) in (2, 3):
+                                parts = cleaned_cand.split(", ", 1)
+                                extracted_guest = parts[0].strip()
+                                if not extracted_role:
+                                    extracted_role = parts[1].strip()
+                            else:
+                                extracted_guest = cleaned_cand
+                            break
+
+            # Pattern B: Content patterns if not found via heading hierarchy
+            if not extracted_guest:
+                # 1. Standard - **Guest:** Name
+                guest_match = re.search(r'(?:-\s*\*\*Guest:\*\*|Guest:)\s*([^\n]+)', raw_content, re.IGNORECASE)
+                # 2. Markdown heading ### Guest \n+ **Name**
+                if not guest_match:
+                    guest_match = re.search(r'###\s*Guest\s*\n+\*{0,2}([^\n\*]+)\*{0,2}', raw_content, re.IGNORECASE)
+                # 3. Heading-like Guest \n\n **Name**
+                if not guest_match:
+                    guest_match = re.search(r'(?:^|\n)Guest\s*\n+\*{2}([^\n\*]+)\*{2}', raw_content, re.IGNORECASE)
+                
+                if guest_match:
+                    guest_raw = guest_match.group(1).strip().strip('*').strip()
+                    if "," in guest_raw:
+                        g_name, g_role = [x.strip() for x in guest_raw.split(",", 1)]
+                        extracted_guest = g_name
+                        extracted_role = g_role
+                    else:
+                        extracted_guest = guest_raw
+
+            # Pattern C: Role extraction from content if guest name was found
+            if extracted_guest:
+                role_match = re.search(
+                    r'(?:-\s*\*\*(?:Professional Role/Organization|Professional Role|Current Role|Current/Best-Supported Role|Role|Areas of Expertise)(?::\*\*|\*\*:\s*))\s*([^\n]+)',
+                    raw_content,
+                    re.IGNORECASE
+                )
+                if role_match and not extracted_role:
+                    extracted_role = role_match.group(1).strip().strip('*').strip()
+
+            meta["guest_name"] = extracted_guest
+            meta["guest_role"] = extracted_role
 
             # Publication Date
             date_match = re.search(r'(?:-\s*\*\*Publication Date:\*\*|Published:\s*|Date:\s*|\*\*Upload date:\*\*|Upload date:\s*)([^\n]+)', raw_content, re.IGNORECASE)
@@ -360,15 +466,20 @@ class StructureAwareChunker:
                         break
 
             is_webinar_title = bool(re.search(
-                r'\b(?:State of Strategic Maturity|Future of the C-?Suite|Stop Funding Transformation Theater|Enterprise Audit)\b',
+                r'\b(?:State of Strategic Maturity|Future of the C-?Suite|Stop Funding Transformation Theater|Enterprise Audit|The Integration Mandate|Why CEOs Are Losing Trust)\b',
                 raw_content,
                 re.IGNORECASE
             )) or any(
-                re.search(r'\b(?:State of Strategic Maturity|Future of the C-?Suite|Stop Funding Transformation Theater|Enterprise Audit)\b', h, re.IGNORECASE)
+                re.search(r'\b(?:State of Strategic Maturity|Future of the C-?Suite|Stop Funding Transformation Theater|Enterprise Audit|The Integration Mandate|Why CEOs Are Losing Trust)\b', h, re.IGNORECASE)
                 for h in (hierarchy or [])
             )
 
-            is_explicit_webinar = is_ctmc and (bool(webinar_match) or is_webinar_title or "webinar link:" in raw_content.lower())
+            is_explicit_webinar = (
+                bool(webinar_match)
+                or is_webinar_title
+                or "webinar link:" in raw_content.lower()
+                or bool(inherited_meta and inherited_meta.get("is_webinar"))
+            )
 
             if is_explicit_webinar:
                 meta["content_kind"] = "webinar"
@@ -384,6 +495,10 @@ class StructureAwareChunker:
                         meta["webinar_number"] = w_num
                         meta["episode_number"] = w_num
                         meta["episode_number_normalized"] = str(w_num)
+                elif inherited_meta and inherited_meta.get("webinar_number") is not None:
+                    meta["webinar_number"] = inherited_meta["webinar_number"]
+                    meta["episode_number"] = inherited_meta.get("episode_number", inherited_meta["webinar_number"])
+                    meta["episode_number_normalized"] = str(inherited_meta["webinar_number"])
                 elif re.search(r'\|\s*E0\b', raw_content) or any("E0" in h for h in (hierarchy or [])):
                     meta["webinar_number"] = 0
                     meta["episode_number"] = 0

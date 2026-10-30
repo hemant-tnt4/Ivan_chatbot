@@ -1,0 +1,55 @@
+{
+  "live_episode_query": {
+    "text": "The latest episode of *The Nav Thethi Show* is Episode 27, titled \"Why AI Model Collapse Is the Ultimate Enterprise GTM Risk,\" featuring Gary Lyng, Executive GTM Leader. It was published on July 15, 2026. You can watch Episode 27 on YouTube.",
+    "anchors": [
+      {
+        "text": "watch Episode 27 on YouTube",
+        "href": "https://www.youtube.com/watch?v=FrhkVtVsGK0&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG",
+        "target": "_blank",
+        "rel": "noopener noreferrer",
+        "outerHTML": "<a href=\"https://www.youtube.com/watch?v=FrhkVtVsGK0&amp;list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG\" target=\"_blank\" rel=\"noopener noreferrer\">watch Episode 27 on YouTube</a>"
+      }
+    ]
+  },
+  "click_episode_27": {
+    "isAnchor": true,
+    "text": "watch Episode 27 on YouTube",
+    "href": "https://www.youtube.com/watch?v=FrhkVtVsGK0&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG",
+    "target": "_blank",
+    "rel": "noopener noreferrer",
+    "clickDispatched": true,
+    "dispatchResult": true,
+    "pointsToEpisode27": true
+  },
+  "live_blog_query": {
+    "text": "Nav's latest blog post is titled \"Beyond Transformation Theater: Exposing the Silent P&L Value Leaks in the Post-AI Enterprise,\" published on June 8, 2026. It discusses the challenges organizations face with AI adoption and the importance of strategic leadership in navigating the complexities of the digital landscape. You can read it here.",
+    "anchors": [
+      {
+        "text": "here",
+        "href": "https://www.navthethi.com/blog/2026/06/beyond-transformation-theater-exposing-the-silent-profit-and-loss-value-leaks-in-the-post-ai-enterprise.html",
+        "target": "_blank",
+        "rel": "noopener noreferrer",
+        "outerHTML": "<a href=\"https://www.navthethi.com/blog/2026/06/beyond-transformation-theater-exposing-the-silent-profit-and-loss-value-leaks-in-the-post-ai-enterprise.html\" target=\"_blank\" rel=\"noopener noreferrer\">here</a>"
+      }
+    ]
+  },
+  "click_blog": {
+    "isAnchor": true,
+    "text": "here",
+    "href": "https://www.navthethi.com/blog/2026/06/beyond-transformation-theater-exposing-the-silent-profit-and-loss-value-leaks-in-the-post-ai-enterprise.html",
+    "target": "_blank",
+    "rel": "noopener noreferrer",
+    "clickDispatched": true,
+    "dispatchResult": true,
+    "pointsToLatestBlog": true
+  },
+  "ep16_render_and_click": {
+    "isAnchor": true,
+    "text": "watch Episode 16 on YouTube",
+    "href": "https://www.youtube.com/watch?v=bB7FG8POxJQ&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG",
+    "target": "_blank",
+    "rel": "noopener noreferrer",
+    "dispatchResult": true,
+    "pointsToEpisode16": true
+  }
+}

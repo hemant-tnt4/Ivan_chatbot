@@ -12,6 +12,14 @@ from app.retrieval.schemas import (
     RetrievalResult,
     RetrievedEvidence,
 )
+from app.retrieval.entity_matching import (
+    match_person_entity,
+    names_conflict,
+    detect_query_entities,
+    get_first_and_last_names,
+    KNOWN_GUESTS,
+    GUEST_ALIASES,
+)
 from app.retrieval.youtube_service import (
     YouTubeEpisode,
     YouTubePodcastService,
@@ -222,19 +230,98 @@ class Retriever:
                 )
             ]
 
-        # Combine authoritative records (at rank 1) with vector evidence, deduplicated by chunk_id and content
-        combined = list(authoritative)
-        seen_ids = {e.chunk_id for e in combined}
-        seen_content = {" ".join(e.content.split()) for e in combined if e.content}
-        for ve in vector_evidence:
-            content_norm = " ".join(ve.content.split()) if ve.content else ""
-            if ve.chunk_id not in seen_ids and (not content_norm or content_norm not in seen_content):
-                seen_ids.add(ve.chunk_id)
-                if content_norm:
-                    seen_content.add(content_norm)
-                combined.append(ve)
+        # Entity-based conflict filtering and fair attribution for vector evidence
+        target_entities = detect_query_entities(query.query_text, KNOWN_GUESTS, GUEST_ALIASES)
+        if target_entities:
+            filtered_vector = []
+            for ve in vector_evidence:
+                cand_guest = ve.metadata.get("guest_name")
+                ve_text = f"{ve.heading_path or ''} {ve.content or ''}".lower()
 
-        return combined[:query.top_k]
+                # 1. Reject if structured guest_name conflicts with any target entity
+                if cand_guest:
+                    is_cand_match = any(match_person_entity(t, ve_text, candidate_guest_name=cand_guest)[0] for t in target_entities)
+                    if not is_cand_match and any(names_conflict(t, cand_guest) for t in target_entities):
+                        continue
+
+                # 2. Reject if candidate text specifically features a conflicting person sharing a first name
+                has_conflict = False
+                for t in target_entities:
+                    for kg in KNOWN_GUESTS:
+                        if names_conflict(t, kg):
+                            kg_tokens = [tok for tok in kg.lower().split() if len(tok) >= 2]
+                            if len(kg_tokens) >= 2 and all(re.search(rf'\b{re.escape(tok)}\b', ve_text) for tok in kg_tokens):
+                                is_t_in_cand, _, _ = match_person_entity(t, ve_text, candidate_guest_name=cand_guest)
+                                if not is_t_in_cand:
+                                    has_conflict = True
+                                    break
+                    if has_conflict:
+                        break
+                if has_conflict:
+                    continue
+
+                # 3. Label matching entity if any
+                for t in target_entities:
+                    is_m, score, _ = match_person_entity(t, ve_text, candidate_guest_name=cand_guest)
+                    if is_m:
+                        ve.metadata["target_entity"] = t
+                        ve.metadata["entity_score"] = score
+                        break
+
+                filtered_vector.append(ve)
+            vector_evidence = filtered_vector
+
+        # Combine authoritative records (at rank 1) with vector evidence, deduplicated by chunk_id and content
+        if target_entities and len(target_entities) > 1:
+            per_entity_limit = max(2, query.top_k // len(target_entities))
+            combined = []
+            seen_ids = set()
+            seen_content = set()
+            all_pool = list(authoritative) + list(vector_evidence)
+
+            # Pass 1: Allocate up to per_entity_limit for each target entity
+            for t in target_entities:
+                count = 0
+                for e in all_pool:
+                    if e.metadata.get("target_entity") == t:
+                        c_norm = " ".join(e.content.split()) if e.content else ""
+                        if e.chunk_id not in seen_ids and (not c_norm or c_norm not in seen_content):
+                            seen_ids.add(e.chunk_id)
+                            if c_norm:
+                                seen_content.add(c_norm)
+                            combined.append(e)
+                            count += 1
+                            if count >= per_entity_limit:
+                                break
+
+            # Pass 2: Fill remaining slots from pool
+            effective_limit = max(query.top_k, len(combined))
+            for e in all_pool:
+                if len(combined) >= effective_limit:
+                    break
+                c_norm = " ".join(e.content.split()) if e.content else ""
+                if e.chunk_id not in seen_ids and (not c_norm or c_norm not in seen_content):
+                    seen_ids.add(e.chunk_id)
+                    if c_norm:
+                        seen_content.add(c_norm)
+                    combined.append(e)
+
+            return combined[:effective_limit]
+
+        else:
+            combined = list(authoritative)
+            seen_ids = {e.chunk_id for e in combined}
+            seen_content = {" ".join(e.content.split()) for e in combined if e.content}
+            for ve in vector_evidence:
+                content_norm = " ".join(ve.content.split()) if ve.content else ""
+                if ve.chunk_id not in seen_ids and (not content_norm or content_norm not in seen_content):
+                    seen_ids.add(ve.chunk_id)
+                    if content_norm:
+                        seen_content.add(content_norm)
+                    combined.append(ve)
+
+            effective_limit = max(query.top_k, len(authoritative))
+            return combined[:effective_limit]
 
     async def _lookup_exact_episode(self, query_text: str) -> Optional[RetrievedEvidence]:
         """Looks up exact podcast episode by episode number using structured metadata or heading."""
@@ -678,186 +765,152 @@ class Retriever:
         import re
         q_lower = query_text.lower()
 
-        known_guests = [
-            # The Nav Thethi Show
-            "Zachary Lynde", "Gary Lyng", "Antonio Nieto-Rodriguez",
-            "Olga V. Mack", "Olga Mack", "Justin Robbins", "Tom Kaneshige",
-            "Geoff Rego", "Thomas Fox", "Tom Fox", "Kailash Upadhay",
-            "Russ Finney", "Christine Heckart", "Dr. Dennis Cummins", "Dennis Cummins",
-            "Elizabeth Maxson", "Samta Bansal", "Michael Baum", "Nate Brown",
-            "Jim Britt", "Scott Berg", "Jeffrey Hayzlett", "Justin Bean",
-            "Jarryd McDonald", "Sharif Silmi", "Rich Kozak", "Dr. David Gruder", "David Gruder",
-            # Cracking the Maturity Code (CTMC)
-            "Zack Hamilton", "Tabitha Dunn", "Bill Schmarzo", "Hong Yi Lim",
-            "Germain St-Denis", "Greg Melia", "Rhona Bradshaw", "Scott Brinker",
-            "Jaslyin Qiyu", "Dr. Jaslyin Qiyu", "Dr. Sal", "Hari Pudipeddi",
-            "Corinna Zennig", "Kerry Chrapliwy", "Mike Foley", "Christelle El Metni",
-            "Ralph Vasami", "Jason LeGunn", "Jason Lewood", "Jason Lagon"
-        ]
-
-        guest_aliases = {
-            "jason legunn": "Jason LeGunn",
-            "jason lewood": "Jason LeGunn",
-            "jason lagon": "Jason LeGunn",
-            "legunn": "Jason LeGunn",
-            "hang yi lim": "Hong Yi Lim",
-            "hang yi": "Hong Yi Lim",
-            "hong yi lim": "Hong Yi Lim",
-            "hong yi": "Hong Yi Lim",
-            "zack lynde": "Zachary Lynde",
-            "zach lynde": "Zachary Lynde",
-            "zachary lynde": "Zachary Lynde",
-            "lynde": "Zachary Lynde",
-            "tom fox": "Thomas Fox",
-            "thomas fox": "Thomas Fox",
-            "olga mack": "Olga V. Mack",
-            "olga v mack": "Olga V. Mack",
-            "antonio nieto": "Antonio Nieto-Rodriguez",
-            "nieto-rodriguez": "Antonio Nieto-Rodriguez",
-            "schmarzo": "Bill Schmarzo",
-            "bill schmarzo": "Bill Schmarzo",
-            "heckart": "Christine Heckart",
-            "christine heckart": "Christine Heckart",
-            "gruder": "Dr. David Gruder",
-            "david gruder": "Dr. David Gruder",
-            "cummins": "Dr. Dennis Cummins",
-            "dennis cummins": "Dr. Dennis Cummins",
-            "maxson": "Elizabeth Maxson",
-            "elizabeth maxson": "Elizabeth Maxson",
-            "samta bansal": "Samta Bansal",
-            "bansal": "Samta Bansal",
-            "michael baum": "Michael Baum",
-            "baum": "Michael Baum",
-            "nate brown": "Nate Brown",
-            "kaneshige": "Tom Kaneshige",
-            "tom kaneshige": "Tom Kaneshige",
-            "kailash upadhay": "Kailash Upadhay",
-            "upadhay": "Kailash Upadhay",
-            "russ finney": "Russ Finney",
-            "finney": "Russ Finney",
-            "geoff rego": "Geoff Rego",
-            "rego": "Geoff Rego",
-            "justin robbins": "Justin Robbins",
-            "robbins": "Justin Robbins",
-            "tabitha dunn": "Tabitha Dunn",
-            "dunn": "Tabitha Dunn",
-            "zack hamilton": "Zack Hamilton",
-            "gary lyng": "Gary Lyng",
-            "lyng": "Gary Lyng",
-            "vasami": "Ralph Vasami",
-            "ralph vasami": "Ralph Vasami",
-            "chrapliwy": "Kerry Chrapliwy",
-            "zennig": "Corinna Zennig",
-            "corinna zennig": "Corinna Zennig",
-            "el metni": "Christelle El Metni",
-            "christelle el metni": "Christelle El Metni"
-        }
-
-        target_name = None
-        for alias, canonical in guest_aliases.items():
-            if re.search(rf'\b{re.escape(alias)}\b', q_lower):
-                target_name = canonical
-                break
-
-        if not target_name:
-            for g in known_guests:
-                if re.search(rf'\b{re.escape(g.lower())}\b', q_lower):
-                    target_name = g
-                    break
-
-        if not target_name:
-            # Check for candidate names following question verbs
-            m_who = re.search(
-                r'\b(?:who\s+(?:is|was)|tell\s+me\s+about|guest|guests|speaker|speakers|appear|present|episode\s+with|podcast\s+with|interview\s+with)\s+([A-Za-z\.\s]{2,35})\??',
-                query_text,
-                re.IGNORECASE
-            )
-            if m_who:
-                candidate = m_who.group(1).strip()
-                candidate = re.sub(r'\s+(?:on|in|with|from|does|did|has)\b.*$', '', candidate, flags=re.IGNORECASE).strip()
-                if candidate.lower() not in ("nav", "thethi", "nav thethi", "ivan", "you", "the show", "the podcast"):
-                    target_name = guest_aliases.get(candidate.lower(), candidate)
-
-        if not target_name:
+        # Multi-entity detection: extracts all distinct entities in query_text
+        target_names = detect_query_entities(query_text, KNOWN_GUESTS, GUEST_ALIASES)
+        if not target_names:
             return []
 
-        evidence_list = []
-        # 1. Search PostgreSQL for matching guest name in chunk metadata or episode content
-        try:
-            search_terms = {target_name}
-            for k, v in guest_aliases.items():
-                if v.lower() == target_name.lower():
-                    search_terms.add(k)
-                    search_terms.add(v)
+        # Determine evidence budget per entity
+        num_entities = len(target_names)
+        if num_entities == 1:
+            per_entity_limit = 4
+        elif num_entities == 2:
+            per_entity_limit = 2
+        else:
+            per_entity_limit = 2
 
-            db_conditions = []
-            for term in search_terms:
-                db_conditions.append(DocumentChunkModel.chunk_metadata["guest_name"].astext.ilike(f"%{term}%"))
-                db_conditions.append(
-                    and_(
-                        DocumentChunkModel.chunk_metadata["content_kind"].astext == "podcast_episode",
-                        DocumentChunkModel.content.ilike(f"%{term}%")
-                    )
-                )
-                db_conditions.append(DocumentChunkModel.heading_path.ilike(f"%{term}%"))
+        evidence_by_entity: Dict[str, List[RetrievedEvidence]] = {}
 
-            stmt = (
-                select(DocumentChunkModel)
-                .options(selectinload(DocumentChunkModel.document))
-                .where(or_(*db_conditions))
-                .order_by(DocumentChunkModel.chunk_index.asc())
-                .limit(4)
-            )
-            res = await self.session.execute(stmt)
-            chunks = res.scalars().all()
-            for c in chunks:
-                ev = self._chunk_to_authoritative_evidence(c, score=1.0)
-                if c.chunk_metadata and c.chunk_metadata.get("direct_watch_url"):
-                    dw_url = c.chunk_metadata["direct_watch_url"]
-                    if "youtube.com" in dw_url or "youtu.be" in dw_url:
-                        ev.metadata["canonical_url"] = dw_url
-                        ev.metadata["watch_url"] = dw_url
-                        ev.metadata["live_verified"] = True
-                evidence_list.append(ev)
-        except Exception as e:
-            import logging
-            logging.getLogger(__name__).warning(f"Error querying guest from DB: {e}")
-
-        # 2. Search YouTube if live YouTube service is available
-        if self.youtube_service:
+        for target_name in target_names:
+            entity_list: List[RetrievedEvidence] = []
+            # 1. Search PostgreSQL for matching guest name in chunk metadata or episode/webinar content
             try:
-                yt_matches = await self.youtube_service.search_videos(target_name, limit=3, prefer_full_episodes=True)
-                for v in yt_matches:
-                    # Enrich direct watch URL if DB chunk matches guest or channel+episode
-                    if v.canonical_url:
-                        for ev in evidence_list:
-                            ev_guest = (ev.metadata.get("guest_name") or "").lower()
-                            v_guest = (v.guest_name or "").lower()
-                            guest_match = bool(v_guest and (v_guest in ev.content.lower() or v_guest in ev_guest))
-                            ep_match = (ev.metadata.get("episode_number") == v.episode_number and ev.metadata.get("channel_id") == v.channel_id)
-                            if guest_match or ep_match:
-                                ev.metadata["canonical_url"] = v.canonical_url
-                                ev.metadata["watch_url"] = v.canonical_url
-                                ev.metadata["live_verified"] = True
-                    if not any(e.metadata.get("video_id") == v.video_id for e in evidence_list):
-                        # Strict check: ensure YouTube video actually pertains to the target guest tokens
-                        target_tokens = [t.lower() for t in target_name.split() if len(t) > 2]
-                        v_haystack = f"{v.title} {v.description} {v.guest_name or ''}".lower()
-                        if any(re.search(rf'\b{re.escape(tok)}\b', v_haystack) for tok in target_tokens):
-                            evidence_list.append(self._youtube_video_to_evidence(v))
+                search_terms = {target_name}
+                for k, v in GUEST_ALIASES.items():
+                    if v.lower() == target_name.lower():
+                        search_terms.add(k)
+                        search_terms.add(v)
+
+                db_conditions = []
+                for term in search_terms:
+                    db_conditions.append(DocumentChunkModel.chunk_metadata["guest_name"].astext.ilike(f"%{term}%"))
+                    db_conditions.append(
+                        and_(
+                            DocumentChunkModel.chunk_metadata["content_kind"].astext.in_(["podcast_episode", "webinar"]),
+                            DocumentChunkModel.content.ilike(f"%{term}%")
+                        )
+                    )
+                    db_conditions.append(DocumentChunkModel.heading_path.ilike(f"%{term}%"))
+                    if len(term.split()) >= 2:
+                        db_conditions.append(DocumentChunkModel.content.ilike(f"%{term}%"))
+
+                stmt = (
+                    select(DocumentChunkModel)
+                    .options(selectinload(DocumentChunkModel.document))
+                    .where(or_(*db_conditions))
+                    .order_by(DocumentChunkModel.chunk_index.asc())
+                    .limit(6)
+                )
+                res = await self.session.execute(stmt)
+                chunks = res.scalars().all()
+                for c in chunks:
+                    c_guest = (c.chunk_metadata or {}).get("guest_name")
+                    # Reject if explicit person conflict
+                    if c_guest and names_conflict(target_name, c_guest):
+                        continue
+
+                    # Verify entity match
+                    c_text = f"{c.heading_path or ''} {c.content or ''}"
+                    is_match, score, _ = match_person_entity(target_name, c_text, candidate_guest_name=c_guest)
+                    if not is_match:
+                        continue
+
+                    ev = self._chunk_to_authoritative_evidence(c, score=1.0)
+                    ev.metadata["target_entity"] = target_name
+                    ev.metadata["entity_score"] = score
+                    if c.chunk_metadata and c.chunk_metadata.get("direct_watch_url"):
+                        dw_url = c.chunk_metadata["direct_watch_url"]
+                        if "youtube.com" in dw_url or "youtu.be" in dw_url:
+                            ev.metadata["canonical_url"] = dw_url
+                            ev.metadata["watch_url"] = dw_url
+                            ev.metadata["live_verified"] = True
+                    entity_list.append(ev)
             except Exception as e:
                 import logging
-                logging.getLogger(__name__).warning(f"Error searching guest on YouTube: {e}")
+                logging.getLogger(__name__).warning(f"Error querying guest from DB: {e}")
 
-        # Prioritize full podcast episodes with direct watch URLs at the very top of evidence
-        def _ev_priority(ev: RetrievedEvidence):
-            is_full_ep = 1 if (ev.metadata.get("is_episode") and not ev.metadata.get("is_short")) or ev.metadata.get("content_kind") == "podcast_episode" else 0
-            has_url = 1 if ev.metadata.get("canonical_url") or ev.metadata.get("watch_url") else 0
-            has_ep_num = 1 if ev.metadata.get("episode_number") else 0
-            return (is_full_ep, has_url, has_ep_num)
+            # 2. Search YouTube if live YouTube service is available
+            if self.youtube_service:
+                try:
+                    yt_matches = await self.youtube_service.search_videos(target_name, limit=3, prefer_full_episodes=True)
+                    for v in yt_matches:
+                        if v.guest_name and names_conflict(target_name, v.guest_name):
+                            continue
 
-        evidence_list.sort(key=_ev_priority, reverse=True)
-        return evidence_list
+                        v_haystack = f"{v.title} {v.description} {v.guest_name or ''}".lower()
+                        is_match, score, _ = match_person_entity(target_name, v_haystack, candidate_guest_name=v.guest_name)
+                        if not is_match:
+                            continue
+
+                        # Enrich direct watch URL if DB chunk matches guest or channel+episode
+                        if v.canonical_url:
+                            for ev in entity_list:
+                                ev_guest = (ev.metadata.get("guest_name") or "").lower()
+                                v_guest = (v.guest_name or "").lower()
+                                guest_match = bool(v_guest and (v_guest in ev.content.lower() or v_guest in ev_guest))
+                                ep_match = (ev.metadata.get("episode_number") == v.episode_number and ev.metadata.get("channel_id") == v.channel_id)
+                                if guest_match or ep_match:
+                                    ev.metadata["canonical_url"] = v.canonical_url
+                                    ev.metadata["watch_url"] = v.canonical_url
+                                    ev.metadata["live_verified"] = True
+
+                        if not any(e.metadata.get("video_id") == v.video_id for e in entity_list):
+                            ev = self._youtube_video_to_evidence(v)
+                            ev.metadata["target_entity"] = target_name
+                            ev.metadata["entity_score"] = score
+                            entity_list.append(ev)
+                except Exception as e:
+                    import logging
+                    logging.getLogger(__name__).warning(f"Error searching guest on YouTube: {e}")
+
+            # Prioritize exact entity matches, full podcast episodes, and direct URLs
+            def _ev_priority(ev: RetrievedEvidence):
+                e_score = ev.metadata.get("entity_score", 0.0)
+                is_full_ep = 1 if (ev.metadata.get("is_episode") and not ev.metadata.get("is_short")) or ev.metadata.get("content_kind") in ("podcast_episode", "webinar") else 0
+                has_url = 1 if ev.metadata.get("canonical_url") or ev.metadata.get("watch_url") else 0
+                has_ep_num = 1 if ev.metadata.get("episode_number") else 0
+                return (e_score, is_full_ep, has_url, has_ep_num)
+
+            entity_list.sort(key=_ev_priority, reverse=True)
+            evidence_by_entity[target_name] = entity_list
+
+        # Combine results across entities fairly and deduplicate
+        combined_evidence: List[RetrievedEvidence] = []
+        seen_ids = set()
+
+        # First pass: Allocate up to per_entity_limit for each entity
+        for target_name in target_names:
+            items = evidence_by_entity.get(target_name, [])
+            count = 0
+            for ev in items:
+                if ev.chunk_id not in seen_ids:
+                    seen_ids.add(ev.chunk_id)
+                    combined_evidence.append(ev)
+                    count += 1
+                    if count >= per_entity_limit:
+                        break
+
+        # Second pass: If budget remains and single entity query, backfill up to 4
+        if num_entities == 1 and len(combined_evidence) < 4:
+            items = evidence_by_entity.get(target_names[0], [])
+            for ev in items:
+                if ev.chunk_id not in seen_ids:
+                    seen_ids.add(ev.chunk_id)
+                    combined_evidence.append(ev)
+                    if len(combined_evidence) >= 4:
+                        break
+
+        return combined_evidence
 
     async def _lookup_latest_episode_from_db(
         self,

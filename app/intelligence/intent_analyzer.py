@@ -59,6 +59,10 @@ class IntentAnalyzer:
             r"\b(?:what\s+were\s+our|what\s+was\s+our)\s+(?:marketing\s+budget|month\s*\d+)\b",
             re.IGNORECASE
         ),
+        re.compile(
+            r"\b(?:summarize|recap|what\s+was|review|outline)\s+(?:(?:the|our|my|their)\s+)?(?:recent\s+|latest\s+|last\s+|previous\s+|prior\s+|private\s+|past\s+)*(?:discussion|conversation|chat|meeting|call|exchange|talk)\b",
+            re.IGNORECASE
+        ),
     )
     _USER_DISCLOSURE_PATTERN = re.compile(
         r"^\s*(?:(?:hey|hi|hello)\b[\s,!.:-]*)?"
@@ -195,6 +199,18 @@ class IntentAnalyzer:
         r")[.?!]?\s*$",
         re.IGNORECASE
     )
+    _PROCESS_RESUMPTION_PATTERN = re.compile(
+        r"^\s*(?:"
+        r"(?:can|could|may|shall|should)\s+(?:i|we)\s+(?:start|begin|resume|proceed|continue)(?:\s+now)?(?:\s+please)?|"
+        r"(?:let's|lets)\s+(?:start|begin|proceed|resume|continue)(?:\s+now)?(?:\s+please)?|"
+        r"(?:how|where)\s+(?:do|can)\s+(?:i|we)\s+(?:start|begin)|"
+        r"can\s+(?:i|we)\s+(?:start|begin|proceed|resume|continue)|"
+        r"should\s+(?:i|we)\s+(?:start|begin|proceed|resume|continue)|"
+        r"(?:start|begin|resume|proceed|continue)\s+now|"
+        r"^(?:start|begin)$"
+        r")[.?!]?\s*$",
+        re.IGNORECASE
+    )
     _USER_OBJECTION_PATTERN = re.compile(
         r"\b(?:"
         r"i(?:'m|\s+am)\s+(?:not\s+(?:satisfied|statisified|convinced|persuaded)|unconvinced|skeptical|unsatisfied|unhappy|disappointed|not\s+buying)|"
@@ -286,8 +302,8 @@ class IntentAnalyzer:
         r"set\s+up\s+(?:an?\s+)?appointment|set\s+up\s+(?:a\s+)?meeting|"
         r"book\s+(?:a\s+)?consultation|schedule\s+(?:a\s+)?consultation|"
         r"arrange\s+(?:that\s+|a\s+)?(?:meeting|appointment|call|time)|"
-        r"connect\s+with\s+(?:the\s+)?nav|"
-        r"speak\s+with\s+(?:the\s+)?nav|"
+        r"(?:want\s+to|like\s+to|ready\s+to|can\s+i|could\s+i|need\s+to|let's|lets)\s+(?:connect|speak|talk)\s+with\s+(?:the\s+)?(?:nav|him)|"
+        r"^\s*(?:please\s+)?(?:connect|speak|talk)\s+with\s+(?:the\s+)?(?:nav|him)\b|"
         r"book\s+now|schedule\s+now|"
         r"schedule\s+it|book\s+it"
         r")\b",
@@ -298,6 +314,7 @@ class IntentAnalyzer:
         r"latest\s+episode|lastest\s+episode|latest\s+podcast|lastest\s+podcast|latest\s+guest|recent\s+guest|newest\s+episode|"
         r"the\s+nav\s+thethi\s+show|episode\s+\d+|ep\s*\d+|e\d+|ctmc|cmtc|ctnc|tnt|tnts|cracking\s+the\s+maturity\s+code|"
         r"episodes?|podcasts?|"
+        r"scott\s+brinker|bill\s+schmarzo|antonio\s+nieto[- ]rodriguez|"
         r"(?:present|appear(?:ed)?|featured)\s+in\s+(?:any|the|an)\s+(?:episode|podcast)|"
         r"(?:is\s+she|is\s+he|was\s+she|was\s+he|check\s+if)\s+.*(?:episode|podcast|show)"
         r")\b",
@@ -658,6 +675,19 @@ class IntentAnalyzer:
                 requires_conversation_context=True,
                 metadata={"classification": "business_problem_inquiry"}
             )
+
+        if self._PROCESS_RESUMPTION_PATTERN.search(input_data.current_message):
+            msg_low = input_data.current_message.lower()
+            if not any(kw in msg_low for kw in ("nav", "thethi", "book", "appointment", "meeting")):
+                return IntentResult(
+                    intent_type=IntentType.CONVERSATIONAL,
+                    query=input_data.current_message,
+                    topics=[],
+                    confidence=1.0,
+                    requires_knowledge=False,
+                    requires_conversation_context=True,
+                    metadata={"classification": "process_resumption_followup"}
+                )
 
         # Deterministic detection for objections/skepticism — must preserve conversation context
         if self._USER_OBJECTION_PATTERN.search(input_data.current_message):

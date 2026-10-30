@@ -1,0 +1,77 @@
+name: ivanchatbot
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: ai_engine_postgres
+    restart: always
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres_password
+      POSTGRES_DB: ai_engine_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/init-pgvector.sql:/docker-entrypoint-initdb.d/01-init-pgvector.sql
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U postgres -d ai_engine_db" ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: ai_engine_app
+    restart: always
+    ports:
+      - "8001:8000"
+    env_file:
+      - .env
+    environment:
+      ENVIRONMENT: development
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?Set OPENROUTER_API_KEY in .env}
+      DEFAULT_LLM_MODEL: ${DEFAULT_LLM_MODEL:-google/gemini-2.5-flash-lite}
+      INTENT_ANALYZER_MODEL: ${INTENT_ANALYZER_MODEL:-google/gemini-2.5-flash-lite}
+      ASSESSMENT_API_BASE_URL: ${ASSESSMENT_API_BASE_URL:-}
+      ASSESSMENT_API_SECRET: ${ASSESSMENT_API_SECRET:-}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres_password
+      POSTGRES_DB: ai_engine_db
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres_password@postgres:5432/ai_engine_db
+      IVAN_API_KEY: ${IVAN_API_KEY:-}
+      IVAN_AUTH_DISABLED: ${IVAN_AUTH_DISABLED:-false}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REFRESH_TOKEN: ${GOOGLE_REFRESH_TOKEN:-}
+      GOOGLE_CALENDAR_ID: ${GOOGLE_CALENDAR_ID:-}
+      APPOINTMENT_DAYS_AHEAD: ${APPOINTMENT_DAYS_AHEAD:-10}
+      APPOINTMENT_WORKDAY_START_HOUR: ${APPOINTMENT_WORKDAY_START_HOUR:-9}
+      APPOINTMENT_WORKDAY_END_HOUR: ${APPOINTMENT_WORKDAY_END_HOUR:-17}
+      APPOINTMENT_SLOT_DURATION_MINUTES: ${APPOINTMENT_SLOT_DURATION_MINUTES:-30}
+      APPOINTMENT_PHONE_REGION: ${APPOINTMENT_PHONE_REGION:-IN}
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+      YOUTUBE_NAV_SHOW_CHANNEL_ID: ${YOUTUBE_NAV_SHOW_CHANNEL_ID:-UC096iJatjqhDG0JQrjtEK2Q}
+      YOUTUBE_CTMC_CHANNEL_ID: ${YOUTUBE_CTMC_CHANNEL_ID:-UCAXegx7fGly_3S-urgpg3vQ}
+      YOUTUBE_CHANNEL_ID: ${YOUTUBE_CHANNEL_ID:-UC096iJatjqhDG0JQrjtEK2Q}
+      YOUTUBE_CHANNEL_HANDLE: ${YOUTUBE_CHANNEL_HANDLE:-@TheNavThethiShow}
+      YOUTUBE_SECONDARY_CHANNEL_HANDLE: ${YOUTUBE_SECONDARY_CHANNEL_HANDLE:-@maturitycode}
+      YOUTUBE_CACHE_TTL_SECONDS: ${YOUTUBE_CACHE_TTL_SECONDS:-300}
+      YOUTUBE_MAX_VIDEOS: ${YOUTUBE_MAX_VIDEOS:-128}
+    volumes:
+      - ./app:/app/app
+      - ./ingestion:/app/ingestion
+      - ./knowledge_base:/app/knowledge_base
+      - ./prompt:/app/prompt:ro
+      - ./frontend:/app/frontend:ro
+      - ./admin_panel:/app/admin_panel:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:

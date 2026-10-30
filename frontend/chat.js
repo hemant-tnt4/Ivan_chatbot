@@ -239,86 +239,42 @@ function addMessage(content, type) {
 function formatMessage(text) {
     if (!text) return '';
 
-    const lines = text.split(/\r?\n/);
+    const lines = text.split('\n');
     const result = [];
-    let listType = null;
-    let paragraphLines = [];
-
-    const closeList = () => {
-        if (listType) {
-            result.push(`</${listType}>`);
-            listType = null;
-        }
-    };
-
-    const flushParagraph = () => {
-        if (paragraphLines.length) {
-            const formattedLines = paragraphLines.map(line => renderInlineMarkdown(escapeHtml(line)));
-            result.push(`<p>${formattedLines.join('<br>')}</p>`);
-            paragraphLines = [];
-        }
-    };
-
-    const openList = type => {
-        if (listType !== type) {
-            closeList();
-            result.push(`<${type}>`);
-            listType = type;
-        }
-    };
+    let inList = false;
 
     for (let i = 0; i < lines.length; i++) {
-        const sourceLine = lines[i];
-        const rawLine = sourceLine.trim();
+        const rawLine = lines[i].trim();
         if (!rawLine) {
-            flushParagraph();
-            let nextContentIndex = i + 1;
-            while (nextContentIndex < lines.length && !lines[nextContentIndex].trim()) {
-                nextContentIndex++;
-            }
-            const nextLine = (lines[nextContentIndex] || '').trim();
-            const nextListType = /^[-*]\s+/.test(nextLine)
-                ? 'ul'
-                : /^\d+\.[ \t]+/.test(nextLine)
-                    ? 'ol'
-                    : null;
-            if (!listType || nextListType !== listType) {
-                closeList();
+            if (inList) {
+                result.push('</ul>');
+                inList = false;
             }
             continue;
         }
 
-        // Markdown ATX headings are valid with up to three leading spaces.
-        // Requiring whitespace after the marker avoids treating hashes in
-        // ordinary text or URL fragments as headings.
-        const headingMatch = sourceLine.match(/^ {0,3}(#{1,3})[ \t]+(.+?)\s*#*\s*$/);
-        if (headingMatch) {
-            flushParagraph();
-            closeList();
-            const level = headingMatch[1].length;
-            const headingText = renderInlineMarkdown(escapeHtml(headingMatch[2].trim()));
-            result.push(`<h${level}>${headingText}</h${level}>`);
-            continue;
-        }
-
-        // Check for unordered and ordered list items.
+        // Check for bullet list item: - or *
         const listMatch = rawLine.match(/^[-*]\s+(.+)$/);
-        const orderedListMatch = rawLine.match(/^\d+\.[ \t]+(.+)$/);
-        if (listMatch || orderedListMatch) {
-            flushParagraph();
-            const type = orderedListMatch ? 'ol' : 'ul';
-            const itemText = orderedListMatch ? orderedListMatch[1] : listMatch[1];
-            openList(type);
-            result.push(`<li>${renderInlineMarkdown(escapeHtml(itemText))}</li>`);
-            continue;
+        if (listMatch) {
+            if (!inList) {
+                result.push('<ul>');
+                inList = true;
+            }
+            const escapedItem = escapeHtml(listMatch[1]);
+            result.push(`<li>${renderInlineMarkdown(escapedItem)}</li>`);
+        } else {
+            if (inList) {
+                result.push('</ul>');
+                inList = false;
+            }
+            const escapedLine = escapeHtml(rawLine);
+            result.push(`<p>${renderInlineMarkdown(escapedLine)}</p>`);
         }
-
-        closeList();
-        paragraphLines.push(rawLine);
     }
 
-    flushParagraph();
-    closeList();
+    if (inList) {
+        result.push('</ul>');
+    }
 
     return result.join('');
 }

@@ -1,42 +1,29 @@
-import asyncio
-from app.db.session import get_db_session
-from sqlalchemy import text
+from ingestion.parser import MarkdownASTParser
+from ingestion.chunker import StructureAwareChunker
+from ingestion.schemas import IngestionFileSpec, KnowledgeSourceType, ScopeType
 
-async def check():
-    async for s in get_db_session():
-        res = await s.execute(text("""
-            SELECT d.name, c.heading_path, c.section, substring(c.content, 1, 200)
-            FROM document_chunks c
-            JOIN documents d ON c.document_id = d.id
-            WHERE c.content ILIKE '%marketing%' AND c.content ILIKE '%lead%'
-            LIMIT 10
-        """))
-        print("Marketing + Lead chunks:")
-        for r in res.fetchall():
-            print(r)
-            
-        res = await s.execute(text("""
-            SELECT d.name, c.heading_path, c.section, substring(c.content, 1, 200)
-            FROM document_chunks c
-            JOIN documents d ON c.document_id = d.id
-            WHERE c.content ILIKE '%30-day%' OR c.content ILIKE '%yield plan%'
-            LIMIT 10
-        """))
-        print("\n30-day / yield plan chunks:")
-        for r in res.fetchall():
-            print(r)
-            
-        res = await s.execute(text("""
-            SELECT d.name, c.heading_path, c.section, substring(c.content, 1, 200)
-            FROM document_chunks c
-            JOIN documents d ON c.document_id = d.id
-            WHERE c.content ILIKE '%how%help%' OR c.content ILIKE '%consulting%'
-            LIMIT 10
-        """))
-        print("\nHow help / consulting chunks:")
-        for r in res.fetchall():
-            print(r)
-        break
+file_spec = IngestionFileSpec(
+    file_path="knowledge_base/Podcasts.md",
+    file_name="Podcasts.md",
+    knowledge_base="Podcasts",
+    source_type=KnowledgeSourceType.PUBLISHED_CONTENT,
+    scope_type=ScopeType.SHARED,
+    checksum="test"
+)
 
-if __name__ == "__main__":
-    asyncio.run(check())
+with open("knowledge_base/Podcasts.md", "r", encoding="utf-8") as f:
+    content = f.read()
+
+nodes = MarkdownASTParser().parse(content)
+chunker = StructureAwareChunker()
+chunks = chunker.chunk_document(file_spec, nodes)
+
+found_guests = []
+for c in chunks:
+    g = c.metadata.get("guest_name")
+    if g:
+        found_guests.append((c.chunk_index, g, c.metadata.get("content_kind"), c.metadata.get("is_webinar"), c.heading_path))
+
+print(f"Total chunks with guest_name: {len(found_guests)}")
+for idx, g, kind, is_web, h in found_guests:
+    print(f"Chunk {idx}: Guest=\"{g}\", kind={kind}, is_webinar={is_web} | Heading={h[:50]}")

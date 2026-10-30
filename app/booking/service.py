@@ -87,44 +87,44 @@ class AppointmentBookingService:
         re.IGNORECASE
     )
     EXPLICIT_BOOKING_PATTERN = re.compile(
-        r"\b(?:(?:book|schedule|set\s+up|arrange)\s+(?:(?:me|us)\s+)?(?:an?\s+)?(?:appointment|consultation|slot|(?:quick\s+)?sync)|"
+        r"\b(?:(?:book|schedule|set\s+up|arrange)\s+(?:(?:me|us)\s+)?(?:an?|another|a\s+follow[- ]up)?\s*(?:appointment|consultation|meeting|call|session|slot|(?:quick\s+)?sync)|"
         r"(?:book|schedule|set\s+up)\s+(?:(?:me|us)\s+)?(?:a\s+)?(?:quick\s+)?(?:meeting|call|time|sync)\s+with\s+(?:the\s+)?(?:nav|him)|"
         r"(?:book|schedule)\s+(?:with\s+)?(?:the\s+)?(?:nav|him)|"
-        r"(?:appointment|consultation)\s+with\s+(?:the\s+)?(?:nav|him)|"
-        r"(?:let's|can\s+we|could\s+we|i'd\s+like\s+to|want\s+to)\s+(?:arrange|schedule|set\s+up|book)\s+(?:that|the|a)\s+meeting|"
+        r"^(?:please\s+)?(?:an?\s+)?(?:appointment|consultation)\s+with\s+(?:the\s+)?(?:nav|him)\s*(?:please)?[.!?]*$|"
+        r"(?:let's|can\s+we|could\s+we|i'd\s+like\s+to|want\s+to)\s+(?:arrange|schedule|set\s+up|book)\s+(?:that|the|a|another|a\s+follow[- ]up)?\s*(?:meeting|appointment|call|session)|"
         r"(?:book|schedule)\s+now|"
         r"(?:get|put)\s+(?:a|the)\s+meeting\s+on\s+(?:the\s+)?calendar|"
         r"(?:go\s+ahead\s+and\s+)?(?:schedule|book)\s+it|"
-        r"(?:i'd|i\s+would|can\s+i|could\s+i|want\s+to|like\s+to|need\s+to)\s+(?:book|schedule|set\s+up)\s+(?:(?:me|us)\s+)?(?:an?\s+)?(?:appointment|meeting|consultation|call|time|(?:quick\s+)?sync))\b",
+        r"(?:i'd|i\s+would|can\s+i|could\s+i|want\s+to|like\s+to|need\s+to)\s+(?:book|schedule|set\s+up)\s+(?:(?:me|us)\s+)?(?:an?|another|a\s+follow[- ]up)?\s*(?:appointment|meeting|consultation|call|session|time|(?:quick\s+)?sync))\b",
         re.IGNORECASE
     )
     IMPLICIT_TALK_NAV_PATTERN = re.compile(
         r"\b(?:"
         r"(?:want\s+to|like\s+to|would\s+like\s+to|hope\s+to|wish\s+to|can\s+i|could\s+i|need\s+to|have\s+to|how\s+can\s+i|how\s+do\s+i)\s+"
         r"(?:discuss\s+(?:.+?\s+)?with\s+(?:the\s+)?(?:nav|him)|"
-        r"speak\s+(?:with|to)\s+(?:the\s+)?(?:nav|him)|"
-        r"talk\s+(?:with|to)\s+(?:the\s+)?(?:nav|him)|"
+        r"speak\s+(?:directly\s+)?(?:with|to)\s+(?:the\s+)?(?:nav|him)|"
+        r"talk\s+(?:directly\s+)?(?:with|to)\s+(?:the\s+)?(?:nav|him)|"
         r"meet\s+(?:with\s+)?(?:the\s+)?(?:nav|him)|"
         r"(?:have|get\s+on)\s+a\s+(?:quick\s+)?(?:chat|call|conversation|meeting|sync)\s+with\s+(?:the\s+)?(?:nav|him)|"
-        r"connect\s+with\s+(?:the\s+)?(?:nav|him)|"
+        r"connect\s+(?:directly\s+)?with\s+(?:the\s+)?(?:nav|him)|"
         r"call\s+(?:up\s+)?(?:the\s+)?(?:nav|him)|"
         r"phone\s+(?:the\s+)?(?:nav|him)|"
         r"reach\s+(?:out\s+to\s+)?(?:the\s+)?(?:nav|him)|"
         r"contact\s+(?:the\s+)?(?:nav|him)|"
         r"get\s+in\s+touch\s+with\s+(?:the\s+)?(?:nav|him))|"
+        r"(?:want|would\s+like|need|wish)\s+(?:the\s+)?(?:nav|him)\s+to\s+(?:personally\s+|directly\s+)?(?:review|advise|guide|evaluate|look\s+at|assess)(?:\s+(?:our|the|my))?|"
+        r"(?:can|could)\s+(?:the\s+)?(?:nav|him)\s+(?:personally\s+|directly\s+)?(?:advise|review|guide|evaluate|help)(?:\s+(?:our|the|my|us))?|"
+        r"(?:want|would\s+like|need)\s+(?:the\s+)?(?:nav(?:'s)?|his)\s+(?:direct\s+|personal\s+)?(?:guidance|advisory|advice|involvement|review)|"
         r"(?:can|could)\s+(?:nav|him)\s+call\s+me|"
         r"arrange\s+(?:some\s+)?time\s+with\s+(?:the\s+)?(?:nav|him)|"
-        r"call\s+(?:up\s+)?(?:the\s+)?(?:nav|him)|"
-        r"(?:speak|talk)\s+(?:with|to)\s+(?:the\s+)?(?:nav|him)|"
-        r"discuss\s+(?:.+?\s+)?with\s+(?:the\s+)?(?:nav|him)|"
-        r"(?:quick\s+)?sync\s+with\s+(?:the\s+)?(?:nav|him)"
+        r"(?:need|want|would\s+like)\s+a\s+discussion\s+with\s+(?:the\s+)?(?:nav|him)"
         r")\b",
         re.IGNORECASE
     )
     NAV_DIRECT_EMAIL = "nav.thethi@navthethi.com"
     BOOKING_INTENT_PATTERN = EXPLICIT_BOOKING_PATTERN
     CANCEL_PATTERN = re.compile(
-        r"\b(?:cancel|stop|abort|abandon)\s+(?:(?:my|the|this|current)\s+)?"
+        r"\b(?:cancel|stop|abort|abandon)\s+(?:(?:my|the|this|current|existing)\s+)?"
         r"(?:booking|appointment|meeting|call|session|workflow)\b|"
         r"\b(?:changed?\s+(?:my|our)\s+mind|change\s+mind)(?!\s*[,.;:\-]?\s*(?:(?:actually|now|instead|i\'d|i\s+would|i|we|please|let\'s|can\s+(?:you|we)?|could\s+(?:you|we)?|may\s+(?:i|we)?)\s+)*(?:like\s+to\s+|want\s+to\s+|need\s+to\s+)?(?:book|schedule|set\s+up|meet|have\s+an?\s+appointment|send|share|give|provide|show|email|get|access|link|url|assessment|smaf|dma7t))\b|"
         r"\b(?:don't|do\s+not|won't|will\s+not)\s+(?:want\s+(?:to\s+)?)?(?:continue|proceed)\s+(?:with\s+)?(?:the\s+)?(?:booking|appointment|meeting|call|session|workflow|setup)\b|"
@@ -302,8 +302,8 @@ class AppointmentBookingService:
         re.IGNORECASE
     )
     RESCHEDULE_PATTERN = re.compile(
-        r"\b(?:reschedule|change|move)\s+(?:(?:my|the|this|current)\s+)?"
-        r"(?:booking|appointment|meeting)\b",
+        r"\b(?:reschedule|change|move)\s+(?:(?:my|the|this|current|existing)\s+)?"
+        r"(?:booking|appointment|meeting|call)\b",
         re.IGNORECASE
     )
     EMAIL_PATTERN = re.compile(
@@ -343,7 +343,7 @@ class AppointmentBookingService:
         r"(?:(?:i|we)\s+(?:want|need|wish|hope)\s+(?:to\s+)?)?"
         r"(?:(?:can|could|may)\s+(?:i|we)\s+)?(?:(?:i'm|we're)\s+looking\s+to\s+)?"
         r"(?:(?:book|schedule|set\s+up|arrange|make|have|request|plan|organize|get)\s+(?:(?:me|us)\s+)?|(?:i|we)\s+need\s+)?"
-        r"(?:an?\s+)?(?:quick\s+)?(?:appointment|meeting|call|session|consultation|sync|time|chat)\s*"
+        r"(?:an?\s+)?(?:quick\s+)?(?:appointment|meeting|call|session|consultation|sync|time|chat|(?:a\s+)?follow[- ]up)\s*"
         r"(?:with\s+(?:the\s+)?(?:nav(?:\s+thethi)?|him)\s*)?"
         r"(?:to\s+(?:discuss|talk\s+about)|discussing|talking\s+about|regarding|about|on|for)\s+"
         r")",
@@ -355,7 +355,9 @@ class AppointmentBookingService:
         r"(?:(?:can|could|may)\s+(?:i|we)\s+(?:discuss|talk\s+about)\s+(?:regarding\s+|about\s+)?)|"
         r"(?:to\s+(?:discuss|talk\s+about)\s+(?:regarding\s+|about\s+)?)|"
         r"(?:(?:discussing|talking\s+about|regarding|about)\s+)|"
-        r"(?:(?:i\s+want\s+to|we\s+want\s+to|i\s+would\s+like\s+to|we\s+would\s+like\s+to|i'd\s+like\s+to)\s+)"
+        r"(?:(?:i\s+want\s+to|we\s+want\s+to|i\s+would\s+like\s+to|we\s+would\s+like\s+to|i'd\s+like\s+to)\s+)|"
+        r"(?:(?:i|we)\s+(?:am|are|have\s+been)\s+(?:struggling\s+with|facing|dealing\s+with|having\s+trouble\s+with)\s+)|"
+        r"(?:(?:i|we)\s+need\s+help\s+(?:with|on)\s+)"
         r")",
         re.IGNORECASE
     )
@@ -368,12 +370,34 @@ class AppointmentBookingService:
         clean = text.strip()
         if cls.is_pure_contact_request(clean):
             return None
+        # Reject bare booking action commands
+        if re.match(
+            r"^(?:please\s+)?(?:book|schedule|set\s+up|arrange)\s+(?:an?\s+|a\s+)?(?:appointment|meeting|call|consultation|session|follow[- ]up)?[.?!]*$",
+            clean,
+            re.IGNORECASE
+        ):
+            return None
+        # Strip conversational greetings/addressee prefixes (e.g. 'Nav, ', 'Hi Nav, ')
+        clean = re.sub(
+            r"^(?:(?:hi|hello|hey|dear)\s+)?(?:nav(?:\s+thethi)?|ivan)\s*[,:-]\s*",
+            "",
+            clean,
+            flags=re.IGNORECASE
+        ).strip()
+        clean = re.sub(r"^(?:hi|hello|hey)\s*[,:-]?\s*", "", clean, flags=re.IGNORECASE).strip()
         # Strip booking wrapper prefix (e.g. 'I want to book a meeting with Nav to discuss...')
         clean = cls.BOOKING_WRAPPER_PATTERN.sub("", clean).strip()
         # Strip intent wrapper prefix (e.g. 'We want to discuss...')
         clean = cls.INTENT_WRAPPER_PATTERN.sub("", clean).strip()
         clean = clean.rstrip(".?! \t\n\r")
         if not clean or cls.is_pure_contact_request(clean) or len(clean) < 3:
+            return None
+        # Reject raw summary / informational commands at the start of string
+        if re.search(
+            r"^(?:summarize|recap|give\s+me\s+a\s+summary|summary\s+of|tell\s+me\s+about)\b",
+            clean,
+            re.IGNORECASE
+        ):
             return None
         # Reject topic-switch or meta phrases
         if re.search(
@@ -448,7 +472,9 @@ class AppointmentBookingService:
         if not norm:
             return f"Of course. To arrange a meeting with Nav, I'll need a few details first: {needed_str}. "
         clean = norm.strip().rstrip(".?!")
-        if re.match(r"^(?:to\s+discuss|discussing)\b", clean, re.IGNORECASE):
+        if re.search(r"\bfollow[- ]up\s+(?:discussion|meeting|conversation|call)?\s*(?:with\s+nav)?\b", clean, re.IGNORECASE):
+            return f"Of course. To arrange a follow-up meeting with Nav, I'll need a few details: {needed_str}. "
+        elif re.match(r"^(?:to\s+discuss|discussing)\b", clean, re.IGNORECASE):
             prefix = "to discuss " if re.match(r"^to\s+discuss\b", clean, re.IGNORECASE) else "discussing "
             body = re.sub(r"^(?:to\s+discuss|discussing)\s+", "", clean, flags=re.IGNORECASE)
             return f"Of course. To arrange a meeting with Nav {prefix}{body}, I'll need a few details: {needed_str}. "
@@ -494,13 +520,13 @@ class AppointmentBookingService:
             or bool(re.search(
                 r"^(?:(?:yes|sure|okay|ok|please)\s*,?\s*)?"
                 r"(?:(?:i'd|i\s+would|can\s+i|could\s+i|want\s+to|like\s+to|wish\s+to|hope\s+to|please)\s+)?"
-                r"(?:book|schedule|set\s+up|make|arrange|have|get)\s+(?:(?:me|us)\s+)?(?:it|this|that|an?\s+)?(?:appointment|consultation|call|meeting|chat|time|slot)?"
+                r"(?:book|schedule|set\s+up|make|arrange|have|get)\s+(?:(?:me|us)\s+)?(?:it|this|that|an?\s+)?(?:appointment|consultation|call|meeting|chat|time|slot|(?:a\s+)?follow[- ]up)?"
                 r"(?:\s+(?:with\s+(?:the\s+)?(?:nav|him)|for\s+(?:me|us)))?[.?!,\s]*$",
                 msg_clean,
                 re.IGNORECASE
             ))
             or bool(re.search(
-                r"\b(?:book|schedule|set\s+up|arrange)\s+(?:(?:me|us)\s+)?(?:it|this|that|an?\s+appointment|consultation|meeting|call|slot)\b",
+                r"\b(?:book|schedule|set\s+up|arrange)\s+(?:(?:me|us)\s+)?(?:it|this|that|an?\s+appointment|consultation|meeting|call|slot|(?:a\s+)?follow[- ]up)\b",
                 msg_clean,
                 re.IGNORECASE
             ))
@@ -2165,6 +2191,18 @@ class AppointmentBookingService:
         if AppointmentBookingService.INQUIRY_QUESTION_PATTERN.search(msg_clean):
             return None
 
+        # Skip informational inquiries / summaries of past discussions, meetings, podcasts
+        if re.search(
+            r"\b(?:"
+            r"(?:summarize|recap|outline|review|explain|give\s+me\s+a\s+summary\s+of|summary\s+of)\s+(?:the\s+|our\s+|their\s+|that\s+|my\s+|nav(?:'s)?\s+)?(?:recent\s+|latest\s+|last\s+|previous\s+|prior\s+|private\s+|confidential\s+|past\s+)*(?:discussion|conversation|meeting|interview|podcast|webinar|call)\b|"
+            r"(?:summarize|tell\s+me|explain|recap|outline|review)\s+(?:what|everything\s+that)\b.{0,60}?\b(?:discuss|discussed|talk|talked|say|said|mention|mentioned|cover|covered)\b|"
+            r"what\s+(?:did|was|were|has|have)\b.{0,60}?\b(?:discuss|discussed|talk|talked|say|said)\b"
+            r")",
+            msg_clean,
+            re.IGNORECASE
+        ):
+            return None
+
         # Guard: multi-sentence introductory messages that contain role/company self-identification
         # may embed a business intent but should never be stored verbatim as the meeting reason.
         # Try to extract only the embedded business intent clause; if none is found, return None.
@@ -2201,6 +2239,18 @@ class AppointmentBookingService:
         discuss_match = re.search(r"\bdiscuss\s+(.+?)\s+with\s+(?:the\s+)?(?:nav|him)\b", msg_clean, re.IGNORECASE)
         if discuss_match:
             norm = AppointmentBookingService.normalize_meeting_reason(discuss_match.group(1).strip().rstrip("?.!"))
+            if norm:
+                return norm
+
+        # Extract from phrases like "I want Nav to personally review our company's AI transformation roadmap"
+        review_match = re.search(
+            r"\b(?:review|advise\s+on|guide\s+on|look\s+at|evaluate)\s+(.+?)(?:\s+with\s+(?:the\s+)?(?:nav|him))?[.!?]*$",
+            msg_clean,
+            re.IGNORECASE
+        )
+        if review_match:
+            candidate = review_match.group(1).strip().rstrip("?.!")
+            norm = AppointmentBookingService.normalize_meeting_reason(candidate)
             if norm:
                 return norm
 

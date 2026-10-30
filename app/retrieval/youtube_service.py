@@ -17,6 +17,15 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import httpx
 
 from app.core.config import settings
+from app.retrieval.entity_matching import (
+    match_person_entity,
+    names_conflict,
+    get_first_and_last_names,
+    detect_query_entities,
+    KNOWN_GUESTS,
+    GUEST_ALIASES,
+    normalize_entity_name
+)
 
 logger = logging.getLogger(__name__)
 
@@ -942,17 +951,69 @@ class YouTubeService:
         q_tokens = [t.lower() for t in re.split(r'[^a-zA-Z0-9]+', query) if len(t) >= 3]
         asks_for_shorts = bool(re.search(r'\b(?:shorts?|short\s+video|clip|clips|snippet|reel|reels)\b', query, re.IGNORECASE))
 
+        # Detect recognized entities in query (e.g. "Scott Brinker", "Scott Berg", or both)
+        target_entities = detect_query_entities(query, KNOWN_GUESTS, GUEST_ALIASES)
+
         for cid in target_channels:
             videos = await self.get_channel_videos(channel_id=cid)
             for v in videos:
                 if v.video_id in seen_ids:
                     continue
                 text_to_search = f"{v.title} {v.description} {v.guest_name or ''} {v.guest_role or ''}".lower()
-                # Score match using word boundaries to prevent substring collisions (e.g. 'lim' matching 'eliminate')
-                match_count = sum(1 for token in q_tokens if re.search(rf'\b{re.escape(token)}\b', text_to_search))
-                if match_count > 0:
-                    seen_ids.add(v.video_id)
-                    all_matches.append(v)
+
+                if target_entities:
+                    # 1. Structured metadata conflict check:
+                    # If candidate has a guest_name that conflicts with any target entity, and is not an alias/match for any target
+                    if v.guest_name:
+                        is_cand_match = any(match_person_entity(target, text_to_search, candidate_guest_name=v.guest_name)[0] for target in target_entities)
+                        if not is_cand_match and any(names_conflict(target, v.guest_name) for target in target_entities):
+                            continue
+
+                    # 2. Candidate text conflict check:
+                    # If candidate text specifically features a conflicting person sharing a first name, and does not feature any target
+                    has_conflict = False
+                    for target in target_entities:
+                        for kg in KNOWN_GUESTS:
+                            if names_conflict(target, kg):
+                                kg_tokens = [t for t in normalize_entity_name(kg).split() if len(t) >= 2]
+                                if len(kg_tokens) >= 2 and all(re.search(rf'\b{re.escape(tok)}\b', text_to_search) for tok in kg_tokens):
+                                    # Candidate text specifically mentions a conflicting person!
+                                    is_target_in_cand, _, _ = match_person_entity(target, text_to_search, candidate_guest_name=v.guest_name)
+                                    if not is_target_in_cand:
+                                        has_conflict = True
+                                        break
+                        if has_conflict:
+                            break
+                    if has_conflict:
+                        continue
+
+                    # 3. Match against target entities
+                    matches_target = False
+                    for target in target_entities:
+                        is_match, score, _ = match_person_entity(target, text_to_search, candidate_guest_name=v.guest_name)
+                        if is_match:
+                            matches_target = True
+                            break
+
+                    if matches_target:
+                        seen_ids.add(v.video_id)
+                        all_matches.append(v)
+                    else:
+                        # Query targeted specific entity/entities; non-matching candidates must not be accepted by general tokens
+                        continue
+
+                else:
+                    # General topic-based search (no recognized entities in query)
+                    first_q, last_q = get_first_and_last_names(query)
+                    is_entity_match, entity_score, _ = match_person_entity(query, text_to_search, candidate_guest_name=v.guest_name)
+                    if first_q and last_q:
+                        if not is_entity_match and not re.search(rf'\b{re.escape(last_q)}\b', text_to_search):
+                            continue
+
+                    match_count = sum(1 for token in q_tokens if re.search(rf'\b{re.escape(token)}\b', text_to_search))
+                    if is_entity_match or match_count > 0:
+                        seen_ids.add(v.video_id)
+                        all_matches.append(v)
 
         def _ranking_key(vid: YouTubeVideoMetadata):
             if asks_for_shorts:
@@ -968,11 +1029,36 @@ class YouTubeService:
                     format_score = 0
 
             text = f"{vid.title} {vid.description} {vid.guest_name or ''} {vid.guest_role or ''}".lower()
+            best_entity_score = 0.0
+            if target_entities:
+                for target in target_entities:
+                    is_m, e_score, _ = match_person_entity(target, text, candidate_guest_name=vid.guest_name)
+                    if is_m and e_score > best_entity_score:
+                        best_entity_score = e_score
+            else:
+                is_entity_match, entity_score, _ = match_person_entity(query, text, candidate_guest_name=vid.guest_name)
+                if is_entity_match:
+                    best_entity_score = entity_score
+
+            entity_rank = int(best_entity_score * 100)
             token_score = sum(1 for token in q_tokens if re.search(rf'\b{re.escape(token)}\b', text))
-            if vid.guest_name and any(re.search(rf'\b{re.escape(token)}\b', vid.guest_name.lower()) for token in q_tokens):
-                token_score += 5
+            if vid.guest_name:
+                if target_entities:
+                    for target in target_entities:
+                        if not names_conflict(target, vid.guest_name):
+                            cand_first, cand_last = get_first_and_last_names(vid.guest_name)
+                            t_first, t_last = get_first_and_last_names(target)
+                            if t_last and cand_last and t_last == cand_last:
+                                token_score += 10
+                else:
+                    if not names_conflict(query, vid.guest_name):
+                        cand_first, cand_last = get_first_and_last_names(vid.guest_name)
+                        q_first, q_last = get_first_and_last_names(query)
+                        if q_last and cand_last and q_last == cand_last:
+                            token_score += 10
+
             pub = vid.published_at or vid.published_date or ""
-            return (token_score, format_score, pub)
+            return (entity_rank, token_score, format_score, pub)
 
         all_matches.sort(key=_ranking_key, reverse=True)
 

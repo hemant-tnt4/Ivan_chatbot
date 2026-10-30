@@ -1,0 +1,16 @@
+{
+  "name": "ivan-redteam-eval",
+  "version": "1.0.0",
+  "description": "Adversarial testing and red-team evaluation framework for Ivan RAG chatbot using Promptfoo",
+  "private": true,
+  "scripts": {
+    "redteam:generate": "promptfoo redteam generate",
+    "redteam:run": "promptfoo redteam run",
+    "redteam:report": "promptfoo redteam report",
+    "eval:custom": "promptfoo eval -c custom_rag_eval.yaml",
+    "view": "promptfoo view"
+  },
+  "devDependencies": {
+    "promptfoo": "^0.117.0"
+  }
+}

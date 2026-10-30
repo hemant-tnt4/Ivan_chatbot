@@ -177,13 +177,7 @@ def apply_offline_unit_test_safeguards(node_path: str, monkeypatch) -> bool:
         return (
             host_str in ("127.0.0.1", "localhost", "::1", "postgres")
             or host_str.startswith("127.")
-            or host_str.startswith("172.16.")
-            or host_str.startswith("172.17.")
-            or host_str.startswith("172.18.")
-            or host_str.startswith("172.19.")
-            or host_str.startswith("172.20.")
-            or host_str.startswith("172.21.")
-            or host_str.startswith("172.22.")
+            or any(host_str.startswith(f"172.{i}.") for i in range(16, 32))
         )
 
     def _guarded_socket_connect(self, address):
