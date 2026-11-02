@@ -18,11 +18,13 @@ Tests cover all 15 scenarios specified in the requirements:
 15. Multi-turn reproduction of the user's reported conversation.
 """
 
-from unittest.mock import MagicMock, patch
+import uuid
+from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy import select
 
 from app.booking.schemas import BookingState, BookingStatus
+from app.booking.service import AppointmentBookingService
 from app.db.models import AppointmentModel
 from app.intelligence.schemas import IntentResult, IntentType
 from app.orchestration.qa_orchestrator import ConversationQAOrchestrator
@@ -398,8 +400,10 @@ async def test_12_availability_not_fetched_before_all_prerequisites_satisfied(db
 
 
 @pytest.mark.asyncio
-async def test_13_all_details_collected_shows_availability_directly_without_otp(db_session):
-    """Scenario 13: Once all details are collected, availability is shown directly without phone OTP gate."""
+async def test_13_all_details_collected_requires_availability_confirmation_with_verified_email(
+    db_session, verify_appointment_email
+):
+    """Availability waits for confirmation and a persisted, appointment-bound email verification."""
     orchestrator = ConversationQAOrchestrator(db_session)
     guest_session = await orchestrator.guest_session_service.resolve(None)
 
@@ -411,7 +415,7 @@ async def test_13_all_details_collected_shows_availability_directly_without_otp(
     # Asks for phone
     assert "What phone number can Nav use to reach you?" in res1.answer
 
-    # Provide phone -> directly shows slots without OTP gate
+    # Provide phone -> explicit availability confirmation is requested.
     with patch("app.booking.service.GoogleCalendarProvider.get_timezone", return_value="UTC"), \
          patch("app.booking.service.GoogleCalendarProvider.get_busy_periods", return_value=[]):
         res2 = await orchestrator.answer(QARequest(
@@ -419,8 +423,73 @@ async def test_13_all_details_collected_shows_availability_directly_without_otp(
             conversation_id=res1.conversation_id,
             session_id=guest_session.session_id
         ))
-        assert res2.metadata["appointment_booking"]["state"] == "slots_shown"
-        assert "currently available times" in res2.answer.lower()
+        assert res2.metadata["appointment_booking"]["state"] == "awaiting_availability_confirmation"
+        assert "Would you like me to check" in res2.answer
+
+        await verify_appointment_email(
+            res1.conversation_id, "bruce@wayne.com", guest_session.session_id
+        )
+
+        res3 = await orchestrator.answer(QARequest(
+            question="Okay",
+            conversation_id=res1.conversation_id,
+            session_id=guest_session.session_id
+        ))
+        assert res3.metadata["appointment_booking"]["state"] == "slots_shown"
+        assert "currently available times" in res3.answer.lower()
+
+
+@pytest.mark.asyncio
+async def test_unrelated_question_invalidates_pending_availability_confirmation(db_session):
+    orchestrator = ConversationQAOrchestrator(db_session)
+    guest_session = await orchestrator.guest_session_service.resolve(None)
+    lookup = AsyncMock()
+
+    with (
+        patch.object(AppointmentBookingService, "get_availability", lookup),
+        patch.object(orchestrator, "_retrieve", return_value=RetrievalResult(query="frameworks", evidence=[], total_found=0)),
+        patch.object(orchestrator, "_generate_response") as mock_gen,
+        patch.object(orchestrator, "_validate_response", return_value=ValidationResult(status=ValidationStatus.PASS)),
+        patch.object(
+            orchestrator,
+            "_persist_conversation",
+            wraps=orchestrator._persist_conversation,
+        ) as persist,
+    ):
+        mock_gen.return_value = ResponseGenerationResult(
+            response="Nav uses strategic frameworks to assess AI maturity.",
+            model="gpt-4o-mini",
+            finish_reason="stop",
+        )
+        start = await orchestrator.answer(QARequest(
+            question=(
+                "Yes, please book a meeting with Nav to discuss AI strategy. "
+                "My name is Alex Example, email is alex@example.com, "
+                "company is Example Corp, phone is +14155552671."
+            ),
+            session_id=guest_session.session_id,
+        ))
+        assert start.metadata["appointment_booking"]["state"] == "awaiting_availability_confirmation"
+
+        unrelated = await orchestrator.answer(QARequest(
+            question="What frameworks does Nav use?",
+            conversation_id=start.conversation_id,
+            session_id=guest_session.session_id,
+        ))
+        assert unrelated.status == QAStatus.SUCCESS
+
+        persisted_metadata = persist.await_args_list[-1].kwargs["metadata"]
+        assert persisted_metadata.get("booking_confirmation_state") is None
+        assert persisted_metadata.get("pending_appointment_offer") is None
+        assert persisted_metadata.get("awaiting_booking_slot") is None
+
+        acknowledgement = await orchestrator.answer(QARequest(
+            question="Okay",
+            conversation_id=start.conversation_id,
+            session_id=guest_session.session_id,
+        ))
+        assert acknowledgement.status == QAStatus.SUCCESS
+        lookup.assert_not_awaited()
 
 
 

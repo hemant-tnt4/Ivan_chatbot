@@ -121,7 +121,11 @@ def test_direct_appointment_api_routes_are_registered():
         "/api/v1/appointments/availability",
         "/api/v1/appointments/book",
         "/api/v1/appointments/reschedule",
-        "/api/v1/appointments/cancel"
+        "/api/v1/appointments/cancel",
+        "/api/v1/verification/email/send",
+        "/api/v1/verification/email/resend",
+        "/api/v1/verification/email/verify",
+        "/api/v1/verification/status",
     } <= route_paths
 
 

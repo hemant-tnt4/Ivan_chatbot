@@ -791,7 +791,7 @@ class AppointmentBookingService:
 
         if self.EXPLICIT_CONTACT_REQUEST_PATTERN.search(user_message):
             return (
-                f"You can reach Nav directly by email at **{self.NAV_DIRECT_EMAIL}** or connect with him on LinkedIn at [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/).",
+                f"You can reach Nav directly by email at **{self.NAV_DIRECT_EMAIL}** or connect with him on LinkedIn at [LinkedIn](https://www.linkedin.com/in/navthethi/).",
                 {"state": "direct_email_provided"}
             )
 

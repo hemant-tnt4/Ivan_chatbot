@@ -268,8 +268,7 @@ def test_test_a_profile_overview_prompt_and_structure(prompt_builder):
         "You can explore his verified work and official online presence through the following platforms:\n"
         "- **Website:** [navthethi.com](https://www.navthethi.com/)\n"
         "- **YouTube:** [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow)\n"
-        "- **Link Hub:** [go.navthethi.com](https://go.navthethi.com/)\n"
-        "- **LinkedIn:** [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/)"
+        "- **LinkedIn:** [LinkedIn](https://www.linkedin.com/in/navthethi/)"
     )
 
     paragraphs = [p.strip() for p in sample_response.split("\n\n") if p.strip()]
@@ -342,8 +341,7 @@ def test_test_e_link_integrity_and_rendering():
     sample_profile_links = [
         "- **Website:** [navthethi.com](https://www.navthethi.com/)",
         "- **YouTube:** [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow)",
-        "- **Link Hub:** [go.navthethi.com](https://go.navthethi.com/)",
-        "- **LinkedIn:** [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/)"
+        "- **LinkedIn:** [LinkedIn](https://www.linkedin.com/in/navthethi/)"
     ]
 
     import re

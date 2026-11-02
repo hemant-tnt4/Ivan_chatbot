@@ -12,6 +12,9 @@ const CONFIG = {
 let conversationId = null;
 let sessionId = null;
 let isRequestPending = false;
+// Keep verification codes out of the streaming URL query string. This changes
+// transport only; the backend still decides whether a chat message is an OTP.
+const SIX_DIGIT_CODE_PATTERN = /\b\d{6}\b/;
 
 // DOM elements
 const messageInput = document.getElementById('messageInput');
@@ -75,6 +78,9 @@ async function sendMessage() {
     const contactId = getContactId();
 
     try {
+        if (SIX_DIGIT_CODE_PATTERN.test(message)) {
+            throw new Error('Code-like chat message uses the POST transport');
+        }
         // Construct streaming query parameters
         const params = new URLSearchParams({ question: message });
         if (conversationId) params.append('conversation_id', conversationId);

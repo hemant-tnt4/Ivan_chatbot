@@ -407,3 +407,218 @@ def test_prompt_builder_includes_first_user_question_anchor(prompt_builder):
     assert "CONVERSATION OPENING (FIRST USER QUESTION):" in user_content
     assert "is nav has doing work on ai agents and automations" in user_content
 
+
+
+def test_assessment_recommendation_requires_strong_semantic_relevance(prompt_builder):
+    request=ResponseGenerationRequest(current_user_message="We've been exploring AI adoption across our business, but our maturity is unclear.", intent_result=IntentResult(intent_type=IntentType.CONVERSATIONAL, query="contextual need", assessment_relevance="strong"))
+    prompt_text="\n".join(message.content for message in prompt_builder.build(request))
+    assert "ASSESSMENT RECOMMENDATION GUIDANCE (RELEVANT BUSINESS NEED DETECTED)" in prompt_text
+    assert "https://nav.ac/dma7t" in prompt_text
+
+
+def test_potential_assessment_relevance_prompts_discovery_without_link(prompt_builder):
+    request=ResponseGenerationRequest(current_user_message="We are experimenting with AI in a few teams.", intent_result=IntentResult(intent_type=IntentType.CONVERSATIONAL, query="AI experiments", assessment_relevance="potential"))
+    prompt_text="\n".join(message.content for message in prompt_builder.build(request))
+    assert "ASSESSMENT DISCOVERY GUIDANCE (POTENTIAL RELEVANCE)" in prompt_text
+    assert "Do not recommend or link the assessment yet." in prompt_text
+
+
+def test_no_assessment_relevance_does_not_create_recommendation(prompt_builder):
+    request=ResponseGenerationRequest(current_user_message="How does transformer attention work?", intent_result=IntentResult(intent_type=IntentType.INFORMATIONAL, query="transformer attention", assessment_relevance="none"))
+    prompt_text="\n".join(message.content for message in prompt_builder.build(request))
+    assert "ASSESSMENT RECOMMENDATION GUIDANCE (RELEVANT BUSINESS NEED DETECTED)" not in prompt_text
+    assert "ASSESSMENT DISCOVERY GUIDANCE (POTENTIAL RELEVANCE)" not in prompt_text
+
+
+def test_format_retrieved_evidence_includes_episode_title_from_title(prompt_builder):
+    """Verify that evidence with a title exposes Episode Title and preserves URL."""
+    evidence = RetrievedEvidence(
+        chunk_id="chunk-ep-20",
+        document_id="doc-podcasts",
+        document_name="Podcasts.md",
+        content="Discussion on leadership, inner alignment, overcoming fear, and building trust.",
+        section="Episode 20",
+        heading_path="Podcasts > Episode 20",
+        source_type="PODCAST",
+        scope_type="shared",
+        token_count=100,
+        similarity_score=0.95,
+        metadata={
+            "content_kind": "podcast_episode",
+            "episode_number": 20,
+            "title": "Leadership and Inner Alignment: Overcoming Fear and Building Trust",
+            "watch_url": "https://www.youtube.com/watch?v=Uv8jrBfEzMc",
+            "guest_name": "Scott Berg",
+            "show_name": "Cracking the Maturity Code with Nav Thethi",
+        }
+    )
+    request = ResponseGenerationRequest(
+        current_user_message="Tell me about Episode 20",
+        retrieved_evidence=[evidence]
+    )
+    messages = prompt_builder.build(request)
+    user_content = messages[-1].content
+
+    assert "Episode Title: Leadership and Inner Alignment: Overcoming Fear and Building Trust" in user_content
+    assert "Episode Number: 20" in user_content
+    assert "Guest: Scott Berg" in user_content
+    assert "Canonical URL: https://www.youtube.com/watch?v=Uv8jrBfEzMc" in user_content
+
+
+def test_format_retrieved_evidence_falls_back_to_episode_title(prompt_builder):
+    """Verify fallback from title to episode_title when title is missing or empty."""
+    evidence = RetrievedEvidence(
+        chunk_id="chunk-ep-27",
+        document_id="doc-podcasts",
+        document_name="Podcasts.md",
+        content="Gary Lyng discusses why AI model collapse is the ultimate enterprise GTM risk.",
+        section="Episode 27",
+        heading_path="Podcasts > Episode 27",
+        source_type="PODCAST",
+        scope_type="shared",
+        token_count=100,
+        similarity_score=0.95,
+        metadata={
+            "content_kind": "podcast_episode",
+            "episode_number": 27,
+            "title": "",
+            "episode_title": "Why AI Model Collapse Is the Ultimate Enterprise GTM Risk",
+            "canonical_url": "https://www.youtube.com/watch?v=FrhkVtVsGK0",
+        }
+    )
+    request = ResponseGenerationRequest(
+        current_user_message="Tell me about Episode 27",
+        retrieved_evidence=[evidence]
+    )
+    messages = prompt_builder.build(request)
+    user_content = messages[-1].content
+
+    assert "Episode Title: Why AI Model Collapse Is the Ultimate Enterprise GTM Risk" in user_content
+    assert "Episode Number: 27" in user_content
+    assert "Canonical URL: https://www.youtube.com/watch?v=FrhkVtVsGK0" in user_content
+
+
+def test_format_retrieved_evidence_prefers_title_over_episode_title(prompt_builder):
+    """Verify title is preferred when both title and episode_title are present."""
+    evidence = RetrievedEvidence(
+        chunk_id="chunk-ep-1",
+        document_id="doc-podcasts",
+        document_name="Podcasts.md",
+        content="Content of episode 1",
+        section="Episode 1",
+        source_type="PODCAST",
+        scope_type="shared",
+        token_count=100,
+        similarity_score=0.95,
+        metadata={
+            "content_kind": "podcast_episode",
+            "episode_number": 1,
+            "title": "Preferred Episode Title",
+            "episode_title": "Fallback Episode Title",
+        }
+    )
+    request = ResponseGenerationRequest(
+        current_user_message="Episode 1",
+        retrieved_evidence=[evidence]
+    )
+    messages = prompt_builder.build(request)
+    user_content = messages[-1].content
+
+    assert "Episode Title: Preferred Episode Title" in user_content
+    assert "Fallback Episode Title" not in user_content
+
+
+def test_format_retrieved_evidence_handles_missing_or_empty_title(prompt_builder):
+    """Verify that missing or empty title omits Episode Title while preserving other fields."""
+    evidence = RetrievedEvidence(
+        chunk_id="chunk-ep-empty",
+        document_id="doc-podcasts",
+        document_name="Podcasts.md",
+        content="Content with no title",
+        section="Episode 5",
+        source_type="PODCAST",
+        scope_type="shared",
+        token_count=100,
+        similarity_score=0.95,
+        metadata={
+            "content_kind": "podcast_episode",
+            "episode_number": 5,
+            "title": "   ",
+            "episode_title": "",
+            "watch_url": "https://www.youtube.com/watch?v=empty",
+        }
+    )
+    request = ResponseGenerationRequest(
+        current_user_message="Episode 5",
+        retrieved_evidence=[evidence]
+    )
+    messages = prompt_builder.build(request)
+    user_content = messages[-1].content
+
+    assert "Episode Title:" not in user_content
+    assert "Episode Number: 5" in user_content
+    assert "Canonical URL: https://www.youtube.com/watch?v=empty" in user_content
+
+
+def test_format_retrieved_evidence_preserves_non_podcast_evidence(prompt_builder):
+    """Verify that non-podcast evidence (e.g. blog post) does not get an Episode Title field."""
+    evidence = RetrievedEvidence(
+        chunk_id="chunk-blog-1",
+        document_id="doc-blog",
+        document_name="Website.md",
+        content="Analysis of enterprise transformation.",
+        section="Blog",
+        source_type="ARTICLE",
+        scope_type="shared",
+        token_count=100,
+        similarity_score=0.95,
+        metadata={
+            "content_kind": "blog_post",
+            "title": "Beyond Transformation Theater: Exposing the Silent P&L Value Leaks in the Post-AI Enterprise",
+            "publication_date": "2026-06-08",
+            "canonical_url": "https://www.navthethi.com/blog/2026/06/beyond-transformation-theater.html",
+        }
+    )
+    request = ResponseGenerationRequest(
+        current_user_message="What is the latest blog post?",
+        retrieved_evidence=[evidence]
+    )
+    messages = prompt_builder.build(request)
+    user_content = messages[-1].content
+
+    assert "Episode Title:" not in user_content
+    assert "Content Kind: blog_post" in user_content
+    assert "Publication Date: 2026-06-08" in user_content
+    assert "Canonical URL: https://www.navthethi.com/blog/2026/06/beyond-transformation-theater.html" in user_content
+
+
+def test_format_retrieved_evidence_does_not_duplicate_event_title(prompt_builder):
+    """Verify that event evidence with event_title does not duplicate as Episode Title."""
+    evidence = RetrievedEvidence(
+        chunk_id="chunk-event-1",
+        document_id="doc-webinar",
+        document_name="Website.md",
+        content="Executive session recording.",
+        section="Webinars",
+        source_type="EVENT",
+        scope_type="shared",
+        token_count=100,
+        similarity_score=0.95,
+        metadata={
+            "content_kind": "webinar",
+            "event_title": "The State of Strategic Maturity Audit",
+            "title": "The State of Strategic Maturity Audit",
+            "event_date": "2026-06-22",
+            "recording_url": "https://www.youtube.com/watch?v=B68lSxKSR8o",
+        }
+    )
+    request = ResponseGenerationRequest(
+        current_user_message="Tell me about the June 22 webinar",
+        retrieved_evidence=[evidence]
+    )
+    messages = prompt_builder.build(request)
+    user_content = messages[-1].content
+
+    assert "Event Title: The State of Strategic Maturity Audit" in user_content
+    assert "Episode Title:" not in user_content
+    assert "Recording URL: https://www.youtube.com/watch?v=B68lSxKSR8o" in user_content

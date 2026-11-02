@@ -348,7 +348,7 @@ def test_routing_for_podcast_and_blog_queries():
 
 def test_clickable_links_markdown_format():
     """Verify that generated episode links follow [Anchor](https://...) format."""
-    ep27_link = "[Watch Episode 27 on YouTube](https://www.youtube.com/watch?v=FrhkVtVsGK0&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)"
+    ep27_link = "[Why AI Model Collapse Is the Ultimate Enterprise GTM Risk](https://www.youtube.com/watch?v=FrhkVtVsGK0&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)"
     assert re.match(r'\[([^\]]+)\]\((https?://[^\)]+)\)', ep27_link)
     
     blog_link = "[Beyond Transformation Theater: Exposing the Silent P&L Value Leaks in the Post-AI Enterprise](https://www.navthethi.com/blog/2026/06/beyond-transformation-theater-exposing-the-silent-profit-and-loss-value-leaks-in-the-post-ai-enterprise.html)"

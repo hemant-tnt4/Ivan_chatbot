@@ -66,16 +66,6 @@ OFFICIAL_SEED_REGISTRY: List[Dict[str, Any]] = [
         "is_seed": True,
     },
     {
-        "url": "https://go.navthethi.com",
-        "name": "Nav Thethi Link Hub",
-        "type": "link_hub",
-        "target_filename": "Website.md",
-        "knowledge_base": "Website Export",
-        "max_depth": 1,
-        "max_pages": 10,
-        "is_seed": True,
-    },
-    {
         "url": "https://www.navthethi.com/blog",
         "name": "Nav Thethi Blog Archive",
         "type": "blog_archive",

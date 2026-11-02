@@ -865,7 +865,7 @@ class IntentAnalyzer:
         context_section = ""
         if input_data.recent_context:
             context_section += "\nRecent Conversation:\n"
-            for msg in input_data.recent_context[-3:]:  # Last 3 messages
+            for msg in input_data.recent_context[-6:]:  # Recent context for cumulative intent
                 role = msg.get("role", "unknown")
                 content = msg.get("content", "")
                 context_section += f"{role}: {content}\n"
@@ -1028,6 +1028,11 @@ class IntentAnalyzer:
             )
             if "entities" not in data:
                 data["entities"] = {}
+
+            if data.get("assessment_relevance") not in {"strong", "potential", "none"}:
+                data["assessment_relevance"] = "none"
+            reason = data.get("assessment_relevance_reason")
+            data["assessment_relevance_reason"] = str(reason)[:240] if reason else None
 
             # Validate confidence range
             data["confidence"] = max(0.0, min(1.0, float(data["confidence"])))

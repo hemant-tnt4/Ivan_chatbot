@@ -38,28 +38,6 @@ class ResponsePromptBuilder:
     - Everything else = data/context
     """
 
-    # First-person business situations where the SMAF assessment is a relevant next step
-    # (AI readiness, maturity baseline, leadership misalignment, unclear gaps,
-    # investment priorities, request for a practical assessment tool).
-    ASSESSMENT_NEED_PATTERN = re.compile(
-        r"\b(?:ai|digital|data|business|organi[sz]ational|company|strategic)\s+(?:readiness|maturity)\b|"
-        r"\b(?:are|is|how)\s+(?:we|our\s+(?:business|company|organi[sz]ation|team))\s+ready\b|"
-        r"\b(?:my|our|the)\s+(?:business|company|organi[sz]ation|team)\s+(?:is\s+|really\s+)*ready\b|"
-        r"\b(?:not\s+sure|unsure|uncertain|unclear|no\s+idea|don'?t\s+know)\b.{0,80}\b(?:ready|readiness|where\s+(?:to\s+start|we\s+stand)|prioriti[sz]|invest|weak|gaps?)\b|"
-        r"\b(?:leadership|leaders|executives?|c-?suite|management|board|stakeholders)\b.{0,80}\b(?:not\s+aligned|misaligned|disagree\w*|different\s+(?:views|priorities|pages?)|alignment)\b|"
-        r"\bmisalign\w*\b|"
-        r"\b(?:identify|find|spot|understand|know|see)\b.{0,50}\b(?:gaps?|weakness(?:es)?|blind\s+spots?|where\s+we\s+stand|starting\s+point|baseline|governance\s+gaps?|capability\s+gaps?)\b|"
-        r"\b(?:governance\s+gaps?|capability\s+gaps?|organi[sz]ational\s+preparedness)\b|"
-        r"\b(?:where|what)\b.{0,40}\b(?:to\s+)?(?:invest|prioriti[sz]e)\b|"
-        r"\b(?:prioriti[sz]e\s+(?:ai\s+)?initiatives\s+based\s+on\s+readiness|maturity-based\s+roadmap|readiness\s+roadmap|structured\s+roadmap)\b|"
-        r"\b(?:investing\s+(?:in\s+ai\s+)?without\s+understanding|risk\s+of\s+investing)\b|"
-        r"\b(?:tool|framework|method|way|checklist)\b.{0,50}\b(?:assess|measure|benchmark|evaluate|baseline|diagnose)\w*\b|"
-        r"\b(?:assess|measure|benchmark|evaluate|baseline|diagnose)\w*\b.{0,50}\b(?:our|my)\s+(?:maturity|readiness|capabilit\w+|organi[sz]ation|company|business)\b|"
-        r"\b(?:how\s+(?:should|can|do|would)\s+(?:we|i)\s+(?:assess|gauge|measure))\b|"
-        r"\b(?:whether|if)\s+(?:we(?:'re|\s+are)|i(?:'m|\s+am))\s+ready\b|"
-        r"\bready\s+(?:to|for)\s+(?:scale|scaling|adopt|adopting|implement|implementing)\b",
-        re.IGNORECASE,
-    )
     ASSESSMENT_OBJECTION_PATTERN = re.compile(
         r"\b(?:don't|do not|doubt|not sure|won't|will not|no need for|against|skip)\s+.*(?:assessment|smaf|evaluat)\b|"
         r"\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment)\b",
@@ -200,7 +178,7 @@ class ResponsePromptBuilder:
             "  * Missing Personal Results ('What did our assessment reveal?'): If no completed assessment is on file, state clearly that no completed report is on file for them without confusing missing personal results with general framework availability, and provide https://nav.ac/dma7t.\n"
             "  * Implicit Business Problems: When a user describes an organizational or business problem (e.g., manual work, data underutilization, inconsistent CX, tech investment without business yield, scaling bottlenecks):\n"
             "    1. Acknowledge the core business concern and offer a relevant initial insight into what may need examination (e.g. process maturity, system integration, governance, or organizational readiness).\n"
-            "    2. Proactively connect the problem to the Strategic Maturity Assessment Framework (SMAF) when an organizational baseline across technology, data, customer experience, talent, and leadership would help establish their starting point. The user does not need to mention the word 'assessment'.\n"
+            "    2. Follow the semantic assessment_relevance classification: recommend only for strong relevance; for potential relevance ask one focused discovery question without a link; for none do not introduce it. AI terminology alone is not sufficient.\n"
             "    3. When you recommend SMAF, make it actionable: explain why completing the Strategic Maturity Assessment fits THIS user's situation, and include the verified link https://nav.ac/dma7t as an optional next step. Never name SMAF as a recommendation without the link, unless the link was already shared in the immediately preceding assistant turn.\n"
             "    4. Give useful guidance first; the recommendation supplements the advice and never replaces it. Do not hard-sell.\n"
             "  * Assessment Objection ('I don't think an assessment will help'): Respect the objection immediately, acknowledge their view, and continue helpfully advising on their business problem without repeatedly promoting the assessment.\n"
@@ -232,7 +210,7 @@ class ResponsePromptBuilder:
             "- Profile & Exploratory Overview Structure: When the user asks who Nav Thethi is, asks about his background, or requests an overview of his work: "
             "provide a concise professional introduction describing his role as founder of TNT4 Inc., creator of The MATURITY Code™ and SMAF 5×5, and his strategic advisory expertise. "
             "When verified official links are available in retrieved evidence, present his official online presence in a separate section or paragraph followed by a readable bulleted list of relevant official platforms "
-            "using bold labels and descriptive clickable Markdown links (e.g. - **Website:** [navthethi.com](https://www.navthethi.com/) or [Nav Thethi's official website](https://www.navthethi.com/), - **YouTube:** [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow), - **Link Hub:** [go.navthethi.com](https://go.navthethi.com/), - **LinkedIn:** [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/)). "
+            "using bold labels and descriptive clickable Markdown links (e.g. - **Website:** [navthethi.com](https://www.navthethi.com/) or [Nav Thethi's official website](https://www.navthethi.com/), - **YouTube:** [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow), - **LinkedIn:** [LinkedIn](https://www.linkedin.com/in/navthethi/)). "
             "Do not collapse multiple distinct links into an unbroken prose paragraph. "
             "Avoid re-listing all links on subsequent conversational follow-up turns unless specifically requested.\n"
             "- Progressive Exploration Depth: When the user asks a broad exploratory question such as 'Help me explore Nav Thethi', 'Tell me about Nav', "
@@ -453,7 +431,7 @@ class ResponsePromptBuilder:
         is_kb_filter_smaf = bool(
             request.routing_decision and request.routing_decision.knowledge_base_filters and "SMAF Framework" in request.routing_decision.knowledge_base_filters
         )
-        has_assessment_need = bool(self.ASSESSMENT_NEED_PATTERN.search(request.current_user_message or ""))
+        has_assessment_need = bool(request.intent_result and request.intent_result.assessment_relevance == "strong")
         is_smaf_context = is_intent_assessment or is_kb_filter_smaf or has_assessment_need or bool(re.search(
             r"\b(?:smaf|strategic\s+maturity|assessment|the\s+assessment)\b|"
             r"\b(?:where|how)\s+(?:can|do|to)\s+(?:i|we|one|someone)?\s*(?:take|fill|complete|access|find|start|do)\s+(?:the\s+)?(?:assessment|smaf)\b|"
@@ -593,6 +571,12 @@ class ResponsePromptBuilder:
                     "- Do not hard-sell, and do not recommend it if the user is only asking a general informational question."
                 )
 
+        if request.intent_result and request.intent_result.assessment_relevance == "potential" and not is_assessment_objection and not is_direct_assessment_query:
+            parts.append(
+                "ASSESSMENT DISCOVERY GUIDANCE (POTENTIAL RELEVANCE):\n"
+                "The conversation suggests a possible organizational maturity concern, but the value of a formal assessment is not yet established. Answer the user's current request and ask at most one focused discovery question that clarifies the business objective. Do not recommend or link the assessment yet."
+            )
+
         # Current User Message
         parts.append(f"\nCURRENT USER MESSAGE:\n{request.current_user_message}")
         parts.append(
@@ -604,7 +588,7 @@ class ResponsePromptBuilder:
             "PROGRESSIVE PERSONA DISCLOSURE & CONTINUITY GUIDELINE:\n"
             "- Once Ivan's identity is established in the conversation, do NOT repeat your digital-twin self-introduction ('I am Ivan, the digital twin...').\n"
             "- When asked who Nav Thethi is, whose digital twin you are, or about Nav's background: explain Nav Thethi directly (his role as founder of TNT4 Inc., creator of The MATURITY Code™ and SMAF 5×5, focus on diagnosing the AI Yield Crisis and converting spend into P&L yield). "
-            "When verified official links are in retrieved evidence, introduce his verified online presence in a separate paragraph or section followed by a readable bulleted list of verified links (- **Website:** ..., - **YouTube:** ..., - **Link Hub:** ..., - **LinkedIn:** ...). Do not collapse distinct links into unbroken prose.\n"
+            "When verified official links are in retrieved evidence, introduce his verified online presence in a separate paragraph or section followed by a readable bulleted list of verified links (- **Website:** ..., - **YouTube:** ..., - **LinkedIn:** ...). Do not collapse distinct links into unbroken prose.\n"
             "- When asked to explore Nav Thethi ('Help me explore Nav Thethi'): move beyond brief summaries; provide a substantive, organized overview (using headings and bullets) of his verified frameworks, governance principles (Veto Protocol), and media (The Nav Thethi Show). Do not compress into 25 words.\n"
             "- On follow-up questions ('Tell me more about his approach to AI maturity'): build on earlier turns without restarting Nav's biography or repeating definitions or links verbatim."
         )
@@ -612,16 +596,20 @@ class ResponsePromptBuilder:
         # Check if user mentioned a prior topic or if there is a known meeting reason
         prior_topic = None
         if request.conversation_context and getattr(request.conversation_context, "metadata", None):
-            prior_topic = request.conversation_context.metadata.get("normalized_meeting_reason")
+            cand = request.conversation_context.metadata.get("normalized_meeting_reason")
+            if cand and not AppointmentBookingService.is_factual_media_lookup(cand):
+                prior_topic = cand
         if not prior_topic and request.user_memory and isinstance(request.user_memory, dict):
-            prior_topic = request.user_memory.get("normalized_meeting_reason") or request.user_memory.get("issue")
+            cand = request.user_memory.get("normalized_meeting_reason") or request.user_memory.get("issue")
+            if cand and not AppointmentBookingService.is_factual_media_lookup(cand):
+                prior_topic = cand
         if not prior_topic and request.conversation_context and getattr(request.conversation_context, "recent_messages", None):
             for msg in reversed(request.conversation_context.recent_messages):
                 if getattr(msg, "role", None) in (MessageRole.USER, "user", "User"):
                     issue = AppointmentBookingService.extract_issue_from_user_message(getattr(msg, "content", ""))
                     if issue:
                         norm = AppointmentBookingService.normalize_meeting_reason(issue)
-                        if norm and not AppointmentBookingService.is_pure_contact_request(norm):
+                        if norm and not AppointmentBookingService.is_pure_contact_request(norm) and not AppointmentBookingService.is_factual_media_lookup(norm):
                             prior_topic = norm
                             break
 
@@ -641,7 +629,9 @@ class ResponsePromptBuilder:
         if user_budget:
             context_items.append(f"Budget: {user_budget}")
         if prior_topic or user_obj:
-            context_items.append(f"Original Objective / Focus: {prior_topic or user_obj}")
+            obj_to_use = prior_topic or user_obj
+            if not AppointmentBookingService.is_factual_media_lookup(obj_to_use):
+                context_items.append(f"Original Objective / Focus: {obj_to_use}")
         if user_dept:
             context_items.append(f"Priority Area: {user_dept}")
 
@@ -963,19 +953,68 @@ class ResponsePromptBuilder:
                     parts.append(f"Recording URL: {ev.metadata.get('recording_url')}")
                 if ev.metadata.get("pricing_status"):
                     parts.append(f"Pricing: {ev.metadata.get('pricing_status')}")
-                url = ev.metadata.get("canonical_url") or ev.metadata.get("watch_url") or ev.metadata.get("source_url")
-                if url:
-                    parts.append(f"Canonical URL: {url}")
+                watch_url = ev.metadata.get("watch_url")
+                if watch_url:
+                    parts.append(f"Watch URL: {watch_url}")
+
+                canonical_url = (
+                    ev.metadata.get("canonical_url")
+                    or ev.metadata.get("watch_url")
+                    or ev.metadata.get("source_url")
+                    or (ev.metadata.get("source") if str(ev.metadata.get("source", "")).startswith("http") else None)
+                )
+                if canonical_url:
+                    parts.append(f"Canonical URL: {canonical_url}")
                 if ev.metadata.get("guest_name"):
                     parts.append(f"Guest: {ev.metadata.get('guest_name')}")
                 if ev.metadata.get("episode_number"):
                     parts.append(f"Episode Number: {ev.metadata.get('episode_number')}")
+                title_val = ev.metadata.get("title")
+                if not (isinstance(title_val, str) and title_val.strip()):
+                    title_val = ev.metadata.get("episode_title")
+                if isinstance(title_val, str) and title_val.strip():
+                    clean_title = title_val.strip()
+                    is_event = bool(ev.metadata.get("event_title"))
+                    content_kind = ev.metadata.get("content_kind")
+                    is_non_podcast_kind = content_kind in (
+                        "blog_post",
+                        "column",
+                        "press_release",
+                        "media_recognition",
+                        "assessment_tool",
+                        "webinar",
+                    )
+                    if not is_event and not is_non_podcast_kind:
+                        parts.append(f"Episode Title: {clean_title}")
                 if ev.metadata.get("show_name"):
                     parts.append(f"Show / Channel: {ev.metadata.get('show_name')}")
                 elif ev.metadata.get("channel_title"):
                     parts.append(f"Show / Channel: {ev.metadata.get('channel_title')}")
             
-            parts.append(f"Content: {ev.content}")
+            # Remove generic preformatted Markdown episode links from podcast/video evidence
+            content_to_render = ev.content
+            content_kind = ev.metadata.get("content_kind") if ev.metadata else None
+            is_podcast_evidence = (
+                content_kind in ("podcast_episode", "podcast", "video_episode")
+                or bool(ev.metadata.get("episode_number") if ev.metadata else None)
+                or bool(ev.metadata.get("show_name") if ev.metadata else None)
+                or (ev.document_name and "podcast" in ev.document_name.lower())
+            )
+            if is_podcast_evidence and content_to_render:
+                content_to_render = re.sub(
+                    r'\[(?:Watch\s+)?(?:the\s+)?(?:full\s+)?(?:Episode|Podcast|Video)\s*(?:\d+)?(?:\s+on\s+YouTube)?\]\((https?://[^\s)]+)\)',
+                    r'\1',
+                    content_to_render,
+                    flags=re.IGNORECASE
+                )
+                content_to_render = re.sub(
+                    r'\[Watch\s+on\s+YouTube\]\((https?://[^\s)]+)\)',
+                    r'\1',
+                    content_to_render,
+                    flags=re.IGNORECASE
+                )
+
+            parts.append(f"Content: {content_to_render}")
             parts.append("")
         
         return "\n".join(parts)

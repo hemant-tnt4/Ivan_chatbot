@@ -24,7 +24,9 @@ from app.conversation.guest_sessions import hash_session_token
 from app.db.models import (
     AppointmentModel,
     ConversationModel,
+    EmailOTPVerificationModel,
     GuestSessionModel,
+    UserMemoryModel,
 )
 
 
@@ -96,6 +98,61 @@ def _db_result(booking=None, conversation=None):
     return result
 
 
+def _configure_booking_session(
+    session,
+    booking,
+    *,
+    session_id="test-session",
+    email_verified=True,
+    conv_metadata=None,
+):
+    """Return model-appropriate rows, including a matching persisted email proof."""
+    verification = EmailOTPVerificationModel(
+        id=uuid4(),
+        booking_id=booking.id,
+        session_hash=hash_session_token(session_id),
+        email=booking.email.lower(),
+        otp_hash="consumed",
+        otp_salt="consumed",
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+        attempts=1,
+        verified_at=datetime.now(timezone.utc),
+    )
+
+    def execute(statement, *_args, **_kwargs):
+        entity = statement.column_descriptions[0].get("entity")
+        result = MagicMock()
+        if entity is AppointmentModel:
+            result.scalar_one_or_none.return_value = booking
+            result.scalars.return_value.first.return_value = booking
+        elif entity is EmailOTPVerificationModel:
+            result.scalar_one_or_none.return_value = verification.id if email_verified else None
+        else:
+            # Includes UserMemoryModel; return no memory row instead of an AppointmentModel.
+            result.scalar_one_or_none.return_value = None
+            result.scalars.return_value.all.return_value = []
+        return result
+
+    def get(model, _key):
+        if model is ConversationModel:
+            return SimpleNamespace(
+                id=booking.conversation_id,
+                session_id=session_id,
+                owner_session_hash=hash_session_token(session_id),
+                conv_metadata=conv_metadata or {},
+            )
+        if model is GuestSessionModel:
+            return SimpleNamespace(
+                token_hash=hash_session_token(session_id),
+                expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+            )
+        return None
+
+    session.execute.side_effect = execute
+    session.get.side_effect = get
+    session.add = MagicMock()
+
+
 @pytest.mark.asyncio
 async def test_slot_selection_parses_ordinal_first():
     service = AppointmentBookingService(AsyncMock(), calendar_provider=FakeCalendar())
@@ -160,19 +217,7 @@ async def test_handle_slot_selection_books_first_slot():
     slot_end = slot_start + timedelta(minutes=30)
 
     session = AsyncMock()
-    session.execute.return_value = _db_result(booking=booking)
-    session.get.side_effect = lambda model, _key: (
-        SimpleNamespace(
-            id=booking.conversation_id,
-            session_id="test-session",
-            owner_session_hash=hash_session_token("test-session")
-        )
-        if model is ConversationModel
-        else SimpleNamespace(
-            token_hash=hash_session_token("test-session"),
-            expires_at=datetime.now(timezone.utc) + timedelta(days=1)
-        )
-    )
+    _configure_booking_session(session, booking)
 
     calendar = FakeCalendar()
     service = AppointmentBookingService(session, calendar_provider=calendar)
@@ -212,19 +257,7 @@ async def test_handle_slot_selection_books_second_slot():
     slot_end = slot_start + timedelta(minutes=30)
 
     session = AsyncMock()
-    session.execute.return_value = _db_result(booking=booking)
-    session.get.side_effect = lambda model, _key: (
-        SimpleNamespace(
-            id=booking.conversation_id,
-            session_id="test-session",
-            owner_session_hash=hash_session_token("test-session")
-        )
-        if model is ConversationModel
-        else SimpleNamespace(
-            token_hash=hash_session_token("test-session"),
-            expires_at=datetime.now(timezone.utc) + timedelta(days=1)
-        )
-    )
+    _configure_booking_session(session, booking)
 
     calendar = FakeCalendar()
     service = AppointmentBookingService(session, calendar_provider=calendar)
@@ -265,20 +298,6 @@ async def test_handle_slot_selection_rejects_invalid_index():
     slot_end = slot_start + timedelta(minutes=30)
 
     session = AsyncMock()
-    session.execute.return_value = _db_result(booking=booking)
-    session.get.side_effect = lambda model, _key: (
-        SimpleNamespace(
-            id=booking.conversation_id,
-            session_id="test-session",
-            owner_session_hash=hash_session_token("test-session")
-        )
-        if model is ConversationModel
-        else SimpleNamespace(
-            token_hash=hash_session_token("test-session"),
-            expires_at=datetime.now(timezone.utc) + timedelta(days=1)
-        )
-    )
-
     calendar = FakeCalendar()
     service = AppointmentBookingService(session, calendar_provider=calendar)
 
@@ -316,24 +335,11 @@ async def test_handle_slot_selection_returns_fresh_availability_on_conflict():
     slot_end = slot_start + timedelta(minutes=30)
 
     session = AsyncMock()
-    session.execute.return_value = _db_result(booking=booking)
-    session.get.side_effect = lambda model, _key: (
-        SimpleNamespace(
-            id=booking.conversation_id,
-            session_id="test-session",
-            owner_session_hash=hash_session_token("test-session")
-        )
-        if model is ConversationModel
-        else SimpleNamespace(
-            token_hash=hash_session_token("test-session"),
-            expires_at=datetime.now(timezone.utc) + timedelta(days=1)
-        )
-    )
-
     calendar = FakeCalendar(
         "Asia/Kolkata",
         busy_periods=[(slot_start, slot_end)]  # First slot is now busy
     )
+    _configure_booking_session(session, booking)
     service = AppointmentBookingService(session, calendar_provider=calendar)
 
     # Don't mock get_availability - let it calculate real availability
@@ -579,9 +585,236 @@ async def test_scenario_d_off_topic_message_during_booking_preserves_workflow():
     assert metadata["missing_fields"] == ["email", "company_name", "phone"]
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "okay",
+        "sure",
+        "yes please",
+        "let's proceed",
+        "sounds good",
+        "that works for me",
+        "okay, let's proceed",
+    ],
+)
+def test_is_availability_confirmation_accepts_clear_affirmatives(message):
+    """Common affirmative replies should be treated as confirmation when all details are already collected."""
+    assert AppointmentBookingService.is_availability_confirmation_message(message)
+
+
+@pytest.mark.parametrize("message", ["not yet", "maybe", "yes, but I have a question"])
+def test_is_availability_confirmation_rejects_non_confirmation_responses(message):
+    assert not AppointmentBookingService.is_availability_confirmation_message(message)
+
+
+def _availability_confirmation_context():
+    return {
+        "booking_confirmation_state": "PENDING_AVAILABILITY_CONFIRMATION",
+        "pending_appointment_offer": {
+            "topic": "AI strategy",
+            "purpose": "availability_confirmation",
+        },
+        "awaiting_booking_slot": "availability_confirmation",
+    }
+
+
+def _service_with_availability_mock(booking):
+    session = AsyncMock()
+    session.execute.return_value = _db_result(booking=booking)
+    session.get.return_value = None
+    service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
+    service.get_availability = AsyncMock(
+        return_value=SimpleNamespace(slots=[], timezone="UTC")
+    )
+    return session, service
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message", ["okay", "sure"])
+async def test_handle_chat_turn_pending_availability_confirmation_checks_calendar(message):
+    booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
+    _, service = _service_with_availability_mock(booking)
+
+    reply, metadata = await service.handle_chat_turn(
+        booking.conversation_id,
+        None,
+        message,
+        confirmation_context=_availability_confirmation_context(),
+    )
+
+    assert metadata["state"] == "slots_shown"
+    assert "couldn’t find an open appointment slot" in reply
+    service.get_availability.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_handle_chat_turn_email_request_with_okay_does_not_check_availability():
+    booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
+    _, service = _service_with_availability_mock(booking)
+
+    reply, metadata = await service.handle_chat_turn(
+        booking.conversation_id,
+        None,
+        "What is Nav's email? okay",
+        confirmation_context=_availability_confirmation_context(),
+    )
+
+    assert metadata["state"] == "direct_email_provided"
+    assert AppointmentBookingService.NAV_DIRECT_EMAIL in reply
+    service.get_availability.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_handle_chat_turn_general_explanation_okay_requires_explicit_confirmation():
+    booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
+    _, service = _service_with_availability_mock(booking)
+
+    reply, metadata = await service.handle_chat_turn(
+        booking.conversation_id,
+        None,
+        "okay",
+        confirmation_context={},
+    )
+
+    assert metadata["state"] == "awaiting_availability_confirmation"
+    assert "Would you like me to check" in reply
+    service.get_availability.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ready_for_availability_without_confirmation_context_fails_safe():
+    booking = _booking(state=BookingState.READY_FOR_AVAILABILITY.value)
+    _, service = _service_with_availability_mock(booking)
+
+    reply, metadata = await service.handle_chat_turn(
+        booking.conversation_id,
+        None,
+        "okay",
+    )
+
+    assert metadata["state"] == "awaiting_availability_confirmation"
+    assert "Would you like me to check" in reply
+    assert booking.state == BookingState.COLLECTING_DETAILS.value
+    service.get_availability.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_handle_chat_turn_detail_correction_precedes_pending_confirmation():
+    booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
+    _, service = _service_with_availability_mock(booking)
+
+    reply, metadata = await service.handle_chat_turn(
+        booking.conversation_id,
+        None,
+        "new-address@example.com",
+        confirmation_context=_availability_confirmation_context(),
+    )
+
+    assert booking.email == "new-address@example.com"
+    assert metadata["state"] == "awaiting_availability_confirmation"
+    assert "Would you like me to check" in reply
+    service.get_availability.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_handle_chat_turn_missing_required_fields_and_okay_does_not_check_availability():
+    booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
+    booking.email = None
+    _, service = _service_with_availability_mock(booking)
+
+    result = await service.handle_chat_turn(
+        booking.conversation_id,
+        None,
+        "okay",
+        confirmation_context=_availability_confirmation_context(),
+    )
+
+    assert result is None
+    service.get_availability.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_handle_chat_turn_maybe_during_pending_confirmation_requests_clarification():
+    booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
+    _, service = _service_with_availability_mock(booking)
+
+    reply, metadata = await service.handle_chat_turn(
+        booking.conversation_id,
+        None,
+        "maybe",
+        confirmation_context=_availability_confirmation_context(),
+    )
+
+    assert metadata["state"] == "awaiting_availability_confirmation"
+    assert "Please confirm" in reply
+    service.get_availability.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_handle_chat_turn_not_yet_during_pending_confirmation_does_not_check_availability():
+    booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
+    _, service = _service_with_availability_mock(booking)
+
+    reply, metadata = await service.handle_chat_turn(
+        booking.conversation_id,
+        None,
+        "not yet",
+        confirmation_context=_availability_confirmation_context(),
+    )
+
+    assert metadata["state"] == "awaiting_availability_confirmation"
+    assert "Please confirm" in reply
+    service.get_availability.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_handle_chat_turn_repeated_confirmation_does_not_repeat_availability_lookup():
+    booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
+    _, service = _service_with_availability_mock(booking)
+    context = _availability_confirmation_context()
+
+    first_reply, first_metadata = await service.handle_chat_turn(
+        booking.conversation_id, None, "okay", confirmation_context=context
+    )
+    second_reply, second_metadata = await service.handle_chat_turn(
+        booking.conversation_id, None, "okay", confirmation_context=context
+    )
+
+    assert first_metadata["state"] == "slots_shown"
+    assert second_metadata["state"] == "awaiting_slot_selection"
+    assert "Please select a time" in second_reply
+    service.get_availability.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("message", "expected_state"),
+    [
+        ("Cancel booking", "cancelled"),
+        ("I prefer not to share my personal details", "cancelled_privacy_refusal"),
+    ],
+)
+async def test_handle_chat_turn_confirmation_preserves_cancel_and_privacy_safeguards(
+    message,
+    expected_state,
+):
+    booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
+    _, service = _service_with_availability_mock(booking)
+
+    _, metadata = await service.handle_chat_turn(
+        booking.conversation_id,
+        None,
+        message,
+        confirmation_context=_availability_confirmation_context(),
+    )
+
+    assert metadata["state"] == expected_state
+    service.get_availability.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_scenario_e_phone_verification_gate_blocks_availability():
-    """Scenario E: Availability is directly shown when all 5 details are provided without OTP verification gate."""
+    """A verified email is sufficient for availability; phone OTP is not implemented."""
     booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
     booking.name = "Diana Prince"
     booking.email = "diana@themyscira.org"
@@ -590,29 +823,29 @@ async def test_scenario_e_phone_verification_gate_blocks_availability():
     booking.issue = "Global AI ethics"
 
     session = AsyncMock()
-    session.execute.return_value = _db_result(booking=booking)
-    session.get.side_effect = lambda model, _key: (
-        SimpleNamespace(
-            id=booking.conversation_id,
-            session_id="test-session",
-            owner_session_hash=hash_session_token("test-session"),
-            conv_metadata={}
-        )
-        if model is ConversationModel
-        else SimpleNamespace(
-            token_hash=hash_session_token("test-session"),
-            expires_at=datetime.now(timezone.utc) + timedelta(days=1)
-        )
-    )
+    _configure_booking_session(session, booking)
     calendar = FakeCalendar()
     service = AppointmentBookingService(session, calendar_provider=calendar)
 
 
-    # Provide phone number -> All details collected -> Shows slots directly without OTP gate
+    # Provide phone number -> asks permission to check availability.
     reply, metadata = await service.handle_chat_turn(
         booking.conversation_id,
         None,
         "+14155552671"
+    )
+
+    assert metadata["state"] == "awaiting_availability_confirmation"
+    assert "Would you like me to check" in reply
+    assert metadata.get("phone_verified") is not True
+    assert booking.state == BookingState.COLLECTING_DETAILS.value
+
+    # Only the subsequent affirmative response triggers lookup, without an OTP gate.
+    reply, metadata = await service.handle_chat_turn(
+        booking.conversation_id,
+        None,
+        "okay",
+        confirmation_context=_availability_confirmation_context(),
     )
 
     assert metadata["state"] == "slots_shown"
@@ -624,8 +857,8 @@ async def test_scenario_e_phone_verification_gate_blocks_availability():
 
 @pytest.mark.asyncio
 async def test_scenario_e_ready_for_availability_fetches_and_shows_slots_without_otp():
-    """Scenario E: When booking is ready for availability, real availability is fetched and slots shown without OTP gate."""
-    booking = _booking(state=BookingState.READY_FOR_AVAILABILITY.value)
+    """A verified email permits availability without phone OTP verification."""
+    booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
     booking.name = "Diana Prince"
     booking.email = "diana@themyscira.org"
     booking.company_name = "Themyscira Embassy"
@@ -640,29 +873,21 @@ async def test_scenario_e_ready_for_availability_fetches_and_shows_slots_without
     slot_end = slot_start + timedelta(minutes=30)
 
     session = AsyncMock()
-    session.execute.return_value = _db_result(booking=booking)
-    session.get.side_effect = lambda model, _key: (
-        SimpleNamespace(
-            id=booking.conversation_id,
-            session_id="test-session",
-            owner_session_hash=hash_session_token("test-session"),
-            conv_metadata={"phone_verified": False}
-        )
-        if model is ConversationModel
-        else SimpleNamespace(
-            token_hash=hash_session_token("test-session"),
-            expires_at=datetime.now(timezone.utc) + timedelta(days=1)
-        )
+    _configure_booking_session(
+        session,
+        booking,
+        conv_metadata={"phone_verified": False},
     )
 
     calendar = FakeCalendar()
     service = AppointmentBookingService(session, calendar_provider=calendar)
 
-    # Any ordinary user message triggers availability lookup; phone_verified=False does not block it
+    # Explicit confirmation triggers availability lookup; only persisted email verification is required.
     reply, metadata = await service.handle_chat_turn(
         booking.conversation_id,
         None,
-        "show me available times"
+        "okay",
+        confirmation_context=_availability_confirmation_context(),
     )
 
     assert metadata["state"] == "slots_shown"
@@ -679,24 +904,11 @@ async def test_calendar_error_handled_without_misreporting_as_otp():
     booking.name = "Diana Prince"
     booking.email = "diana@themyscira.org"
     booking.company_name = "Themyscira Embassy"
-    booking.phone = None
+    booking.phone = "+14155552671"
     booking.issue = "Global AI ethics"
 
     session = AsyncMock()
-    session.execute.return_value = _db_result(booking=booking)
-    session.get.side_effect = lambda model, _key: (
-        SimpleNamespace(
-            id=booking.conversation_id,
-            session_id="test-session",
-            owner_session_hash=hash_session_token("test-session"),
-            conv_metadata={}
-        )
-        if model is ConversationModel
-        else SimpleNamespace(
-            token_hash=hash_session_token("test-session"),
-            expires_at=datetime.now(timezone.utc) + timedelta(days=1)
-        )
-    )
+    _configure_booking_session(session, booking)
 
     class FailingCalendar:
         def get_timezone(self):
@@ -709,7 +921,8 @@ async def test_calendar_error_handled_without_misreporting_as_otp():
     reply, metadata = await service.handle_chat_turn(
         booking.conversation_id,
         None,
-        "+14155552671"
+        "okay",
+        confirmation_context=_availability_confirmation_context(),
     )
 
     assert metadata["state"] == "calendar_unavailable"

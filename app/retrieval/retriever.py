@@ -1,4 +1,5 @@
-from typing import List, Optional
+import re
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from sqlalchemy import and_, func, not_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,6 +27,35 @@ from app.retrieval.youtube_service import (
     YouTubeService,
     YouTubeVideoMetadata,
 )
+
+
+def extract_clean_episode_title(metadata: dict, heading_path: Optional[str] = None) -> Optional[str]:
+    """Extract clean published episode title, avoiding generic 'Episode ##' placeholders."""
+    title = metadata.get("title") or metadata.get("episode_title")
+    if title and not re.match(r'^(?:Episode|EP|E)\s*[:#]?\s*\d+$', title.strip(), re.IGNORECASE):
+        clean = re.sub(r'\s*\|\s*(?:E|Episode|EP)\s*[:#]?\s*\d+.*$', '', title, flags=re.IGNORECASE).strip()
+        clean = re.sub(r'^(?:Episode|EP|E)\s*[:#]?\s*\d+\s*[:\-]\s*', '', clean, flags=re.IGNORECASE).strip()
+        if clean:
+            return clean
+
+    if heading_path:
+        clean_hp = re.sub(r'^(?:Podcast Episode Report:\s*|Website Entry\s*\d+:\s*)', '', heading_path, flags=re.IGNORECASE)
+        segments = [s.strip() for s in clean_hp.split(">") if s.strip()]
+        for seg in reversed(segments):
+            if "|" in seg:
+                parts = [p.strip() for p in seg.split("|")]
+                cand = parts[0]
+                cand = re.sub(r'^(?:Episode|EP|E)\s*[:#]?\s*\d+\s*[:\-]\s*', '', cand, flags=re.IGNORECASE).strip()
+                cand = re.sub(r'^(?:Podcast Episode Report:\s*)', '', cand, flags=re.IGNORECASE).strip()
+                if cand and not re.match(r'^(?:Episode|EP|E)\s*[:#]?\s*\d+$', cand, re.IGNORECASE):
+                    return cand
+            m = re.search(r'(?:Episode|EP|E)\s*[:#]?\s*\d+\s*[:\-]\s*([^|>]+)', seg, re.IGNORECASE)
+            if m:
+                cand = m.group(1).strip()
+                if cand and not re.match(r'^(?:Episode|EP|E)\s*[:#]?\s*\d+$', cand, re.IGNORECASE):
+                    return cand
+
+    return title
 
 
 class Retriever:
@@ -59,28 +89,36 @@ class Retriever:
 
         evidence = await self._retrieve_evidence(query, query_embedding)
 
+        retrieval_meta = {
+            "top_k": query.top_k,
+            "scope_used": {
+                "global": query.scope.include_global,
+                "shared": query.scope.include_shared,
+                "persona": query.scope.include_persona,
+                "persona_id": query.scope.persona_id
+            },
+            "source_type_filters": query.source_type_filters,
+            "knowledge_base_filters": query.knowledge_base_filters,
+            "matched_document_names": list(
+                dict.fromkeys(e.document_name for e in evidence)
+            ),
+            "knowledge_base_fallback_used": False,
+            "knowledge_base_fallback_reason": None,
+            "minimum_similarity_score": query.min_score,
+            "reranked": query.rerank
+        }
+
+        for e in evidence:
+            if e.metadata and e.metadata.get("ambiguous_episode_referent"):
+                retrieval_meta["ambiguous_episode_referent"] = True
+                retrieval_meta["ambiguous_episodes"] = e.metadata.get("ambiguous_episodes")
+                break
+
         return RetrievalResult(
             query=query.query_text,
             evidence=evidence,
             total_found=len(evidence),
-            retrieval_metadata={
-                "top_k": query.top_k,
-                "scope_used": {
-                    "global": query.scope.include_global,
-                    "shared": query.scope.include_shared,
-                    "persona": query.scope.include_persona,
-                    "persona_id": query.scope.persona_id
-                },
-                "source_type_filters": query.source_type_filters,
-                "knowledge_base_filters": query.knowledge_base_filters,
-                "matched_document_names": list(
-                    dict.fromkeys(e.document_name for e in evidence)
-                ),
-                "knowledge_base_fallback_used": False,
-                "knowledge_base_fallback_reason": None,
-                "minimum_similarity_score": query.min_score,
-                "reranked": query.rerank
-            }
+            retrieval_metadata=retrieval_meta
         )
 
     async def _retrieve_evidence(
@@ -94,7 +132,14 @@ class Retriever:
         # 1. Exact episode number lookup (e.g. Episode 27, Episode 16, E27)
         ep_evidence = await self._lookup_exact_episode(query.query_text)
         if ep_evidence:
-            authoritative.append(ep_evidence)
+            if isinstance(ep_evidence, list):
+                authoritative.extend(ep_evidence)
+            else:
+                authoritative.append(ep_evidence)
+
+        # If exact episode query resolved to an unverified channel notice, return immediately
+        if ep_evidence and not isinstance(ep_evidence, list) and ep_evidence.metadata.get("unverified_channel"):
+            return [ep_evidence]
 
         # 2. Latest episode lookup (e.g. latest podcast, latest guest, recent show)
         latest_ep = await self._lookup_latest_episode(query.query_text)
@@ -217,6 +262,51 @@ class Retriever:
                 or "Podcasts" in (ve.document_name or "")
                 or "The Nav Thethi Show" in (ve.section or "")
             ]
+
+            # Enforce show identity constraints on vector evidence
+            is_ctmc_query = bool(re.search(r'\b(?:ctmc|cmtc|ctm|maturity\s*code|cracking\s+the\s+maturity\s+code)\b', query.query_text, re.IGNORECASE))
+            is_tnt_query = bool(re.search(r'\b(?:tnt|tnts|the\s+nav\s+thethi\s+show|nav\s+thethi\s+show|nav\s+thethi\s+podcast|nav(?:[\'’]s)?\s+(?:show|podcast))\b', query.query_text, re.IGNORECASE))
+            is_exact_ep_query = bool(
+                re.search(r'\b(?:episode|ep|e|number)\s*[:#]?\s*\d+\b', query.query_text, re.IGNORECASE)
+                or re.search(r'^\s*E\s*\d+\b', query.query_text, re.IGNORECASE)
+            )
+
+            if is_ctmc_query:
+                # Exclude TNT content when CTMC was explicitly requested
+                vector_evidence = [
+                    ve for ve in vector_evidence
+                    if not (
+                        "The Nav Thethi Show" in (ve.metadata.get("show_name") or "")
+                        or "The Nav Thethi Show" in (ve.document_name or "")
+                        or "The Nav Thethi Show" in (ve.section or "")
+                        or "the-nav-thethi-show" in (ve.metadata.get("canonical_url") or "")
+                    )
+                ]
+                # If an exact episode was requested for CTMC but not found, prevent vector fallback to any episode
+                if is_exact_ep_query and not ep_evidence:
+                    vector_evidence = [
+                        ve for ve in vector_evidence
+                        if ve.metadata.get("content_kind") != "podcast_episode"
+                        and ve.metadata.get("episode_number") is None
+                    ]
+            elif is_tnt_query:
+                # Exclude CTMC content when TNT was explicitly requested
+                vector_evidence = [
+                    ve for ve in vector_evidence
+                    if not (
+                        "Cracking the Maturity Code" in (ve.metadata.get("show_name") or "")
+                        or "Cracking the Maturity Code" in (ve.document_name or "")
+                        or "cracking the maturity code" in (ve.heading_path or "").lower()
+                        or "@MaturityCode" in (ve.metadata.get("canonical_url") or "")
+                    )
+                ]
+                # If an exact episode was requested for TNT but not found, prevent vector fallback to any episode
+                if is_exact_ep_query and not ep_evidence:
+                    vector_evidence = [
+                        ve for ve in vector_evidence
+                        if ve.metadata.get("content_kind") != "podcast_episode"
+                        and ve.metadata.get("episode_number") is None
+                    ]
         elif is_webinar_specific:
             # Filter out podcast content so the podcast channel is not confused with the webinar channel
             vector_evidence = [
@@ -323,9 +413,95 @@ class Retriever:
             effective_limit = max(query.top_k, len(authoritative))
             return combined[:effective_limit]
 
-    async def _lookup_exact_episode(self, query_text: str) -> Optional[RetrievedEvidence]:
-        """Looks up exact podcast episode by episode number using structured metadata or heading."""
-        import re
+    def _chunk_matches_episode(self, chunk: DocumentChunkModel, ep_num: int) -> bool:
+        """Strict verification that a candidate chunk matches the target episode number."""
+        meta = chunk.chunk_metadata or {}
+        # Exclude webinars from podcast episode matching
+        if meta.get("content_kind") == "webinar" or meta.get("is_webinar") is True or meta.get("webinar_number") is not None:
+            return False
+
+        hp = chunk.heading_path or ""
+        if re.search(r'\b(?:W\d+|Webinar\s*\d+)\b', hp, re.IGNORECASE) and not re.search(r'\b(?:E|Episode|EP)\s*[:#]?\s*\d+\b', hp, re.IGNORECASE):
+            return False
+
+        for k in ("episode_number", "episode_number_normalized"):
+            val = meta.get(k)
+            if val is not None:
+                try:
+                    if int(val) == ep_num:
+                        return True
+                    else:
+                        return False
+                except (ValueError, TypeError):
+                    pass
+        m_hp = re.search(r'\b(?:E|Episode|EP)\s*[:#]?\s*(\d+)\b', hp, re.IGNORECASE)
+        if m_hp:
+            return int(m_hp.group(1)) == ep_num
+        return False
+
+    def _extract_chunks_from_db_result(self, res: Any) -> List[DocumentChunkModel]:
+        """Safely extract DocumentChunkModel list from db result supporting real SQLAlchemy results and test mocks."""
+        raw_chunks = []
+        if hasattr(res, "scalars"):
+            try:
+                ret = res.scalars()
+                if hasattr(ret, "all"):
+                    val = ret.all()
+                    if isinstance(val, (list, tuple)):
+                        raw_chunks = list(val)
+            except Exception:
+                pass
+        if not raw_chunks and hasattr(res, "scalar_one_or_none"):
+            try:
+                single = res.scalar_one_or_none()
+                if single is not None and (getattr(single, "id", None) is not None or getattr(single, "chunk_metadata", None) is not None or hasattr(single, "content")):
+                    raw_chunks = [single]
+            except Exception:
+                pass
+        return raw_chunks
+
+    def _identify_chunk_show_name(self, chunk: DocumentChunkModel) -> str:
+        """Determine canonical show display name for a podcast chunk."""
+        meta = chunk.chunk_metadata or {}
+        show = meta.get("show_name") or ""
+        h_path = (chunk.heading_path or "").lower()
+        c_url = (meta.get("canonical_url") or "").lower()
+        if "cracking" in show.lower() or "cracking the maturity code" in h_path or "@maturitycode" in c_url:
+            return "Cracking the Maturity Code"
+        if "the nav thethi show" in show.lower() or "the nav thethi show" in h_path or "the-nav-thethi-show" in c_url:
+            return "The Nav Thethi Show"
+        return show or "The Nav Thethi Show"
+
+    def _clean_and_populate_episode_evidence(self, ev: RetrievedEvidence, chunk: DocumentChunkModel) -> None:
+        """Ensure title, show_name, guest_name, and watch_url are properly extracted and populated."""
+        if not ev.metadata:
+            ev.metadata = {}
+
+        # 1. Show Name
+        show_name = self._identify_chunk_show_name(chunk)
+        ev.metadata["show_name"] = show_name
+
+        # 2. Episode Title
+        title = extract_clean_episode_title(ev.metadata, chunk.heading_path)
+        if title:
+            ev.metadata["title"] = title
+            ev.metadata["episode_title"] = title
+
+        # 3. Watch URL
+        watch_url = ev.metadata.get("watch_url") or ev.metadata.get("direct_watch_url")
+        if not watch_url:
+            m_url = re.search(r'https://(?:www\.)?youtube\.com/watch\?v=([a-zA-Z0-9_-]+)', chunk.content or "")
+            if m_url:
+                watch_url = m_url.group(0)
+                ev.metadata["watch_url"] = watch_url
+        if watch_url and not ev.metadata.get("canonical_url"):
+            ev.metadata["canonical_url"] = watch_url
+
+    async def _lookup_exact_episode(
+        self,
+        query_text: str
+    ) -> Union[RetrievedEvidence, List[RetrievedEvidence], None]:
+        """Looks up exact podcast episode by episode number with strict show awareness and ambiguity detection."""
         m = re.search(r'\b(?:episode|ep|e|number)\s*[:#]?\s*(\d+)\b', query_text, re.IGNORECASE)
         if not m:
             m = re.search(r'^\s*E\s*(\d+)\b', query_text, re.IGNORECASE)
@@ -336,46 +512,198 @@ class Retriever:
             return None
 
         ep_num = int(m.group(1))
+
+        # 1. Resolve channel/show target
+        target_cid = None
+        channel_name = None
+        is_unverified = False
+
+        if self.youtube_service:
+            target_cid, channel_name, is_unverified = self.youtube_service.resolve_channel_target(
+                query_text,
+                default_to_primary=False
+            )
+        else:
+            q_low = query_text.lower()
+            if re.search(r'\bctnc\b', q_low):
+                is_unverified = True
+                channel_name = "CTNC"
+            elif re.search(r'\b(?:ctmc|cmtc|ctm|maturity\s*code|cracking\s+the\s+maturity\s+code)\b', q_low):
+                target_cid = "UCAXegx7fGly_3S-urgpg3vQ"
+                channel_name = "Cracking the Maturity Code (CTMC)"
+            elif re.search(r'\b(?:tnt|tnts|the\s+nav\s+thethi\s+show|nav\s+thethi\s+show|nav\s+thethi\s+podcast)\b', q_low):
+                target_cid = "UC096iJatjqhDG0JQrjtEK2Q"
+                channel_name = "The Nav Thethi Show (TNT)"
+
+        # 2. If the user queried an unverified channel (e.g. CTNC or unrecognized show name), return notice immediately
+        if is_unverified:
+            return RetrievedEvidence(
+                chunk_id="unverified-channel-notice",
+                document_id="unverified-channel-doc",
+                document_name=f"Channel Inquiry: {channel_name or 'Unverified'}",
+                content=(
+                    f"I don't have verified information regarding '{channel_name or 'the requested show'}'. "
+                    "Nav Thethi's official media channels are:\n"
+                    "- **The Nav Thethi Show (TNT)**: Nav's official podcast featuring executive interviews and go-to-market strategy.\n"
+                    "- **Cracking the Maturity Code (CTMC)**: Official YouTube channel hosting live webinars, strategic maturity audits, and C-suite panels.\n\n"
+                    f"There are no verified episodes or media records for '{channel_name or 'the requested show'}'."
+                ),
+                similarity_score=1.0,
+                token_count=60,
+                source_type="canonical_media",
+                scope_type="company",
+                section="Official Channels",
+                heading_path="Media > Official Channels",
+                metadata={
+                    "unverified_channel": True,
+                    "channel_queried": channel_name,
+                    "content_kind": "unverified_channel_notice",
+                    "live_verified": False
+                }
+            )
+
+        # 3. Base episode conditions
+        base_conditions = [
+            or_(
+                DocumentChunkModel.chunk_metadata["content_kind"].astext == "podcast_episode",
+                DocumentChunkModel.heading_path.ilike("%Episode%"),
+                DocumentChunkModel.heading_path.ilike("%Podcasts%")
+            ),
+            or_(
+                DocumentChunkModel.chunk_metadata["is_webinar"].astext.is_(None),
+                DocumentChunkModel.chunk_metadata["is_webinar"].astext != "true"
+            ),
+            or_(
+                DocumentChunkModel.chunk_metadata["content_kind"].astext.is_(None),
+                DocumentChunkModel.chunk_metadata["content_kind"].astext != "webinar"
+            ),
+            or_(
+                DocumentChunkModel.chunk_metadata["episode_number"].astext == str(ep_num),
+                DocumentChunkModel.chunk_metadata["episode_number_normalized"].astext == str(ep_num),
+                DocumentChunkModel.heading_path.ilike(f"%Episode {ep_num}:%"),
+                DocumentChunkModel.heading_path.ilike(f"%Episode {ep_num} %"),
+                DocumentChunkModel.heading_path.ilike(f"%| E{ep_num}"),
+                DocumentChunkModel.heading_path.ilike(f"%| E{ep_num} >%"),
+                DocumentChunkModel.heading_path.ilike(f"%| E{ep_num} |%"),
+                DocumentChunkModel.content.ilike(f"%Episode {ep_num}:%"),
+                DocumentChunkModel.content.ilike(f"%| E{ep_num}\n%")
+            )
+        ]
+
+        # 4. Explicit show identification
+        if target_cid is not None:
+            is_ctmc_target = (
+                (channel_name and "cracking" in channel_name.lower())
+                or (self.youtube_service and target_cid == getattr(self.youtube_service, "secondary_channel_id", ""))
+                or (target_cid == "UCAXegx7fGly_3S-urgpg3vQ")
+            )
+            if is_ctmc_target:
+                show_condition = or_(
+                    DocumentChunkModel.chunk_metadata["show_name"].astext.ilike("%cracking the maturity code%"),
+                    DocumentChunkModel.heading_path.ilike("%cracking the maturity code%"),
+                    DocumentChunkModel.chunk_metadata["canonical_url"].astext.ilike("%@MaturityCode%"),
+                    DocumentChunkModel.content.ilike("%cracking the maturity code%")
+                )
+            else:
+                show_condition = or_(
+                    DocumentChunkModel.chunk_metadata["show_name"].astext.ilike("%the nav thethi show%"),
+                    DocumentChunkModel.heading_path.ilike("%the nav thethi show%"),
+                    DocumentChunkModel.chunk_metadata["canonical_url"].astext.ilike("%the-nav-thethi-show%"),
+                    DocumentChunkModel.content.ilike("%the nav thethi show%")
+                )
+
+            stmt = (
+                select(DocumentChunkModel)
+                .options(selectinload(DocumentChunkModel.document))
+                .where(and_(*base_conditions, show_condition))
+                .order_by(DocumentChunkModel.chunk_index.asc())
+            )
+            res = await self.session.execute(stmt)
+            raw_chunks = self._extract_chunks_from_db_result(res)
+            chunks = [c for c in raw_chunks if self._chunk_matches_episode(c, ep_num)]
+
+            if chunks:
+                best_chunk = chunks[0]
+                for c in chunks:
+                    if c.chunk_metadata and (c.chunk_metadata.get("guest_name") or c.chunk_metadata.get("watch_url")):
+                        best_chunk = c
+                        break
+                ev = self._chunk_to_authoritative_evidence(best_chunk, score=1.0)
+                self._clean_and_populate_episode_evidence(ev, best_chunk)
+                return ev
+
+            # Fallback to live YouTube episode lookup by episode number strictly on the requested channel
+            if self.youtube_service:
+                try:
+                    live_ep = await self.youtube_service.get_episode_by_number(ep_num, channel_id=target_cid)
+                    if live_ep:
+                        return self._youtube_episode_to_evidence(live_ep)
+                except Exception as e:
+                    import logging
+                    logging.getLogger(__name__).warning(f"Error looking up episode {ep_num} on YouTube: {e}")
+
+            return None
+
+        # 5. Unspecified show: Query across all shows and detect ambiguity
         stmt = (
             select(DocumentChunkModel)
             .options(selectinload(DocumentChunkModel.document))
-            .where(
-                or_(
-                    DocumentChunkModel.chunk_metadata["content_kind"].astext == "podcast_episode",
-                    DocumentChunkModel.heading_path.ilike("%Episode%")
-                )
-            )
-            .where(
-                or_(
-                    DocumentChunkModel.chunk_metadata["episode_number"].astext == str(ep_num),
-                    DocumentChunkModel.chunk_metadata["episode_number_normalized"].astext == str(ep_num),
-                    DocumentChunkModel.heading_path.ilike(f"%Episode {ep_num}:%"),
-                    DocumentChunkModel.heading_path.ilike(f"%Episode {ep_num} %"),
-                    DocumentChunkModel.content.ilike(f"%Episode {ep_num}:%")
-                )
-            )
+            .where(and_(*base_conditions))
             .order_by(DocumentChunkModel.chunk_index.asc())
-            .limit(1)
         )
         res = await self.session.execute(stmt)
-        chunk = res.scalar_one_or_none()
-        if chunk:
-            ev = self._chunk_to_authoritative_evidence(chunk, score=1.0)
-            if not ev.metadata.get("title") and ev.metadata.get("episode_title"):
-                ev.metadata["title"] = ev.metadata.get("episode_title")
+        raw_chunks = self._extract_chunks_from_db_result(res)
+        chunks = [c for c in raw_chunks if self._chunk_matches_episode(c, ep_num)]
+
+        show_chunks: Dict[str, DocumentChunkModel] = {}
+        for c in chunks:
+            s_name = self._identify_chunk_show_name(c)
+            if s_name not in show_chunks:
+                show_chunks[s_name] = c
+            else:
+                prev = show_chunks[s_name]
+                if not (prev.chunk_metadata or {}).get("guest_name") and (c.chunk_metadata or {}).get("guest_name"):
+                    show_chunks[s_name] = c
+
+        if len(show_chunks) == 0:
+            # Fallback to live YouTube episode lookup by episode number on primary channel
+            if self.youtube_service:
+                try:
+                    live_ep = await self.youtube_service.get_episode_by_number(ep_num)
+                    if live_ep:
+                        return self._youtube_episode_to_evidence(live_ep)
+                except Exception as e:
+                    import logging
+                    logging.getLogger(__name__).warning(f"Error looking up episode {ep_num} on YouTube: {e}")
+            return None
+
+        if len(show_chunks) == 1:
+            single_chunk = next(iter(show_chunks.values()))
+            ev = self._chunk_to_authoritative_evidence(single_chunk, score=1.0)
+            self._clean_and_populate_episode_evidence(ev, single_chunk)
             return ev
 
-        # Fallback to live YouTube episode lookup by episode number if not in DB
-        if self.youtube_service:
-            try:
-                live_ep = await self.youtube_service.get_episode_by_number(ep_num)
-                if live_ep:
-                    return self._youtube_episode_to_evidence(live_ep)
-            except Exception as e:
-                import logging
-                logging.getLogger(__name__).warning(f"Error looking up episode {ep_num} on YouTube: {e}")
+        # Multiple distinct shows have matching episodes: Preserve both records for disambiguation
+        ambiguous_evidence_list: List[RetrievedEvidence] = []
+        ambiguous_summary: List[Dict[str, Any]] = []
 
-        return None
+        for s_name, c in show_chunks.items():
+            ev = self._chunk_to_authoritative_evidence(c, score=1.0)
+            self._clean_and_populate_episode_evidence(ev, c)
+            ambiguous_summary.append({
+                "show_name": s_name,
+                "episode_number": ep_num,
+                "title": ev.metadata.get("title") or ev.metadata.get("episode_title") or f"Episode {ep_num}",
+                "guest_name": ev.metadata.get("guest_name") or "",
+                "watch_url": ev.metadata.get("watch_url") or ev.metadata.get("canonical_url") or ""
+            })
+            ambiguous_evidence_list.append(ev)
+
+        for ev in ambiguous_evidence_list:
+            ev.metadata["ambiguous_episode_referent"] = True
+            ev.metadata["ambiguous_episodes"] = ambiguous_summary
+
+        return ambiguous_evidence_list
 
     async def _lookup_latest_episode(self, query_text: str) -> Optional[RetrievedEvidence]:
         """Finds the authoritative latest published podcast episode using live YouTube discovery with DB fallback."""
@@ -1558,7 +1886,7 @@ class Retriever:
             persona_id=chunk.persona_id,
             token_count=chunk.token_count,
             similarity_score=score,
-            metadata=chunk.chunk_metadata
+            metadata=dict(chunk.chunk_metadata) if chunk.chunk_metadata else {}
         )
 
     def _build_search_query(self, query: RetrievalQuery, query_embedding: List[float]):

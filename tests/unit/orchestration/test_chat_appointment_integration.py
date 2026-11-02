@@ -374,7 +374,9 @@ async def test_slots_shown_cancel_and_invalid_slot(db_session):
 
 
 @pytest.mark.asyncio
-async def test_booking_detail_collection_does_not_skip_company_name_and_maps_issue_correctly(db_session):
+async def test_booking_detail_collection_does_not_skip_company_name_and_maps_issue_correctly(
+    db_session, verify_appointment_email
+):
     """Verify that initial meeting reason is stored in issue, company name is not skipped, and all 5 fields are collected."""
     from app.booking.calendar import GoogleCalendarProvider
     from app.booking.schemas import AppointmentAvailability, AppointmentSlot
@@ -415,13 +417,22 @@ async def test_booking_detail_collection_does_not_skip_company_name_and_maps_iss
     assert resp4.status == QAStatus.SUCCESS
     assert "phone" in resp4.answer.lower()
 
-    # Turn 5: Provide Phone -> All details collected -> Availability fetched directly without OTP gate
+    # Turn 5: Provide Phone -> request explicit permission to check availability.
     with patch("app.booking.service.GoogleCalendarProvider.get_timezone", return_value="UTC"), \
          patch("app.booking.service.GoogleCalendarProvider.get_busy_periods", return_value=[]):
         req5 = QARequest(conversation_id=conv_id, session_id=sess_id, question="+12025550199")
         resp5 = await orchestrator.answer(req5)
         assert resp5.status == QAStatus.SUCCESS
-        assert resp5.metadata["appointment_booking"]["state"] == "slots_shown"
+        assert resp5.metadata["appointment_booking"]["state"] == "awaiting_availability_confirmation"
+
+        await verify_appointment_email(conv_id, "alice@acme.com", sess_id)
+
+        resp6 = await orchestrator.answer(QARequest(
+            conversation_id=conv_id,
+            session_id=sess_id,
+            question="Okay",
+        ))
+        assert resp6.metadata["appointment_booking"]["state"] == "slots_shown"
 
 
     # Verify final booking state in database
@@ -571,7 +582,7 @@ async def test_booking_intake_privacy_refusal_cancels_and_provides_direct_email(
 
 
 @pytest.mark.asyncio
-async def test_call_nav_collects_context_before_personal_details(db_session):
+async def test_call_nav_collects_context_before_personal_details(db_session, verify_appointment_email):
     """When a user asks to call nav with no prior context, the bot confirms booking,
 
     then collects the context/reason ('What would you like to discuss with Nav?') first
@@ -638,7 +649,7 @@ async def test_call_nav_collects_context_before_personal_details(db_session):
     assert resp6.status == QAStatus.SUCCESS
     assert "What phone number can Nav use to reach you?" in resp6.answer
 
-    # Turn 7: User provides phone -> OTP is removed! Slots directly shown
+    # Turn 7: User provides phone -> asks before checking availability.
     with patch("app.booking.service.GoogleCalendarProvider.get_timezone", return_value="UTC"), \
          patch("app.booking.service.GoogleCalendarProvider.get_busy_periods", return_value=[]):
         resp7 = await orchestrator.answer(QARequest(
@@ -647,13 +658,20 @@ async def test_call_nav_collects_context_before_personal_details(db_session):
             question="+916294031626"
         ))
         assert resp7.status == QAStatus.SUCCESS
-        assert resp7.metadata["appointment_booking"]["state"] == "slots_shown"
+        assert resp7.metadata["appointment_booking"]["state"] == "awaiting_availability_confirmation"
+        await verify_appointment_email(conv_id, "hsah5116@gmail.com", sess_id)
+        resp8 = await orchestrator.answer(QARequest(
+            conversation_id=conv_id,
+            session_id=sess_id,
+            question="Okay",
+        ))
+        assert resp8.metadata["appointment_booking"]["state"] == "slots_shown"
         assert "verify your mobile number" not in resp7.answer.lower()
-        assert "currently available times" in resp7.answer.lower()
+        assert "currently available times" in resp8.answer.lower()
 
 
 @pytest.mark.asyncio
-async def test_natural_contact_phrasings_and_answer_retention(db_session):
+async def test_natural_contact_phrasings_and_answer_retention(db_session, verify_appointment_email):
     """Test natural language contact requests (call the nav, speak to him, get on a call),
 
     capturing the user's answer across turns as the meeting topic, and advancing without repeating questions.
@@ -712,7 +730,7 @@ async def test_natural_contact_phrasings_and_answer_retention(db_session):
     assert resp5.status == QAStatus.SUCCESS
     assert "What phone number can Nav use to reach you?" in resp5.answer
 
-    # 6. User provides Phone -> directly fetches slots without OTP!
+    # 6. User provides Phone -> asks before checking availability.
     with patch("app.booking.service.GoogleCalendarProvider.get_timezone", return_value="UTC"), \
          patch("app.booking.service.GoogleCalendarProvider.get_busy_periods", return_value=[]):
         resp6 = await orchestrator.answer(QARequest(
@@ -721,9 +739,116 @@ async def test_natural_contact_phrasings_and_answer_retention(db_session):
             question="+14155552671"
         ))
         assert resp6.status == QAStatus.SUCCESS
-        assert resp6.metadata["appointment_booking"]["state"] == "slots_shown"
-        assert "currently available times" in resp6.answer.lower()
+        assert resp6.metadata["appointment_booking"]["state"] == "awaiting_availability_confirmation"
+        await verify_appointment_email(conv_id, "vijay@example.com", sess_id)
+        resp7 = await orchestrator.answer(QARequest(
+            conversation_id=conv_id,
+            session_id=sess_id,
+            question="Okay",
+        ))
+        assert resp7.metadata["appointment_booking"]["state"] == "slots_shown"
+        assert "currently available times" in resp7.answer.lower()
         assert "verify your mobile number" not in resp6.answer.lower()
+
+
+@pytest.mark.asyncio
+async def test_booking_reason_takes_priority_over_contextual_discovery_veto(db_session):
+    """A reason given in a pending appointment flow advances to contact details."""
+    from app.intelligence.task_policy import TaskExecutionPolicy
+
+    orchestrator = ConversationQAOrchestrator(db_session)
+    session_res = await orchestrator.guest_session_service.resolve(None)
+    session_id = session_res.session_id
+
+    first = await orchestrator.answer(QARequest(
+        session_id=session_id,
+        question="I want to connect with Nav",
+    ))
+    conversation_id = first.conversation_id
+    accepted = await orchestrator.answer(QARequest(
+        conversation_id=conversation_id,
+        session_id=session_id,
+        question="Sure",
+    ))
+    assert "reason for your meeting" in accepted.answer.lower()
+
+    # Simulate an unrelated earlier execution turn making the contextual policy
+    # veto true. A direct execution request still remains subject to the policy.
+    original_policy = TaskExecutionPolicy.is_task_execution_request
+
+    def policy_with_context_veto(text, context=None):
+        if context and text == "Automating customer experience":
+            return True
+        return original_policy(text, context)
+
+    with patch.object(
+        TaskExecutionPolicy,
+        "is_task_execution_request",
+        side_effect=policy_with_context_veto,
+    ):
+        response = await orchestrator.answer(QARequest(
+            conversation_id=conversation_id,
+            session_id=session_id,
+            question="Automating customer experience",
+        ))
+
+    assert "May I have your full name?" in response.answer
+    booking = (await db_session.execute(
+        select(AppointmentModel).where(
+            AppointmentModel.conversation_id == uuid.UUID(conversation_id)
+        )
+    )).scalars().first()
+    assert booking is not None
+    assert booking.issue == "Automating customer experience"
+
+
+@pytest.mark.asyncio
+async def test_booking_reason_can_be_changed_explicitly_during_intake(db_session):
+    """An explicit correction updates the stored meeting purpose without restarting discovery."""
+    orchestrator = ConversationQAOrchestrator(db_session)
+    first = await orchestrator.answer(QARequest(
+        question="I want to book a meeting with Nav to discuss AI adoption in our operations",
+    ))
+    assert first.status == QAStatus.SUCCESS
+    conversation_id, session_id = first.conversation_id, first.session_id
+
+    changed = await orchestrator.answer(QARequest(
+        conversation_id=conversation_id,
+        session_id=session_id,
+        question="Actually, I'd like to discuss data governance instead",
+    ))
+    assert "full name" in changed.answer.lower()
+    booking = (await db_session.execute(
+        select(AppointmentModel).where(
+            AppointmentModel.conversation_id == uuid.UUID(conversation_id)
+        )
+    )).scalars().first()
+    assert booking is not None
+    assert booking.issue == "data governance"
+
+
+@pytest.mark.asyncio
+async def test_streaming_booking_intake_advances_after_clear_meeting_reason(db_session):
+    """The streaming route follows the same booking transition as unary chat."""
+    orchestrator = ConversationQAOrchestrator(db_session)
+    first = await orchestrator.answer(QARequest(
+        question="I want to connect with Nav",
+    ))
+    conversation_id, session_id = first.conversation_id, first.session_id
+    await orchestrator.answer(QARequest(
+        conversation_id=conversation_id,
+        session_id=session_id,
+        question="Yes",
+    ))
+
+    events = [event async for event in orchestrator.answer_stream(QARequest(
+        conversation_id=conversation_id,
+        session_id=session_id,
+        question="AI adoption in our customer operations",
+    ))]
+    done = next(event for event in events if event.get("type") == "done")
+    assert "May I have your full name?" in done["answer"]
+    assert done["metadata"]["appointment_booking"]["state"] == "collecting_details"
 
 
 @pytest.mark.asyncio

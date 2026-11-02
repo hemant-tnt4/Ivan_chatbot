@@ -1,5 +1,6 @@
 import re
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import select
@@ -11,7 +12,11 @@ from app.booking.schemas import (
     BookingState as BookingWorkflowState,
     BookingStatus,
 )
-from app.booking.service import AppointmentBookingService
+from app.booking.email_otp import EmailOTPError, EmailOTPService, redact_otp_codes
+from app.booking.service import (
+    EMAIL_VERIFICATION_REQUIRED_MESSAGE,
+    AppointmentBookingService,
+)
 from app.db.models import AppointmentModel
 from app.context.assembler import ContextAssembler
 from app.conversation.guest_sessions import (
@@ -104,6 +109,20 @@ class ConversationQAOrchestrator:
         r"\b(?:let's\s+go\s+ahead\s+and\s+schedule\s+it|get\s+a\s+meeting\s+on\s+the\s+calendar|can\s+nav\s+call\s+me)\b"
         r")",
         re.IGNORECASE
+    )
+    CHAT_OTP_PATTERN = re.compile(r"^\s*(\d{6})\s*$")
+    CHAT_OTP_TEXT_PATTERN = re.compile(
+        r"\b(?:otp|verification\s+code|code)\s*(?:(?:is|:|#|-)\s*)?(\d{6})\b",
+        re.IGNORECASE,
+    )
+    CHAT_OTP_INTENT_PATTERN = re.compile(
+        r"\b(?:otp|verification\s+code|verify\s+(?:my\s+)?email)\b",
+        re.IGNORECASE,
+    )
+    CHAT_OTP_RESEND_PATTERN = re.compile(
+        r"\b(?:resend|send\s+(?:me\s+)?(?:another|a\s+new)|request\s+(?:another|a\s+new))\s+"
+        r"(?:the\s+)?(?:email\s+)?(?:otp|verification\s+code|code)\b",
+        re.IGNORECASE,
     )
 
     _INFORMATIONAL_INQUIRY_PATTERN = re.compile(
@@ -293,6 +312,36 @@ class ConversationQAOrchestrator:
             "I'm here to discuss his enterprise AI strategy, digital transformation work, and advisory services—what business topic can I help you with?"
         )
 
+    @staticmethod
+    def _build_ambiguous_episode_clarification(ambig_eps: List[Dict[str, Any]]) -> str:
+        """Format a clear, grounded clarification question when an episode number exists in multiple shows."""
+        ep_num = ambig_eps[0].get("episode_number") if ambig_eps else None
+        ep_str = f"Episode {ep_num}" if ep_num else "That episode"
+
+        options = []
+        for ep in ambig_eps:
+            s_name = ep.get("show_name") or "Podcast"
+            g_name = ep.get("guest_name")
+            t_name = ep.get("title")
+
+            details = []
+            if g_name:
+                details.append(f"featuring {g_name}")
+            if t_name and t_name != f"Episode {ep_num}":
+                details.append(f'"{t_name}"')
+
+            if details:
+                options.append(f"**{s_name}** ({', '.join(details)})")
+            else:
+                options.append(f"**{s_name}**")
+
+        if len(options) >= 2:
+            return (
+                f"{ep_str} is available in both {options[0]} and {options[1]}. "
+                "Which show were you looking for?"
+            )
+        return f"Could you please clarify which show's {ep_str} you were looking for?"
+
     @classmethod
     def _extract_prior_problem_from_conversation(
         cls,
@@ -306,18 +355,18 @@ class ConversationQAOrchestrator:
             if conv_metadata.get("normalized_meeting_reason"):
                 cand = str(conv_metadata["normalized_meeting_reason"]).strip()
                 norm = AppointmentBookingService.normalize_meeting_reason(cand)
-                if norm and not AppointmentBookingService.is_pure_contact_request(norm):
+                if norm and not AppointmentBookingService.is_pure_contact_request(norm) and not AppointmentBookingService.is_factual_media_lookup(norm):
                     return norm
             pending_offer = conv_metadata.get("pending_appointment_offer")
             if isinstance(pending_offer, dict) and pending_offer.get("topic"):
                 candidate = str(pending_offer["topic"]).strip()
                 norm = AppointmentBookingService.normalize_meeting_reason(candidate)
-                if norm and not AppointmentBookingService.is_pure_contact_request(norm):
+                if norm and not AppointmentBookingService.is_pure_contact_request(norm) and not AppointmentBookingService.is_factual_media_lookup(norm):
                     return norm
             if conv_metadata.get("current_topic"):
                 candidate = str(conv_metadata["current_topic"]).strip()
                 norm = AppointmentBookingService.normalize_meeting_reason(candidate)
-                if norm and not AppointmentBookingService.is_pure_contact_request(norm):
+                if norm and not AppointmentBookingService.is_pure_contact_request(norm) and not AppointmentBookingService.is_factual_media_lookup(norm):
                     return norm
 
         # 2. Check user memory facts
@@ -326,7 +375,7 @@ class ConversationQAOrchestrator:
                 if user_memory.get(k):
                     candidate = str(user_memory[k]).strip()
                     norm = AppointmentBookingService.normalize_meeting_reason(candidate)
-                    if norm and not AppointmentBookingService.is_pure_contact_request(norm):
+                    if norm and not AppointmentBookingService.is_pure_contact_request(norm) and not AppointmentBookingService.is_factual_media_lookup(norm):
                         return norm
 
         # 3. Look back through recent messages in context
@@ -337,7 +386,7 @@ class ConversationQAOrchestrator:
                     issue = AppointmentBookingService.extract_issue_from_user_message(getattr(msg, "content", ""))
                     if issue:
                         norm = AppointmentBookingService.normalize_meeting_reason(issue)
-                        if norm and not AppointmentBookingService.is_pure_contact_request(norm):
+                        if norm and not AppointmentBookingService.is_pure_contact_request(norm) and not AppointmentBookingService.is_factual_media_lookup(norm):
                             return norm
 
         return None
@@ -767,6 +816,22 @@ class ConversationQAOrchestrator:
         if cls._is_informational_query(q_clean) and not cls._is_mixed_booking_query(q_clean):
             return False
 
+        # Capability questions about Nav are knowledge requests. The booking
+        # matcher also recognizes "can Nav help", so keep that broad phrase
+        # from being mistaken for a request for Nav's personal involvement.
+        is_capability_question = bool(re.search(
+            r"^\s*(?:(?:how\s+(?:exactly\s+)?)?(?:can|could|would)\s+)"
+            r"(?:the\s+)?nav\b[^?]*\b(?:help|support|advise|guide|evaluate|review)\b[^?]*\?\s*$",
+            q_lower,
+        ))
+        explicitly_personal = bool(re.search(r"\b(?:personally|directly)\b", q_lower))
+        explicitly_booking = bool(
+            cls.EXPLICIT_CONSENT_BOOKING_PATTERN.search(q_clean)
+            or AppointmentBookingService.BOOKING_INTENT_PATTERN.search(q_clean)
+        )
+        if is_capability_question and not explicitly_personal and not explicitly_booking:
+            return False
+
         # 5. General inquiries about what Nav thinks, recommends, or his background/credentials
         if (
             re.search(
@@ -904,6 +969,382 @@ class ConversationQAOrchestrator:
         last_assistant = recent_assistant_texts[-1] if recent_assistant_texts else ""
         return bool(cls.ASSISTANT_BOOKING_PROMPT_PATTERN.search(last_assistant or ""))
 
+    async def _begin_chat_email_verification(
+        self,
+        booking: AppointmentModel,
+        request: QARequest,
+        conversation_context,
+        guest_session: GuestSession,
+        conv_metadata: dict,
+        pipeline_metadata: QAPipelineMetadata,
+    ) -> QAResponse:
+        """Send or reuse the exact appointment's OTP after an authorization block."""
+        service = EmailOTPService(self.session)
+        row = None
+        try:
+            row = await service.get_verification_for_appointment(
+                guest_session.session_id, booking.id, booking.email
+            )
+        except EmailOTPError:
+            pass
+
+        metadata = dict(conv_metadata)
+        metadata["booking_confirmation_state"] = None
+        metadata["pending_appointment_offer"] = None
+        metadata["awaiting_booking_slot"] = "email_verification"
+
+        if row is not None and row.verified_at is not None:
+            # Metadata never grants access; if persisted state says verified, ask
+            # for the separate availability consent instead of sending a new OTP.
+            metadata.pop("email_verification_pending", None)
+            metadata["booking_confirmation_state"] = "PENDING_AVAILABILITY_CONFIRMATION"
+            metadata["pending_appointment_offer"] = {
+                "topic": booking.issue or "",
+                "purpose": "availability_confirmation",
+            }
+            metadata["awaiting_booking_slot"] = "availability_confirmation"
+            reply = "Your email is verified. Would you like me to check the currently available appointment times now?"
+            state = "awaiting_availability_confirmation"
+        else:
+            now = datetime.now(timezone.utc)
+            if row is None or row.expires_at <= now:
+                try:
+                    await service.send_for_appointment(
+                        guest_session.session_id, booking.id, booking.email, resend=row is not None
+                    )
+                except EmailOTPError as exc:
+                    reply = self._chat_otp_error_message(exc.code)
+                    metadata.pop("email_verification_pending", None)
+                    state = "email_verification_delivery_failed"
+                else:
+                    reply = "I've sent a verification code to the email address on this appointment. Send the six-digit code here when it arrives."
+                    metadata["email_verification_pending"] = True
+                    state = "email_verification_pending"
+            else:
+                reply = "A verification code has already been sent to the email address on this appointment. Send the six-digit code here when it arrives."
+                metadata["email_verification_pending"] = True
+                state = "email_verification_pending"
+
+        return await self._persist_chat_otp_reply(
+            conversation_context.conversation_id,
+            request.question,
+            reply,
+            conversation_context,
+            metadata,
+            pipeline_metadata,
+            state,
+            booking_id=booking.id,
+        )
+
+    async def _handle_chat_email_otp(
+        self,
+        request: QARequest,
+        conversation_context,
+        guest_session: GuestSession,
+        pipeline_metadata: QAPipelineMetadata,
+    ) -> Optional[QAResponse]:
+        """Handle chat OTP actions only against an exact, session-owned appointment record."""
+        question = request.question or ""
+        raw_code_match = self.CHAT_OTP_PATTERN.fullmatch(question)
+        text_code_match = self.CHAT_OTP_TEXT_PATTERN.search(question)
+        code = raw_code_match.group(1) if raw_code_match else (text_code_match.group(1) if text_code_match else None)
+        explicit_otp_intent = bool(self.CHAT_OTP_INTENT_PATTERN.search(question))
+        resend_requested = bool(self.CHAT_OTP_RESEND_PATTERN.search(question))
+        metadata = dict(getattr(conversation_context, "metadata", None) or {})
+        availability_ack_while_verifying = bool(
+            metadata.get("email_verification_pending")
+            and AppointmentBookingService.is_availability_confirmation_message(question)
+        )
+        if code is None and not explicit_otp_intent and not resend_requested and not availability_ack_while_verifying:
+            return None
+
+        conversation_id = getattr(conversation_context, "conversation_id", None)
+        booking = None
+        if conversation_id:
+            try:
+                result = await self.session.execute(
+                    select(AppointmentModel)
+                    .where(
+                        AppointmentModel.conversation_id == uuid.UUID(str(conversation_id)),
+                        AppointmentModel.status == BookingStatus.PENDING.value,
+                    )
+                    .order_by(AppointmentModel.created_at.desc())
+                )
+                booking = result.scalars().first()
+            except (ValueError, TypeError, AttributeError):
+                booking = None
+
+        verification = None
+        if booking is not None and booking.email:
+            try:
+                verification = await EmailOTPService(self.session).get_verification_for_appointment(
+                    guest_session.session_id, booking.id, booking.email
+                )
+            except EmailOTPError:
+                # Binding failures are intentionally treated as missing state.
+                verification = None
+
+        is_pending_verification = bool(verification and verification.verified_at is None)
+        # Older conversation metadata may still say verification is pending
+        # after the persisted OTP record has been verified. In that case an
+        # availability acknowledgment belongs to the booking workflow.
+        if availability_ack_while_verifying and verification is not None and verification.verified_at is not None:
+            return None
+
+        if not is_pending_verification:
+            # An explicit OTP/resend command with no bound record is handled safely.
+            # A bare six-digit message remains ordinary chat unless persisted state
+            # confirms that this appointment is waiting for a code.
+            stale_pending_marker = bool(metadata.get("email_verification_pending"))
+            if code is not None and not explicit_otp_intent and not resend_requested and not stale_pending_marker:
+                return None
+
+            if verification is not None and verification.verified_at is not None and booking is not None:
+                reply = "Your appointment email is already verified. Would you like me to check the currently available appointment times now?"
+                metadata.pop("email_verification_pending", None)
+                metadata["booking_confirmation_state"] = "PENDING_AVAILABILITY_CONFIRMATION"
+                metadata["pending_appointment_offer"] = {
+                    "topic": booking.issue or "",
+                    "purpose": "availability_confirmation",
+                }
+                metadata["awaiting_booking_slot"] = "availability_confirmation"
+                state = "awaiting_availability_confirmation"
+            elif resend_requested and booking is not None and booking.email:
+                try:
+                    await EmailOTPService(self.session).send_for_appointment(
+                        guest_session.session_id, booking.id, booking.email, resend=True
+                    )
+                except EmailOTPError as exc:
+                    reply = self._chat_otp_error_message(exc.code)
+                else:
+                    reply = "I've sent a verification code to the email address on this appointment. Send the six-digit code here when it arrives."
+                    metadata["email_verification_pending"] = True
+                state = "email_verification_pending"
+            else:
+                reply = (
+                    "I couldn't match that code to a pending email verification for this appointment. "
+                    "Please restart verification from your active appointment, or ask me to resend its code."
+                )
+                state = "email_verification_unavailable"
+            return await self._persist_chat_otp_reply(
+                conversation_id, "[email verification action redacted]", reply,
+                conversation_context, metadata, pipeline_metadata, state,
+            )
+
+        if code is None and not resend_requested:
+            reply = "Please enter the six-digit verification code sent to the email address on this appointment, or ask me to resend it."
+            return await self._persist_chat_otp_reply(
+                conversation_id, "[email verification reminder]", reply,
+                conversation_context, metadata, pipeline_metadata, "email_verification_pending",
+            )
+
+        if resend_requested:
+            try:
+                await EmailOTPService(self.session).send_for_appointment(
+                    guest_session.session_id, booking.id, booking.email, resend=True
+                )
+            except EmailOTPError as exc:
+                reply = self._chat_otp_error_message(exc.code)
+                metadata.pop("email_verification_pending", None)
+            else:
+                reply = "I've sent a new verification code to the email address on this appointment. Send it here when it arrives."
+                metadata["email_verification_pending"] = True
+            return await self._persist_chat_otp_reply(
+                conversation_id, "[email verification resend requested]", reply,
+                conversation_context, metadata, pipeline_metadata, "email_verification_pending",
+            )
+
+        if code is None:
+            reply = "Please send the six-digit verification code from your email, or ask me to resend it."
+            return await self._persist_chat_otp_reply(
+                conversation_id, "[email verification prompt]", reply,
+                conversation_context, metadata, pipeline_metadata, "email_verification_pending",
+            )
+
+        try:
+            await EmailOTPService(self.session).verify_for_appointment(
+                guest_session.session_id, booking.id, booking.email, code
+            )
+        except EmailOTPError as exc:
+            reply = self._chat_otp_error_message(exc.code)
+            metadata["email_verification_pending"] = True
+            return await self._persist_chat_otp_reply(
+                conversation_id, "[email verification code submitted]", reply,
+                conversation_context, metadata, pipeline_metadata, "email_verification_pending",
+            )
+
+        # The service persisted verification for this exact booking/session/email.
+        # Require a fresh, separate confirmation before any calendar lookup.
+        metadata.pop("email_verification_pending", None)
+        metadata["booking_confirmation_state"] = "PENDING_AVAILABILITY_CONFIRMATION"
+        metadata["pending_appointment_offer"] = {
+            "topic": booking.issue or "",
+            "purpose": "availability_confirmation",
+        }
+        metadata["awaiting_booking_slot"] = "availability_confirmation"
+        reply = "Your email is verified. Would you like me to check the currently available appointment times now?"
+        return await self._persist_chat_otp_reply(
+            conversation_id, "[email verification code submitted]", reply,
+            conversation_context, metadata, pipeline_metadata, "awaiting_availability_confirmation",
+        )
+
+    @staticmethod
+    def _chat_otp_error_message(code: str) -> str:
+        if code == "code_invalid":
+            return "That verification code is incorrect. Please check the email and try again."
+        if code == "code_expired":
+            return "That verification code has expired. Ask me to resend a code, then send the new six-digit code here."
+        if code == "attempts_exceeded":
+            return "Too many incorrect attempts were made. Please ask me to resend a verification code."
+        if code == "resend_cooldown":
+            return "Please wait before requesting another verification code. You can try the code already sent to your email."
+        if code == "email_unavailable":
+            return "I couldn't send the verification email right now. Please try asking me to resend the code later."
+        return "I couldn't complete email verification for this appointment. Please restart verification or ask me to resend the code."
+
+    @staticmethod
+    def _is_email_verification_gate_result(answer: str, appointment_metadata: dict) -> bool:
+        """Recognize the typed gate and its legacy public response defensively.
+
+        Older booking-service paths may return the gate text under a generic
+        invalid-request state. This fallback routes that exact authorization
+        response to OTP delivery; it never treats chat metadata as verification.
+        """
+        return (
+            appointment_metadata.get("state") == "email_verification_required"
+            or (answer or "").strip() == EMAIL_VERIFICATION_REQUIRED_MESSAGE
+        )
+
+    async def _resolve_pending_booking_for_email_verification(
+        self,
+        appointment_metadata: dict,
+        conversation_id: str,
+        fallback_booking: Optional[AppointmentModel] = None,
+    ) -> Optional[AppointmentModel]:
+        """Reload the exact pending appointment for the current conversation."""
+        try:
+            conversation_uuid = uuid.UUID(str(conversation_id))
+        except (TypeError, ValueError, AttributeError):
+            return None
+
+        raw_booking_id = appointment_metadata.get("booking_id")
+        try:
+            metadata_booking_id = uuid.UUID(str(raw_booking_id)) if raw_booking_id else None
+        except (TypeError, ValueError, AttributeError):
+            metadata_booking_id = None
+
+        candidate_ids = []
+        if metadata_booking_id is not None:
+            candidate_ids.append(metadata_booking_id)
+        if fallback_booking is not None:
+            try:
+                fallback_id = uuid.UUID(str(fallback_booking.id))
+                fallback_conversation_id = uuid.UUID(str(fallback_booking.conversation_id))
+            except (TypeError, ValueError, AttributeError):
+                fallback_id = fallback_conversation_id = None
+            fallback_status = getattr(fallback_booking.status, "value", fallback_booking.status)
+            if (
+                fallback_id is not None
+                and fallback_conversation_id == conversation_uuid
+                and fallback_status == BookingStatus.PENDING.value
+                and (metadata_booking_id is None or fallback_id == metadata_booking_id)
+            ):
+                candidate_ids.append(fallback_id)
+
+        # De-duplicate while preserving the metadata ID as the preferred source.
+        candidate_ids = list(dict.fromkeys(candidate_ids))
+        for booking_id in candidate_ids:
+            result = await self.session.execute(
+                select(AppointmentModel).where(
+                    AppointmentModel.id == booking_id,
+                    AppointmentModel.conversation_id == conversation_uuid,
+                    AppointmentModel.status == BookingStatus.PENDING.value,
+                ).with_for_update()
+            )
+            booking = result.scalars().first()
+            if (
+                booking is not None
+                and booking.id == booking_id
+                and booking.conversation_id == conversation_uuid
+                and getattr(booking.status, "value", booking.status) == BookingStatus.PENDING.value
+            ):
+                return booking
+        return None
+
+    async def _begin_chat_email_verification_for_gate(
+        self,
+        appointment_metadata: dict,
+        request: QARequest,
+        conversation_context,
+        guest_session: GuestSession,
+        conv_metadata: dict,
+        pipeline_metadata: QAPipelineMetadata,
+        fallback_booking: Optional[AppointmentModel] = None,
+    ) -> QAResponse:
+        booking = await self._resolve_pending_booking_for_email_verification(
+            appointment_metadata,
+            conversation_context.conversation_id,
+            fallback_booking,
+        )
+        if booking is not None:
+            return await self._begin_chat_email_verification(
+                booking,
+                request,
+                conversation_context,
+                guest_session,
+                conv_metadata,
+                pipeline_metadata,
+            )
+
+        return await self._persist_chat_otp_reply(
+            conversation_context.conversation_id,
+            request.question,
+            "I couldn't locate the active appointment to start email verification. Please restart the appointment process.",
+            conversation_context,
+            conv_metadata,
+            pipeline_metadata,
+            "email_verification_unavailable",
+        )
+
+    async def _persist_chat_otp_reply(
+        self,
+        conversation_id: Optional[str],
+        safe_user_message: str,
+        reply: str,
+        conversation_context,
+        metadata: dict,
+        pipeline_metadata: QAPipelineMetadata,
+        booking_state: str,
+        booking_id: Optional[uuid.UUID] = None,
+    ) -> QAResponse:
+        pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
+        pipeline_metadata.routing_decision = {"workflow": "chat_email_otp", "deterministic": True}
+        pipeline_metadata.evidence_count = 0
+        response = QAResponse(
+            answer=reply,
+            status=QAStatus.SUCCESS,
+            conversation_id=conversation_id,
+            session_id=getattr(conversation_context, "session_id", None),
+            metadata={
+                "pipeline_metadata": pipeline_metadata.model_dump(),
+                "appointment_booking": {
+                    "state": booking_state,
+                    **({"booking_id": str(booking_id)} if booking_id else {}),
+                },
+            },
+        )
+        if conversation_id:
+            persisted_metadata = dict(metadata)
+            # Conversation metadata updates are merge-based; an omitted key is
+            # preserved. Use the service's explicit deletion sentinel so a
+            # completed OTP cannot keep intercepting availability confirmations.
+            if "email_verification_pending" not in persisted_metadata:
+                persisted_metadata["email_verification_pending"] = None
+            await self._persist_conversation(
+                conversation_id, safe_user_message, reply, metadata=persisted_metadata
+            )
+        return response
+
     async def answer(self, request: QARequest) -> QAResponse:
         """
         Answer a user question through the complete pipeline.
@@ -920,7 +1361,7 @@ class ConversationQAOrchestrator:
         request_id = request.request_id or self._generate_request_id()
         logger.info(
             f"QA Orchestrator: Starting answer for request_id={request_id}, "
-            f"question={request.question[:50]}..."
+            f"question={redact_otp_codes(request.question[:50])}..."
         )
 
         pipeline_metadata = QAPipelineMetadata()
@@ -938,6 +1379,12 @@ class ConversationQAOrchestrator:
                 session_id_was_supplied=request.session_id is not None
             )
             conversation_id = conversation_context.conversation_id
+            chat_otp_response = await self._handle_chat_email_otp(
+                request, conversation_context, guest_session, pipeline_metadata
+            )
+            if chat_otp_response is not None:
+                chat_otp_response.request_id = request_id
+                return chat_otp_response
             turn_index = len(conversation_context.recent_messages) + 1 if conversation_context.recent_messages else 1
 
             # Process user turn: extract exact facts into ledger, update rolling summary, and sync user memory
@@ -982,12 +1429,17 @@ class ConversationQAOrchestrator:
                 for f in all_facts:
                     if getattr(f, "status", "active") == "active":
                         user_memory[f.key] = f.original_value
-            booking_res = await self.session.execute(
-                select(AppointmentModel)
-                .where(AppointmentModel.conversation_id == uuid.UUID(conversation_context.conversation_id))
-                .order_by(AppointmentModel.created_at.desc())
-            )
-            existing_booking = booking_res.scalars().first()
+            existing_booking = None
+            if conversation_context and conversation_context.conversation_id:
+                try:
+                    booking_res = await self.session.execute(
+                        select(AppointmentModel)
+                        .where(AppointmentModel.conversation_id == uuid.UUID(str(conversation_context.conversation_id)))
+                        .order_by(AppointmentModel.created_at.desc())
+                    )
+                    existing_booking = booking_res.scalars().first()
+                except (ValueError, TypeError, AttributeError):
+                    existing_booking = None
             if existing_booking and (not user_memory or not user_memory.get("name") or not user_memory.get("issue")):
                 booking_facts = {}
                 if existing_booking.name and (not user_memory or not user_memory.get("name")):
@@ -1016,7 +1468,7 @@ class ConversationQAOrchestrator:
                 prior_topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory)
                 if not prior_topic and existing_booking and existing_booking.status != BookingStatus.CONFIRMED.value and existing_booking.issue:
                     prior_topic = AppointmentBookingService.normalize_meeting_reason(existing_booking.issue)
-                if prior_topic:
+                if prior_topic and not AppointmentBookingService.is_factual_media_lookup(prior_topic):
                     conv_metadata["normalized_meeting_reason"] = prior_topic
             is_early_objection = bool(self.lead_classifier.is_objection(request.question))
 
@@ -1079,9 +1531,16 @@ class ConversationQAOrchestrator:
                 conv_metadata["awaiting_booking_slot"] = None
                 is_pending_confirmation = False
             else:
+                pending_offer = conv_metadata.get("pending_appointment_offer")
+                is_pending_availability_confirmation = (
+                    conv_metadata.get("booking_confirmation_state") == "PENDING_AVAILABILITY_CONFIRMATION"
+                    and conv_metadata.get("awaiting_booking_slot") == "availability_confirmation"
+                    and isinstance(pending_offer, dict)
+                    and pending_offer.get("purpose") == "availability_confirmation"
+                )
                 is_pending_confirmation = (
                     conv_metadata.get("booking_confirmation_state") == "PENDING_BOOKING_CONFIRMATION"
-                    or conv_metadata.get("pending_appointment_offer") is not None
+                    or is_pending_availability_confirmation
                 )
 
             if is_pending_confirmation:
@@ -1089,6 +1548,10 @@ class ConversationQAOrchestrator:
                     # Dissatisfaction takes priority over booking confirmation
                     conv_metadata.pop("booking_confirmation_state", None)
                     conv_metadata.pop("pending_appointment_offer", None)
+                    conv_metadata.pop("awaiting_booking_slot", None)
+                    conv_metadata["booking_confirmation_state"] = None
+                    conv_metadata["pending_appointment_offer"] = None
+                    conv_metadata["awaiting_booking_slot"] = None
                     conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
                     conv_metadata["objection_active"] = True
                     if active_booking is not None:
@@ -1128,8 +1591,15 @@ class ConversationQAOrchestrator:
                     recent_msgs = getattr(conversation_context, "recent_messages", None) if conversation_context else None
                     _pending_offer = conv_metadata.get("pending_appointment_offer")
                     _pending_topic = _pending_offer.get("topic") if isinstance(_pending_offer, dict) else ""
+                    is_availability_confirmation_pending = (
+                        conv_metadata.get("booking_confirmation_state") == "PENDING_AVAILABILITY_CONFIRMATION"
+                        and conv_metadata.get("awaiting_booking_slot") == "availability_confirmation"
+                        and isinstance(_pending_offer, dict)
+                        and _pending_offer.get("purpose") == "availability_confirmation"
+                    )
                     is_topic_response = bool(
                         _pending_offer
+                        and not is_availability_confirmation_pending
                         and not has_inquiry
                         and not is_privacy_refusal
                         and not is_cancel_or_mind_change
@@ -1147,9 +1617,31 @@ class ConversationQAOrchestrator:
                             )
                         )
                     )
+                    # A pending appointment offer makes a substantive reply a
+                    # meeting reason, even if an unrelated earlier turn caused
+                    # the task policy's context-based continuation guard to fire.
+                    # Keep direct task-execution requests blocked; only ignore
+                    # the contextual veto for a reason supplied in response to
+                    # the active booking offer.
+                    is_booking_reason_response = bool(
+                        _pending_offer
+                        and not is_availability_confirmation_pending
+                        and AppointmentBookingService.extract_issue_from_user_message(
+                            request.question
+                        )
+                        and not TaskExecutionPolicy.is_task_execution_request(
+                            request.question
+                        )
+                    )
+                    task_execution_blocks_booking = (
+                        TaskExecutionPolicy.is_task_execution_request(
+                            request.question, recent_msgs
+                        )
+                        and not is_booking_reason_response
+                    )
                     is_confirmation = (
                         (is_explicit_consent or is_affirmative or is_renewed_intent or is_topic_response)
-                        and not TaskExecutionPolicy.is_task_execution_request(request.question, recent_msgs)
+                        and not task_execution_blocks_booking
                     )
 
                 if is_privacy_refusal:
@@ -1215,6 +1707,7 @@ class ConversationQAOrchestrator:
                     return qa_response
 
                 elif is_confirmation:
+                    booking_confirmation_context = dict(conv_metadata)
                     conv_metadata.pop("booking_confirmation_state", None)
                     pending_offer = conv_metadata.pop("pending_appointment_offer", None)
                     topic = pending_offer.get("topic") if isinstance(pending_offer, dict) else ""
@@ -1248,16 +1741,38 @@ class ConversationQAOrchestrator:
                         request.question,
                         initial_details=initial_details,
                         force_booking_intent=True,
-                        phone_verified=conv_metadata.get("phone_verified", False)
+                        phone_verified=conv_metadata.get("phone_verified", False),
+                        confirmation_context=booking_confirmation_context
                     )
                     if booking_turn is not None:
                         answer, appointment_metadata = booking_turn
+                        if self._is_email_verification_gate_result(answer, appointment_metadata):
+                            otp_response = await self._begin_chat_email_verification_for_gate(
+                                appointment_metadata,
+                                request,
+                                conversation_context,
+                                guest_session,
+                                conv_metadata,
+                                pipeline_metadata,
+                                fallback_booking=active_booking or existing_booking,
+                            )
+                            otp_response.request_id = request_id
+                            return otp_response
                         if appointment_metadata.get("phone_verified"):
                             conv_metadata["phone_verified"] = True
-                        if appointment_metadata.get("missing_fields"):
-                            conv_metadata["awaiting_booking_slot"] = appointment_metadata["missing_fields"][0]
+                        if appointment_metadata.get("state") == "awaiting_availability_confirmation":
+                            conv_metadata["booking_confirmation_state"] = "PENDING_AVAILABILITY_CONFIRMATION"
+                            conv_metadata["pending_appointment_offer"] = {
+                                "topic": appointment_metadata.get("issue", ""),
+                                "purpose": "availability_confirmation",
+                            }
+                            conv_metadata["awaiting_booking_slot"] = "availability_confirmation"
                         elif appointment_metadata.get("state") == "slots_shown":
+                            conv_metadata["booking_confirmation_state"] = None
+                            conv_metadata["pending_appointment_offer"] = None
                             conv_metadata["awaiting_booking_slot"] = "slot_selection"
+                        elif appointment_metadata.get("missing_fields"):
+                            conv_metadata["awaiting_booking_slot"] = appointment_metadata["missing_fields"][0]
                         else:
                             conv_metadata.pop("awaiting_booking_slot", None)
                         pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
@@ -1288,6 +1803,10 @@ class ConversationQAOrchestrator:
                 elif is_cancel_or_mind_change or is_declination:
                     conv_metadata.pop("booking_confirmation_state", None)
                     pending_offer = conv_metadata.pop("pending_appointment_offer", None)
+                    conv_metadata.pop("awaiting_booking_slot", None)
+                    conv_metadata["booking_confirmation_state"] = None
+                    conv_metadata["pending_appointment_offer"] = None
+                    conv_metadata["awaiting_booking_slot"] = None
                     topic = pending_offer.get("topic") if isinstance(pending_offer, dict) else ""
                     if not topic:
                         topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory) or ""
@@ -1530,16 +2049,38 @@ class ConversationQAOrchestrator:
                     conversation_context.contact_id,
                     request.question,
                     initial_details=initial_details,
-                    phone_verified=conv_metadata.get("phone_verified", False)
+                    phone_verified=conv_metadata.get("phone_verified", False),
+                    confirmation_context=conv_metadata
                 )
                 if booking_turn is not None:
                     answer, appointment_metadata = booking_turn
+                    if self._is_email_verification_gate_result(answer, appointment_metadata):
+                        otp_response = await self._begin_chat_email_verification_for_gate(
+                            appointment_metadata,
+                            request,
+                            conversation_context,
+                            guest_session,
+                            conv_metadata,
+                            pipeline_metadata,
+                            fallback_booking=active_booking,
+                        )
+                        otp_response.request_id = request_id
+                        return otp_response
                     if appointment_metadata.get("phone_verified"):
                         conv_metadata["phone_verified"] = True
-                    if appointment_metadata.get("missing_fields"):
-                        conv_metadata["awaiting_booking_slot"] = appointment_metadata["missing_fields"][0]
+                    if appointment_metadata.get("state") == "awaiting_availability_confirmation":
+                        conv_metadata["booking_confirmation_state"] = "PENDING_AVAILABILITY_CONFIRMATION"
+                        conv_metadata["pending_appointment_offer"] = {
+                            "topic": appointment_metadata.get("issue", ""),
+                            "purpose": "availability_confirmation",
+                        }
+                        conv_metadata["awaiting_booking_slot"] = "availability_confirmation"
                     elif appointment_metadata.get("state") == "slots_shown":
+                        conv_metadata["booking_confirmation_state"] = None
+                        conv_metadata["pending_appointment_offer"] = None
                         conv_metadata["awaiting_booking_slot"] = "slot_selection"
+                    elif appointment_metadata.get("missing_fields"):
+                        conv_metadata["awaiting_booking_slot"] = appointment_metadata["missing_fields"][0]
                     else:
                         conv_metadata.pop("awaiting_booking_slot", None)
                     if appointment_metadata.get("state") in ("cancelled", "cancelled_privacy_refusal"):
@@ -1882,7 +2423,7 @@ class ConversationQAOrchestrator:
             if self._META_QUERY_PATTERN.search(request.question):
                 logger.info(
                     f"Meta-query intercepted (pre-LLM) for request_id={request_id}: "
-                    f"question={request.question[:80]!r}"
+                    f"question={redact_otp_codes(request.question[:80])!r}"
                 )
                 pipeline_metadata.intent_type = "meta_query_intercepted"
                 pipeline_metadata.routing_decision = {
@@ -2198,7 +2739,7 @@ class ConversationQAOrchestrator:
                 ):
                     logger.info(
                         f"Appointment gate suppressed false-positive appointment intent for request_id={request_id}: "
-                        f"question={request.question[:80]!r}"
+                        f"question={redact_otp_codes(request.question[:80])!r}"
                     )
                     resolved_intent, req_knowledge = self._resolve_non_appointment_contextual_intent(
                         request.question, conversation_context
@@ -2289,6 +2830,18 @@ class ConversationQAOrchestrator:
                         )
                         if booking_turn is not None:
                             answer, appointment_metadata = booking_turn
+                            if self._is_email_verification_gate_result(answer, appointment_metadata):
+                                otp_response = await self._begin_chat_email_verification_for_gate(
+                                    appointment_metadata,
+                                    request,
+                                    conversation_context,
+                                    guest_session,
+                                    conv_metadata,
+                                    pipeline_metadata,
+                                    fallback_booking=active_booking or existing_booking,
+                                )
+                                otp_response.request_id = request_id
+                                return otp_response
                             if appointment_metadata.get("phone_verified"):
                                 conv_metadata["phone_verified"] = True
                             pipeline_metadata.routing_decision = {
@@ -2374,9 +2927,11 @@ class ConversationQAOrchestrator:
                 conversation_context,
                 conv_metadata
             )
-            if (is_general_access_query or is_org_business_problem) and not has_assessment_objection:
+            if (is_general_access_query or is_org_business_problem or intent_result.assessment_relevance == "strong") and not has_assessment_objection:
                 intent_result.requires_knowledge = True
-                if routing_decision and routing_decision.knowledge_base_filters is not None:
+                if routing_decision:
+                    if routing_decision.knowledge_base_filters is None:
+                        routing_decision.knowledge_base_filters = []
                     if "SMAF Framework" not in routing_decision.knowledge_base_filters:
                         routing_decision.knowledge_base_filters.append("SMAF Framework")
             elif is_org_business_problem and has_assessment_objection:
@@ -2532,8 +3087,7 @@ class ConversationQAOrchestrator:
                             "Media & Published Work:\n"
                             "- Host of [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow) podcast / executive interview channel on YouTube.\n"
                             "- Primary Advisory Website: [navthethi.com](https://www.navthethi.com/)\n"
-                            "- Executive Link Hub: [go.navthethi.com](https://go.navthethi.com/)\n"
-                            "- Personal LinkedIn: [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/)\n"
+                            "- Personal LinkedIn: [LinkedIn](https://www.linkedin.com/in/navthethi/)\n"
                             "- Company LinkedIn: [Nav Thethi company page on LinkedIn](https://www.linkedin.com/company/TheNavThethi)\n\n"
                             "Professional Background & Education:\n"
                             "- Master's degree in business economics.\n"
@@ -2601,7 +3155,23 @@ class ConversationQAOrchestrator:
                     answer=clarification_text,
                     session_id=request.session_id,
                     status=QAStatus.SUCCESS,
-                    metadata=pipeline_metadata
+                    metadata={"pipeline_metadata": pipeline_metadata.model_dump()}
+                )
+
+            # Check for genuinely ambiguous episode referent across shows
+            if retrieval_result.retrieval_metadata and retrieval_result.retrieval_metadata.get("ambiguous_episode_referent"):
+                ambig_eps = retrieval_result.retrieval_metadata.get("ambiguous_episodes") or []
+                clarification_text = self._build_ambiguous_episode_clarification(ambig_eps)
+                pipeline_metadata.intent_type = IntentType.INFORMATIONAL.value
+                pipeline_metadata.routing_decision = {
+                    "workflow": "ambiguous_show_clarification",
+                    "deterministic": True
+                }
+                return QAResponse(
+                    answer=clarification_text,
+                    session_id=request.session_id,
+                    status=QAStatus.SUCCESS,
+                    metadata={"pipeline_metadata": pipeline_metadata.model_dump()}
                 )
 
             # Stage 6: Ivan response generation
@@ -2636,6 +3206,12 @@ class ConversationQAOrchestrator:
             finish_reason = getattr(generation_result, "finish_reason", None)
             pipeline_metadata.finish_reason = finish_reason if isinstance(finish_reason, str) else "stop"
             pipeline_metadata.is_truncated = (pipeline_metadata.finish_reason == "length")
+
+            if generation_result and getattr(generation_result, "response", None):
+                generation_result.response = self._ensure_assessment_recommendation_link(
+                    generation_result.response, intent_result, conversation_context,
+                    suppressed=has_assessment_objection,
+                )
 
             # Stage 7: Response validation
             logger.info(f"Stage: Response validation for request_id={request_id}")
@@ -2772,7 +3348,7 @@ class ConversationQAOrchestrator:
                         "ensure each recording URL is verified and matched 1-to-1 with its exact episode number and title, "
                         "never cite the 2-minute channel teaser/trailer (https://www.youtube.com/watch?v=5SCFlMpBbPQ) as a watch link for any episode or webinar (for Webinar 1 use https://www.youtube.com/watch?v=Q1NoprQy21A), "
                         "do not invent panelists or seat reservations, do not claim an event is paid or free unless explicit source evidence confirms it, "
-                        "and never instruct users to leave a 'FUTURE' marker or comment on a LinkedIn thread. Instead, guide them to message Nav directly on LinkedIn at [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/)."
+                        "and never instruct users to leave a 'FUTURE' marker or comment on a LinkedIn thread. Instead, guide them to message Nav directly on LinkedIn at [LinkedIn](https://www.linkedin.com/in/navthethi/)."
                     )
                 generation_result = await self._generate_response(
                     effective_question,
@@ -3009,7 +3585,8 @@ class ConversationQAOrchestrator:
                 intent_result=intent_result,
                 question=request.question,
                 is_objection=is_objection,
-                conversation_context=conversation_context
+                conversation_context=conversation_context,
+                evidence=assembled_context.retrieved_evidence if assembled_context else None
             )
             if active_booking and active_booking.status != BookingStatus.CANCELLED.value and not is_objection:
                 missing_fields = AppointmentBookingService._missing_fields(active_booking)
@@ -3060,7 +3637,7 @@ class ConversationQAOrchestrator:
         request_id = request.request_id or self._generate_request_id()
         logger.info(
             f"QA Orchestrator: Starting streaming answer for request_id={request_id}, "
-            f"question={request.question[:50]}..."
+            f"question={redact_otp_codes(request.question[:50])}..."
         )
 
         pipeline_metadata = QAPipelineMetadata()
@@ -3078,6 +3655,22 @@ class ConversationQAOrchestrator:
                 session_id_was_supplied=request.session_id is not None
             )
             conversation_id = conversation_context.conversation_id
+            chat_otp_response = await self._handle_chat_email_otp(
+                request, conversation_context, guest_session, pipeline_metadata
+            )
+            if chat_otp_response is not None:
+                chat_otp_response.request_id = request_id
+                yield {"type": "token", "token": chat_otp_response.answer}
+                yield {
+                    "type": "done",
+                    "answer": chat_otp_response.answer,
+                    "status": chat_otp_response.status.value,
+                    "conversation_id": chat_otp_response.conversation_id,
+                    "session_id": chat_otp_response.session_id,
+                    "request_id": chat_otp_response.request_id,
+                    "metadata": chat_otp_response.metadata,
+                }
+                return
             turn_index = len(conversation_context.recent_messages) + 1 if conversation_context.recent_messages else 1
 
             # Process user turn
@@ -3121,12 +3714,17 @@ class ConversationQAOrchestrator:
                     if getattr(f, "status", "active") == "active":
                         user_memory[f.key] = f.original_value
 
-            booking_res = await self.session.execute(
-                select(AppointmentModel)
-                .where(AppointmentModel.conversation_id == uuid.UUID(conversation_context.conversation_id))
-                .order_by(AppointmentModel.created_at.desc())
-            )
-            existing_booking = booking_res.scalars().first()
+            existing_booking = None
+            if conversation_context and conversation_context.conversation_id:
+                try:
+                    booking_res = await self.session.execute(
+                        select(AppointmentModel)
+                        .where(AppointmentModel.conversation_id == uuid.UUID(str(conversation_context.conversation_id)))
+                        .order_by(AppointmentModel.created_at.desc())
+                    )
+                    existing_booking = booking_res.scalars().first()
+                except (ValueError, TypeError, AttributeError):
+                    existing_booking = None
             if existing_booking and (not user_memory or not user_memory.get("name") or not user_memory.get("issue")):
                 booking_facts = {}
                 if existing_booking.name and (not user_memory or not user_memory.get("name")):
@@ -3155,7 +3753,7 @@ class ConversationQAOrchestrator:
                 prior_topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory)
                 if not prior_topic and existing_booking and existing_booking.status != BookingStatus.CONFIRMED.value and existing_booking.issue:
                     prior_topic = AppointmentBookingService.normalize_meeting_reason(existing_booking.issue)
-                if prior_topic:
+                if prior_topic and not AppointmentBookingService.is_factual_media_lookup(prior_topic):
                     conv_metadata["normalized_meeting_reason"] = prior_topic
             is_early_objection = bool(self.lead_classifier.is_objection(request.question))
 
@@ -3217,15 +3815,26 @@ class ConversationQAOrchestrator:
                 conv_metadata["awaiting_booking_slot"] = None
                 is_pending_confirmation = False
             else:
+                pending_offer = conv_metadata.get("pending_appointment_offer")
+                is_pending_availability_confirmation = (
+                    conv_metadata.get("booking_confirmation_state") == "PENDING_AVAILABILITY_CONFIRMATION"
+                    and conv_metadata.get("awaiting_booking_slot") == "availability_confirmation"
+                    and isinstance(pending_offer, dict)
+                    and pending_offer.get("purpose") == "availability_confirmation"
+                )
                 is_pending_confirmation = (
                     conv_metadata.get("booking_confirmation_state") == "PENDING_BOOKING_CONFIRMATION"
-                    or conv_metadata.get("pending_appointment_offer") is not None
+                    or is_pending_availability_confirmation
                 )
 
             if is_pending_confirmation:
                 if is_early_objection:
                     conv_metadata.pop("booking_confirmation_state", None)
                     conv_metadata.pop("pending_appointment_offer", None)
+                    conv_metadata.pop("awaiting_booking_slot", None)
+                    conv_metadata["booking_confirmation_state"] = None
+                    conv_metadata["pending_appointment_offer"] = None
+                    conv_metadata["awaiting_booking_slot"] = None
                     conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
                     conv_metadata["objection_active"] = True
                     if active_booking is not None:
@@ -3265,8 +3874,15 @@ class ConversationQAOrchestrator:
                     recent_msgs = getattr(conversation_context, "recent_messages", None) if conversation_context else None
                     _pending_offer = conv_metadata.get("pending_appointment_offer")
                     _pending_topic = _pending_offer.get("topic") if isinstance(_pending_offer, dict) else ""
+                    is_availability_confirmation_pending = (
+                        conv_metadata.get("booking_confirmation_state") == "PENDING_AVAILABILITY_CONFIRMATION"
+                        and conv_metadata.get("awaiting_booking_slot") == "availability_confirmation"
+                        and isinstance(_pending_offer, dict)
+                        and _pending_offer.get("purpose") == "availability_confirmation"
+                    )
                     is_topic_response = bool(
                         _pending_offer
+                        and not is_availability_confirmation_pending
                         and not has_inquiry
                         and not is_privacy_refusal
                         and not is_cancel_or_mind_change
@@ -3284,9 +3900,31 @@ class ConversationQAOrchestrator:
                             )
                         )
                     )
+                    # A pending appointment offer makes a substantive reply a
+                    # meeting reason, even if an unrelated earlier turn caused
+                    # the task policy's context-based continuation guard to fire.
+                    # Keep direct task-execution requests blocked; only ignore
+                    # the contextual veto for a reason supplied in response to
+                    # the active booking offer.
+                    is_booking_reason_response = bool(
+                        _pending_offer
+                        and not is_availability_confirmation_pending
+                        and AppointmentBookingService.extract_issue_from_user_message(
+                            request.question
+                        )
+                        and not TaskExecutionPolicy.is_task_execution_request(
+                            request.question
+                        )
+                    )
+                    task_execution_blocks_booking = (
+                        TaskExecutionPolicy.is_task_execution_request(
+                            request.question, recent_msgs
+                        )
+                        and not is_booking_reason_response
+                    )
                     is_confirmation = (
                         (is_explicit_consent or is_affirmative or is_renewed_intent or is_topic_response)
-                        and not TaskExecutionPolicy.is_task_execution_request(request.question, recent_msgs)
+                        and not task_execution_blocks_booking
                     )
 
                     if is_privacy_refusal:
@@ -3348,6 +3986,7 @@ class ConversationQAOrchestrator:
                         return
 
                     elif is_confirmation:
+                        booking_confirmation_context = dict(conv_metadata)
                         conv_metadata.pop("booking_confirmation_state", None)
                         pending_offer = conv_metadata.pop("pending_appointment_offer", None)
                         topic = pending_offer.get("topic") if isinstance(pending_offer, dict) else ""
@@ -3381,13 +4020,45 @@ class ConversationQAOrchestrator:
                             request.question,
                             initial_details=initial_details,
                             force_booking_intent=True,
-                            phone_verified=conv_metadata.get("phone_verified", False)
+                            phone_verified=conv_metadata.get("phone_verified", False),
+                            confirmation_context=booking_confirmation_context
                         )
                         if booking_turn is not None:
                             answer, appointment_metadata = booking_turn
+                            if self._is_email_verification_gate_result(
+                                answer, appointment_metadata
+                            ):
+                                otp_response = await self._begin_chat_email_verification_for_gate(
+                                    appointment_metadata,
+                                    request,
+                                    conversation_context,
+                                    guest_session,
+                                    conv_metadata,
+                                    pipeline_metadata,
+                                    fallback_booking=active_booking or existing_booking,
+                                )
+                                otp_response.request_id = request_id
+                                yield {"type": "token", "token": otp_response.answer}
+                                yield {
+                                    "type": "done",
+                                    "answer": otp_response.answer,
+                                    "status": otp_response.status.value,
+                                    "conversation_id": otp_response.conversation_id,
+                                    "session_id": otp_response.session_id,
+                                    "request_id": otp_response.request_id,
+                                    "metadata": otp_response.metadata,
+                                }
+                                return
                             if appointment_metadata.get("phone_verified"):
                                 conv_metadata["phone_verified"] = True
-                            if appointment_metadata.get("missing_fields"):
+                            if appointment_metadata.get("state") == "awaiting_availability_confirmation":
+                                conv_metadata["booking_confirmation_state"] = "PENDING_AVAILABILITY_CONFIRMATION"
+                                conv_metadata["pending_appointment_offer"] = {
+                                    "topic": appointment_metadata.get("issue", ""),
+                                    "purpose": "availability_confirmation",
+                                }
+                                conv_metadata["awaiting_booking_slot"] = "availability_confirmation"
+                            elif appointment_metadata.get("missing_fields"):
                                 conv_metadata["awaiting_booking_slot"] = appointment_metadata["missing_fields"][0]
                             elif appointment_metadata.get("state") == "slots_shown":
                                 conv_metadata["awaiting_booking_slot"] = "slot_selection"
@@ -3417,6 +4088,10 @@ class ConversationQAOrchestrator:
                     elif is_cancel_or_mind_change or is_declination:
                         conv_metadata.pop("booking_confirmation_state", None)
                         pending_offer = conv_metadata.pop("pending_appointment_offer", None)
+                        conv_metadata.pop("awaiting_booking_slot", None)
+                        conv_metadata["booking_confirmation_state"] = None
+                        conv_metadata["pending_appointment_offer"] = None
+                        conv_metadata["awaiting_booking_slot"] = None
                         topic = pending_offer.get("topic") if isinstance(pending_offer, dict) else ""
                         if not topic:
                             topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory) or ""
@@ -3651,12 +4326,46 @@ class ConversationQAOrchestrator:
                     conversation_context.contact_id,
                     request.question,
                     initial_details=initial_details,
-                    phone_verified=conv_metadata.get("phone_verified", False)
+                    phone_verified=conv_metadata.get("phone_verified", False),
+                    confirmation_context=conv_metadata
                 )
                 if booking_turn is not None:
                     answer, appointment_metadata = booking_turn
+                    if self._is_email_verification_gate_result(answer, appointment_metadata):
+                        otp_response = await self._begin_chat_email_verification_for_gate(
+                            appointment_metadata,
+                            request,
+                            conversation_context,
+                            guest_session,
+                            conv_metadata,
+                            pipeline_metadata,
+                            fallback_booking=active_booking,
+                        )
+                        otp_response.request_id = request_id
+                        yield {"type": "token", "token": otp_response.answer}
+                        yield {
+                            "type": "done",
+                            "answer": otp_response.answer,
+                            "status": otp_response.status.value,
+                            "conversation_id": otp_response.conversation_id,
+                            "session_id": otp_response.session_id,
+                            "request_id": otp_response.request_id,
+                            "metadata": otp_response.metadata,
+                        }
+                        return
                     if appointment_metadata.get("phone_verified"):
                         conv_metadata["phone_verified"] = True
+                    if appointment_metadata.get("state") == "awaiting_availability_confirmation":
+                        conv_metadata["booking_confirmation_state"] = "PENDING_AVAILABILITY_CONFIRMATION"
+                        conv_metadata["pending_appointment_offer"] = {
+                            "topic": appointment_metadata.get("issue", ""),
+                            "purpose": "availability_confirmation",
+                        }
+                        conv_metadata["awaiting_booking_slot"] = "availability_confirmation"
+                    elif appointment_metadata.get("state") == "slots_shown":
+                        conv_metadata["booking_confirmation_state"] = None
+                        conv_metadata["pending_appointment_offer"] = None
+                        conv_metadata["awaiting_booking_slot"] = "slot_selection"
                     if appointment_metadata.get("state") in ("cancelled", "cancelled_privacy_refusal"):
                         conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
                         conv_metadata.pop("booking_confirmation_state", None)
@@ -3936,7 +4645,7 @@ class ConversationQAOrchestrator:
             if self._META_QUERY_PATTERN.search(request.question):
                 logger.info(
                     f"Meta-query intercepted (stream pre-LLM) for request_id={request_id}: "
-                    f"question={request.question[:80]!r}"
+                    f"question={redact_otp_codes(request.question[:80])!r}"
                 )
                 conv_metadata["unresolved_topic_state"] = {}
                 await self._persist_conversation(
@@ -4235,7 +4944,7 @@ class ConversationQAOrchestrator:
                 ):
                     logger.info(
                         f"Appointment gate suppressed false-positive appointment intent for stream request_id={request_id}: "
-                        f"question={request.question[:80]!r}"
+                        f"question={redact_otp_codes(request.question[:80])!r}"
                     )
                     resolved_intent, req_knowledge = self._resolve_non_appointment_contextual_intent(
                         request.question, conversation_context
@@ -4385,9 +5094,11 @@ class ConversationQAOrchestrator:
                 conversation_context,
                 conv_metadata
             )
-            if (is_general_access_query or is_org_business_problem) and not has_assessment_objection:
+            if (is_general_access_query or is_org_business_problem or intent_result.assessment_relevance == "strong") and not has_assessment_objection:
                 intent_result.requires_knowledge = True
-                if routing_decision and routing_decision.knowledge_base_filters is not None:
+                if routing_decision:
+                    if routing_decision.knowledge_base_filters is None:
+                        routing_decision.knowledge_base_filters = []
                     if "SMAF Framework" not in routing_decision.knowledge_base_filters:
                         routing_decision.knowledge_base_filters.append("SMAF Framework")
             elif is_org_business_problem and has_assessment_objection:
@@ -4528,8 +5239,7 @@ class ConversationQAOrchestrator:
                             "Media & Published Work:\n"
                             "- Host of [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow) podcast / executive interview channel on YouTube.\n"
                             "- Primary Advisory Website: [navthethi.com](https://www.navthethi.com/)\n"
-                            "- Executive Link Hub: [go.navthethi.com](https://go.navthethi.com/)\n"
-                            "- Personal LinkedIn: [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/)\n"
+                            "- Personal LinkedIn: [LinkedIn](https://www.linkedin.com/in/navthethi/)\n"
                             "- Company LinkedIn: [Nav Thethi company page on LinkedIn](https://www.linkedin.com/company/TheNavThethi)\n\n"
                             "Professional Background & Education:\n"
                             "- Master's degree in business economics.\n"
@@ -4562,6 +5272,29 @@ class ConversationQAOrchestrator:
 
             # Stage 6: Ivan response generation (Streaming!)
             logger.info(f"Stage: Response streaming for request_id={request_id}")
+
+            # Check for genuinely ambiguous episode referent across shows for streaming parity
+            if retrieval_result.retrieval_metadata and retrieval_result.retrieval_metadata.get("ambiguous_episode_referent"):
+                ambig_eps = retrieval_result.retrieval_metadata.get("ambiguous_episodes") or []
+                clarification_text = self._build_ambiguous_episode_clarification(ambig_eps)
+                conv_metadata["unresolved_topic_state"] = {}
+                await self._persist_conversation(
+                    conversation_id,
+                    request.question,
+                    clarification_text,
+                    metadata=conv_metadata
+                )
+                yield {"type": "token", "token": clarification_text}
+                yield {
+                    "type": "done",
+                    "answer": clarification_text,
+                    "status": QAStatus.SUCCESS.value,
+                    "conversation_id": conversation_id,
+                    "session_id": guest_session.session_id,
+                    "request_id": request_id
+                }
+                return
+
             # Check privacy guardrails first
             if self._is_personal_privacy_query(request.question):
                 category = self._get_privacy_category(request.question)
@@ -4603,7 +5336,6 @@ class ConversationQAOrchestrator:
                     recent_msgs
                 )
                 yield {"type": "token", "token": exec_ans}
-                conv_metadata["unresolved_topic_state"] = {}
                 await self._persist_conversation(
                     conversation_id,
                     request.question,
@@ -4659,7 +5391,13 @@ class ConversationQAOrchestrator:
                 except Exception as e:
                     logger.warning(f"Fallback stream error in answer_stream ({e})")
 
+            full_response = self._ensure_assessment_recommendation_link(
+                full_response, intent_result, conversation_context,
+                suppressed=has_assessment_objection,
+            )
+
             # Validate response BEFORE emitting any token to the user
+            stream_status = QAStatus.SUCCESS
             if full_response and full_response.strip():
                 if gen_res is None or gen_res.response != full_response:
                     gen_res = ResponseGenerationResult(
@@ -4696,9 +5434,28 @@ class ConversationQAOrchestrator:
                         request.question,
                         recent_msgs
                     )
+                elif val_res.status == ValidationStatus.FAIL:
+                    stream_status = QAStatus.VALIDATION_FAILED
+                    logger.warning(
+                        f"answer_stream: Critical validation failure intercepted before emission for request_id={request_id}. "
+                        f"Violations: {getattr(val_res, 'violations', [])}"
+                    )
+                    if any(v.code in ("CREDENTIAL_LEAK", "INTERNAL_KEY_EXPOSURE") for v in getattr(val_res, "violations", [])):
+                        full_response = (
+                            "I cannot disclose private system credentials or internal keys. "
+                            "Feel free to ask about Nav Thethi's advisory frameworks, enterprise AI strategy, or digital transformation."
+                        )
+                    else:
+                        full_response = (
+                            "I don't currently have enough verified information about that. "
+                            "Is there something else I can help you with?"
+                        )
 
                 # Sanitize response text before streaming
-                full_response = self._sanitize_response_text(full_response)
+                full_response = self._sanitize_response_text(
+                    full_response,
+                    evidence=assembled_context.retrieved_evidence
+                )
 
                 # Emit validated tokens
                 yield {"type": "token", "token": full_response}
@@ -4727,7 +5484,10 @@ class ConversationQAOrchestrator:
 
             # Persist and finalize
             conv_metadata["unresolved_topic_state"] = {}
-            full_response = self._sanitize_response_text(full_response)
+            full_response = self._sanitize_response_text(
+                full_response,
+                evidence=assembled_context.retrieved_evidence
+            )
             await self._persist_conversation(
                 conversation_id,
                 request.question,
@@ -4738,7 +5498,7 @@ class ConversationQAOrchestrator:
             yield {
                 "type": "done",
                 "answer": full_response,
-                "status": QAStatus.SUCCESS.value,
+                "status": stream_status.value,
                 "conversation_id": conversation_id,
                 "session_id": guest_session.session_id,
                 "request_id": request_id
@@ -4756,6 +5516,19 @@ class ConversationQAOrchestrator:
                 "type": "error",
                 "message": "An error occurred while processing your question"
             }
+
+    @staticmethod
+    def _ensure_assessment_recommendation_link(response, intent_result, conversation_context=None, suppressed=False):
+        """Add the canonical link for a strong assessment recommendation if it is missing."""
+        if not response or not response.strip() or suppressed or not intent_result or intent_result.assessment_relevance != "strong":
+            return response
+        url = "https://nav.ac/dma7t"
+        if url in response:
+            return response
+        messages = getattr(conversation_context, "recent_messages", []) or []
+        if any(getattr(m, "role", None) in (MessageRole.ASSISTANT, "assistant", "ASSISTANT") and url in (getattr(m, "content", "") or "") for m in messages[-4:]):
+            return response
+        return response.rstrip() + "\n\nIf useful, the Strategic Maturity Assessment can help establish an organizational baseline and identify priorities: " + url
 
     def _evaluate_org_context(
         self,
@@ -5389,7 +6162,8 @@ class ConversationQAOrchestrator:
         intent_result=None,
         question: str = "",
         is_objection: bool = False,
-        conversation_context=None
+        conversation_context=None,
+        evidence: Optional[List[Any]] = None
     ) -> QAResponse:
         """Build the final QA response based on validation result."""
         if validation_result.status == ValidationStatus.PASS:
@@ -5489,7 +6263,10 @@ class ConversationQAOrchestrator:
         # Post-generation sanitizer: deterministically strip robotic retrieval
         # opener phrases that occasionally leak through the LLM prompt boundary.
         # This is a middleware safety net — not a replacement for prompt hygiene.
-        final_answer = self._sanitize_response_text(final_answer)
+        final_answer = self._sanitize_response_text(
+            final_answer,
+            evidence=evidence
+        )
 
         return QAResponse(
             answer=final_answer,
@@ -5502,9 +6279,10 @@ class ConversationQAOrchestrator:
         )
 
     @classmethod
-    def _sanitize_response_text(cls, text: str) -> str:
+    def _sanitize_response_text(cls, text: str, evidence: Optional[List[Any]] = None) -> str:
         """
-        Strip robotic retrieval opener phrases from the start of a response.
+        Strip robotic retrieval opener phrases from the start of a response,
+        and deterministically correct generic podcast hyperlink labels to exact verified episode titles.
 
         These phrases (e.g. "Based on the retrieved knowledge...") occasionally
         leak through LLM instruction boundaries and violate Ivan's natural,
@@ -5540,6 +6318,84 @@ class ConversationQAOrchestrator:
             cleaned,
             flags=re.IGNORECASE,
         )
+
+        # Deterministic podcast hyperlink anchor text correction
+        if evidence and cleaned:
+            url_to_title: Dict[str, str] = {}
+            ambiguous_urls: Set[str] = set()
+
+            for ev in evidence:
+                meta = ev.get("metadata", {}) if isinstance(ev, dict) else (getattr(ev, "metadata", {}) or {})
+                title_val = meta.get("title")
+                if not (isinstance(title_val, str) and title_val.strip()):
+                    title_val = meta.get("episode_title")
+                if not (isinstance(title_val, str) and title_val.strip()):
+                    continue
+                verified_title = title_val.strip()
+
+                candidate_urls = []
+                for k in ("watch_url", "recording_url"):
+                    u = meta.get(k)
+                    if u and isinstance(u, str):
+                        candidate_urls.append(u.strip())
+
+                content_text = ev.get("content", "") if isinstance(ev, dict) else (getattr(ev, "content", "") or "")
+                for m in re.finditer(r'(https?://(?:www\.)?(?:youtube\.com/watch\?v=|youtu\.be/)[a-zA-Z0-9_\-]+[^\s\)]*)', content_text):
+                    candidate_urls.append(m.group(1).rstrip(".,;!?:"))
+
+                for raw_u in candidate_urls:
+                    norm_u = raw_u.lower().rstrip("/")
+                    if any(c in norm_u for c in ("@thenavthethishow", "@maturitycode")) and "watch?v=" not in norm_u and "youtu.be/" not in norm_u:
+                        continue
+                    vid_m = re.search(r'(?:youtube\.com/watch\?v=|youtu\.be/)([a-zA-Z0-9_\-]{8,15})', norm_u)
+                    keys = [norm_u]
+                    if vid_m:
+                        keys.append(f"yt_vid:{vid_m.group(1)}")
+
+                    for key in keys:
+                        if key in url_to_title and url_to_title[key] != verified_title:
+                            ambiguous_urls.add(key)
+                        else:
+                            url_to_title[key] = verified_title
+
+            for amb_key in ambiguous_urls:
+                url_to_title.pop(amb_key, None)
+
+            if url_to_title:
+                def _replace_generic_podcast_link(match: re.Match) -> str:
+                    anchor = match.group(1).strip()
+                    url = match.group(2).strip()
+
+                    is_generic = bool(
+                        re.match(
+                            r'^(?:Watch\s+)?(?:the\s+)?(?:full\s+)?(?:Episode|Podcast|Video)(?:\s+\d+)?(?:\s+on\s+YouTube)?$',
+                            anchor,
+                            re.IGNORECASE
+                        )
+                        or re.match(
+                            r'^(?:Episode\s+\d+|Watch\s+(?:it\s+)?on\s+YouTube|YouTube)$',
+                            anchor,
+                            re.IGNORECASE
+                        )
+                    )
+                    if not is_generic:
+                        return match.group(0)
+
+                    norm_url = url.lower().rstrip("/")
+                    vid_m = re.search(r'(?:youtube\.com/watch\?v=|youtu\.be/)([a-zA-Z0-9_\-]{8,15})', norm_url)
+                    vid_key = f"yt_vid:{vid_m.group(1)}" if vid_m else None
+
+                    verified_title = url_to_title.get(norm_url) or (url_to_title.get(vid_key) if vid_key else None)
+                    if verified_title:
+                        return f"[{verified_title}]({url})"
+
+                    return match.group(0)
+
+                cleaned = re.sub(
+                    r'\[([^\]]+)\]\((https?://[^\s)]+)\)',
+                    _replace_generic_podcast_link,
+                    cleaned
+                )
 
         # Capitalise first letter if the substitution left a lower-case start
         if cleaned and not cleaned[0].isupper() and (text[0].isupper() or len(text) > 0):

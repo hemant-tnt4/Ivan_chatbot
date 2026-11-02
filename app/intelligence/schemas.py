@@ -1,5 +1,5 @@
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -59,6 +59,8 @@ class IntentResult(BaseModel):
     confidence: float = Field(default=0.5, ge=0.0, le=1.0)
     requires_knowledge: bool = True
     requires_conversation_context: bool = False
+    assessment_relevance: Literal["strong", "potential", "none"] = "none"
+    assessment_relevance_reason: Optional[str] = None
     normalized_query: Optional[str] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
 

@@ -872,26 +872,50 @@ class YouTubeService:
             self._cache_timestamp = now
         return latest_ep
 
-    def resolve_channel_target(self, query: str) -> Tuple[Optional[str], str, bool]:
+    def resolve_channel_target(
+        self,
+        query: str,
+        default_to_primary: bool = True
+    ) -> Tuple[Optional[str], Optional[str], bool]:
         """
         Identify whether a query targets Channel A (TNT), Channel B (CTMC), or an unverified channel (e.g. CTNC).
         Returns: (channel_id, channel_display_name, is_unverified)
         """
         q_lower = query.lower()
         
-        # Explicit check for unverified channel acronyms/names (e.g. "CTNC")
+        # 1. Explicit check for unverified channel acronyms/names (e.g. "CTNC")
         if re.search(r'\bctnc\b', q_lower):
             return (None, "CTNC", True)
             
-        # Check for CTMC / Maturity Code (explicit channel names or acronyms)
+        # 2. Check for CTMC / Maturity Code (explicit channel names or acronyms)
         is_ctmc = bool(re.search(r'\b(?:ctmc|cmtc|ctm|maturity\s*code|cracking\s+the\s+maturity\s+code)\b', q_lower))
         if is_ctmc:
             cid = self.secondary_channel_id or getattr(settings, "YOUTUBE_CTMC_CHANNEL_ID", "UCAXegx7fGly_3S-urgpg3vQ")
             return (cid, "Cracking the Maturity Code (CTMC)", False)
-            
-        # Default to Channel A (The Nav Thethi Show / TNT / TNTS)
-        cid = self.primary_channel_id or getattr(settings, "YOUTUBE_NAV_SHOW_CHANNEL_ID", "UC096iJatjqhDG0JQrjtEK2Q")
-        return (cid, "The Nav Thethi Show (TNT)", False)
+
+        # 3. Check for The Nav Thethi Show / TNT / TNTS
+        is_tnt = bool(re.search(r'\b(?:tnt|tnts|the\s+nav\s+thethi\s+show|nav\s+thethi\s+show|nav\s+thethi\s+podcast|nav(?:[\'’]s)?\s+(?:show|podcast))\b', q_lower))
+        if is_tnt:
+            cid = self.primary_channel_id or getattr(settings, "YOUTUBE_NAV_SHOW_CHANNEL_ID", "UC096iJatjqhDG0JQrjtEK2Q")
+            return (cid, "The Nav Thethi Show (TNT)", False)
+
+        # 4. Check for unrecognized explicit show names (e.g. "Episode 20 of The XYZ Show" or "of XYZ")
+        # Ensure ambiguous or unrecognized show names do not accidentally become unrestricted cross-show lookups
+        unrec_match = re.search(
+            r'\b(?:of|in|from|on)\s+(?:the\s+)?([a-z0-9_\'-]+(?:\s+[a-z0-9_\'-]+){0,3}?)\s*(?:podcast|show|channel|series)\b',
+            q_lower
+        )
+        if unrec_match:
+            cand = unrec_match.group(1).strip()
+            if cand and cand not in ("our", "your", "this", "the", "a", "an", "his"):
+                return (None, unrec_match.group(0).strip(), True)
+
+        # 5. Default to Channel A if default_to_primary is enabled
+        if default_to_primary:
+            cid = self.primary_channel_id or getattr(settings, "YOUTUBE_NAV_SHOW_CHANNEL_ID", "UC096iJatjqhDG0JQrjtEK2Q")
+            return (cid, "The Nav Thethi Show (TNT)", False)
+
+        return (None, None, False)
 
     async def get_latest_webinar(self, force_refresh: bool = False) -> Optional[YouTubeEpisode]:
         """Retrieve the authoritative newest webinar or live audit from CTMC."""
@@ -918,8 +942,20 @@ class YouTubeService:
     ) -> Optional[YouTubeEpisode]:
         """Find a specific podcast episode by its episode number."""
         videos = await self.get_channel_videos(channel_id=channel_id)
+        sec_cid = self.secondary_channel_id or getattr(settings, "YOUTUBE_CTMC_CHANNEL_ID", "UCAXegx7fGly_3S-urgpg3vQ")
         for v in videos:
             if v.is_episode and v.episode_number == episode_number:
+                if channel_id and v.channel_id and v.channel_id != channel_id:
+                    continue
+                # If searching CTMC channel, ensure the video is genuinely Cracking the Maturity Code,
+                # not The Digital Maturity Blueprint or a webinar series
+                if channel_id and channel_id == sec_cid:
+                    v_desc = (v.description or "").lower()
+                    v_title = (v.title or "").lower()
+                    if "digital maturity blueprint" in v_desc or "digital maturity blueprint" in v_title:
+                        continue
+                    if getattr(v, "is_webinar", False):
+                        continue
                 return self._convert_video_to_episode(v)
         return None
 

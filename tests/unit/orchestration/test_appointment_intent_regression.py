@@ -50,7 +50,7 @@ async def test_explicit_booking_explains_purpose_and_asks_reason_first(db_sessio
 
 
 @pytest.mark.asyncio
-async def test_explicit_booking_collects_in_exact_order(db_session):
+async def test_explicit_booking_collects_in_exact_order(db_session, verify_appointment_email):
     """Scenario B & E: Full explicit booking flow collects in exact order: Reason -> Name -> Email -> Company -> Phone -> Phone Verification."""
     orchestrator = ConversationQAOrchestrator(db_session)
     guest_session = await orchestrator.guest_session_service.resolve(None)
@@ -94,7 +94,7 @@ async def test_explicit_booking_collects_in_exact_order(db_session):
     ))
     assert "What phone number can Nav use to reach you?" in res5.answer
 
-    # 6. Phone -> All details collected -> Availability fetched directly without OTP gate
+    # 6. Phone -> all details collected -> asks permission to check availability.
     with patch("app.booking.service.GoogleCalendarProvider.get_timezone", return_value="UTC"), \
          patch("app.booking.service.GoogleCalendarProvider.get_busy_periods", return_value=[]):
         res6 = await orchestrator.answer(QARequest(
@@ -102,8 +102,20 @@ async def test_explicit_booking_collects_in_exact_order(db_session):
             conversation_id=res1.conversation_id,
             session_id=guest_session.session_id
         ))
-        assert res6.metadata["appointment_booking"]["state"] == "slots_shown"
-        assert "currently available times" in res6.answer.lower()
+        assert res6.metadata["appointment_booking"]["state"] == "awaiting_availability_confirmation"
+        assert "Would you like me to check" in res6.answer
+
+        await verify_appointment_email(
+            res1.conversation_id, "sarah@cyberdyne.com", guest_session.session_id
+        )
+
+        res7 = await orchestrator.answer(QARequest(
+            question="Sure",
+            conversation_id=res1.conversation_id,
+            session_id=guest_session.session_id
+        ))
+        assert res7.metadata["appointment_booking"]["state"] == "slots_shown"
+        assert "currently available times" in res7.answer.lower()
 
 
 

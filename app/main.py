@@ -10,6 +10,7 @@ import httpx
 from app.api.v1.chat import router as chat_router
 from app.api.v1.crawl import router as crawl_router
 from app.api.v1.appointments import router as appointments_router
+from app.api.v1.verification import router as verification_router
 from app.api.v1.dependencies import validate_auth_configuration
 from app.api.v1.health import router as health_router
 from app.conversation_ai.router import router as ghl_router
@@ -73,6 +74,7 @@ app.include_router(health_router, prefix="/api/v1")
 app.include_router(chat_router, prefix="/api/v1")
 app.include_router(crawl_router, prefix="/api/v1")
 app.include_router(appointments_router, prefix="/api/v1")
+app.include_router(verification_router, prefix="/api/v1")
 app.include_router(ghl_router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")
 

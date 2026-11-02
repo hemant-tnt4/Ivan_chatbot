@@ -11,18 +11,19 @@ The 3 database integration test files:
 are strictly excluded and continue to use the real PostgreSQL engine and session.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import uuid
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.conversation.guest_sessions import GuestSession, GuestSessionService
 from app.conversation.schemas import ConversationContext, Message, MessageRole
 from app.conversation.service import ConversationContextService
 from app.conversation.user_memory import UserMemoryService
-from app.db.models import AppointmentModel, ConversationModel
+from app.db.models import AppointmentModel, ConversationModel, EmailOTPVerificationModel
 from app.orchestration.qa_orchestrator import ConversationQAOrchestrator
 
 
@@ -148,14 +149,21 @@ class MockDatabaseSession:
 
     def __init__(self):
         self.appointments = {}
+        self.email_verifications = []
         self.conv_svc = InMemoryConversationService()
         self.guest_svc = InMemoryGuestSessionService()
         self.mem_svc = InMemoryUserMemoryService()
 
     def add(self, obj):
         if isinstance(obj, AppointmentModel):
+            if obj.id is None:
+                obj.id = uuid.uuid4()
             cid = str(obj.conversation_id)
             self.appointments.setdefault(cid, []).append(obj)
+        elif isinstance(obj, EmailOTPVerificationModel):
+            if obj.id is None:
+                obj.id = uuid.uuid4()
+            self.email_verifications.append(obj)
 
     async def flush(self):
         pass
@@ -181,6 +189,19 @@ class MockDatabaseSession:
     async def execute(self, statement, *args, **kwargs):
         stmt_str = str(statement).lower()
         res = MagicMock()
+
+        if "email_otp_verifications" in stmt_str:
+            params = statement.compile().params
+            booking_id = next((v for k, v in params.items() if k.startswith("booking_id")), None)
+            email = next((v for k, v in params.items() if k.startswith("email")), None)
+            matches = [
+                row for row in self.email_verifications
+                if row.booking_id == booking_id
+                and row.email == email
+                and row.verified_at is not None
+            ]
+            res.scalar_one_or_none.return_value = matches[0].id if matches else None
+            return res
 
         if "appointments" in stmt_str:
             all_b = []
@@ -292,3 +313,35 @@ async def db_session(request, real_database_engine, monkeypatch):
     monkeypatch.setattr(UserMemoryService, "__init__", patched_mem_init)
 
     yield session
+
+
+@pytest.fixture
+def verify_appointment_email(db_session):
+    """Create a persisted, appointment-bound verified email record for booking-flow tests."""
+    async def _verify(conversation_id, email, session_id):
+        guest_session = await GuestSessionService(db_session).resolve(session_id)
+        result = await db_session.execute(
+            select(AppointmentModel).where(
+                AppointmentModel.conversation_id == uuid.UUID(str(conversation_id))
+            )
+        )
+        booking = result.scalars().first()
+        assert booking is not None, "Appointment must be persisted before adding its verified email record"
+        normalized_email = email.strip().lower()
+        assert (booking.email or "").lower() == normalized_email
+        now = datetime.now(timezone.utc)
+        verification = EmailOTPVerificationModel(
+            booking_id=booking.id,
+            session_hash=guest_session.token_hash,
+            email=normalized_email,
+            otp_hash="test-verified-otp-hash",
+            otp_salt="test-verified-otp-salt",
+            expires_at=now + timedelta(minutes=10),
+            attempts=0,
+            verified_at=now,
+        )
+        db_session.add(verification)
+        await db_session.flush()
+        return verification
+
+    return _verify

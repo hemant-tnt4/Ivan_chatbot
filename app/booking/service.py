@@ -46,7 +46,7 @@ from app.booking.schemas import (
 from app.conversation.guest_sessions import hash_session_token
 from app.core.config import Settings, settings
 from app.core.logging import logger
-from app.db.models import AppointmentModel, ConversationModel, GuestSessionModel, MessageModel
+from app.db.models import AppointmentModel, ConversationModel, EmailOTPVerificationModel, GuestSessionModel, MessageModel
 
 
 class BookingNotFound(Exception):
@@ -55,6 +55,13 @@ class BookingNotFound(Exception):
 
 class InvalidBookingRequest(Exception):
     """Selected appointment data is invalid."""
+
+
+class EmailVerificationRequired(InvalidBookingRequest):
+    """Availability or booking needs a persisted email verification record."""
+
+
+EMAIL_VERIFICATION_REQUIRED_MESSAGE = "Verify the appointment email address before continuing."
 
 
 class SlotUnavailable(Exception):
@@ -188,6 +195,37 @@ class AppointmentBookingService:
         if not text or not isinstance(text, str):
             return False
         return bool(cls.ASSESSMENT_ACCESS_PATTERN.search(text.strip()))
+
+    AVAILABILITY_CONFIRMATION_PATTERN = re.compile(
+        r"^(?:"
+        r"yes(?:\s+please)?|yeah|yep|sure|okay|ok|certainly|definitely|"
+        r"sounds\s+good|that\s+works\s+for\s+me|that\s+would\s+be\s+great|"
+        r"let's\s+proceed|let's\s+do\s+it|go\s+ahead|all\s+set|"
+        r"i\s+would|i\s+am\s+good\s+with\s+that|please\s+do|book\s+it|please\s+book\s+it"
+        r")"
+        r"(?:\s*(?:[,;:!?-]?\s*(?:please|let's\s+(?:proceed|do\s+it)|go\s+ahead|book\s+it))?)?"
+        r"[.!?]?$",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def is_availability_confirmation_message(cls, text: Optional[str]) -> bool:
+        """Detect clear affirmative replies to a booking offer or availability prompt."""
+        if not text or not isinstance(text, str):
+            return False
+
+        normalized = " ".join(text.strip().split())
+        if not normalized:
+            return False
+
+        lowered = normalized.lower()
+        if re.search(r"\b(?:not\s+yet|maybe|perhaps|not\s+sure|depends|i\s+have\s+a\s+question|i\s+need\s+to\s+think|later)\b", lowered):
+            return False
+        if re.search(r"\b(?:question|clarify|more\s+info|need\s+details|details?)\b", lowered):
+            return False
+
+        return bool(cls.AVAILABILITY_CONFIRMATION_PATTERN.fullmatch(normalized))
+
     CANCELLATION_STATUS_PATTERN = re.compile(
         r"\b(?:"
         r"(?:is|was|has)\s+(?:my|the|this|that)?\s*(?:appointment|booking|meeting|call|session|workflow)\s+(?:been\s+)?cancelled(?:\s+now)?|"
@@ -363,12 +401,70 @@ class AppointmentBookingService:
     )
 
     @classmethod
+    def is_factual_media_lookup(cls, text: Optional[str]) -> bool:
+        """
+        Check if a text is a one-off factual media lookup, podcast episode search,
+        profile query, contact-info request, or other non-business informational query.
+        Such queries must NOT become persistent business objectives across turns.
+        """
+        if not text or not isinstance(text, str):
+            return False
+        clean = text.strip()
+        if not clean:
+            return False
+
+        # 1. Media / podcast / video / episode search patterns
+        if re.search(
+            r"\b(?:"
+            r"(?:share|give|send|provide|find|show|get|post)\s+(?:me\s+)?(?:the\s+)?(?:link|url|episode|video|recording|podcast)\b|"
+            r"(?:link|url)\s+(?:to|for)\s+(?:the\s+)?(?:episode|podcast|video|webinar|show)\b|"
+            r"(?:episode|podcast|video)\s+(?:featuring|with|about|titled|where|discussing)\b|"
+            r"(?:where\s+can\s+i\s+(?:watch|listen|find|view))\b|"
+            r"^(?:watch\s+)?episode\s+\d+\b|"
+            r"(?:watch\s+on\s+youtube|episode\s+\d+\s+on\s+youtube)|"
+            r"(?:latest|recent|next)\s+episode"
+            r")",
+            clean,
+            re.IGNORECASE
+        ):
+            return True
+
+        # 2. Profile / identity / background queries
+        if re.search(
+            r"\b(?:"
+            r"who\s+is\s+nav(?:\s+thethi)?|"
+            r"what\s+is\s+nav(?:'s)?\s+background|"
+            r"where\s+does\s+nav\s+live|"
+            r"where\s+is\s+nav\s+based|"
+            r"tell\s+me\s+about\s+nav(?:\s+thethi)?|"
+            r"whose\s+digital\s+twin\s+are\s+you"
+            r")\b",
+            clean,
+            re.IGNORECASE
+        ):
+            return True
+
+        # 3. Pure contact / social media requests
+        if re.search(
+            r"\b(?:"
+            r"(?:give|share|send|provide)\s+(?:me\s+)?(?:nav(?:'s)?\s+)?(?:email|phone|contact|linkedin|social\s+media)\b|"
+            r"(?:what\s+is\s+(?:nav(?:'s)?\s+)?(?:email|phone|linkedin|contact))\b|"
+            r"(?:how\s+(?:can|do)\s+i\s+(?:contact|reach|email|call)\s+nav)\b"
+            r")",
+            clean,
+            re.IGNORECASE
+        ):
+            return True
+
+        return False
+
+    @classmethod
     def normalize_meeting_reason(cls, text: Optional[str]) -> Optional[str]:
         """Normalize a meeting reason by stripping booking intent wrappers and conversational prefixes."""
         if not text or not isinstance(text, str):
             return None
         clean = text.strip()
-        if cls.is_pure_contact_request(clean):
+        if cls.is_pure_contact_request(clean) or cls.is_factual_media_lookup(clean):
             return None
         # Reject bare booking action commands
         if re.match(
@@ -390,7 +486,7 @@ class AppointmentBookingService:
         # Strip intent wrapper prefix (e.g. 'We want to discuss...')
         clean = cls.INTENT_WRAPPER_PATTERN.sub("", clean).strip()
         clean = clean.rstrip(".?! \t\n\r")
-        if not clean or cls.is_pure_contact_request(clean) or len(clean) < 3:
+        if not clean or cls.is_pure_contact_request(clean) or cls.is_factual_media_lookup(clean) or len(clean) < 3:
             return None
         # Reject raw summary / informational commands at the start of string
         if re.search(
@@ -715,17 +811,20 @@ class AppointmentBookingService:
             self.session.add(booking)
 
         booking.name = details.name.strip()
+        previous_email = booking.email
         try:
             booking.email = validate_email(
                 details.email,
                 check_deliverability=False
-            ).normalized
+            ).normalized.lower()
         except EmailNotValidError as exc:
             raise InvalidBookingRequest("Please provide a valid email address.") from exc
+        if previous_email and previous_email.lower() != booking.email.lower():
+            await self._invalidate_email_verification(booking)
         self._set_valid_phone(booking, details.phone)
         booking.company_name = details.company_name.strip()
         booking.issue = details.issue.strip()
-        booking.state = BookingState.READY_FOR_AVAILABILITY.value
+        booking.state = BookingState.EMAIL_VERIFICATION_PENDING.value
         await self.session.commit()
         await self._sync_user_memory(booking, conversation_id)
         return booking
@@ -737,7 +836,8 @@ class AppointmentBookingService:
         user_message: str,
         initial_details: Optional[dict[str, Optional[str]]] = None,
         force_booking_intent: bool = False,
-        phone_verified: Optional[bool] = None
+        phone_verified: Optional[bool] = None,
+        confirmation_context: Optional[dict] = None,
     ) -> Optional[tuple[str, dict]]:
         """Handle booking requests and active detail collection without calling the LLM."""
         result = await self.session.execute(
@@ -817,7 +917,7 @@ class AppointmentBookingService:
 
         if self.EXPLICIT_CONTACT_REQUEST_PATTERN.search(user_message):
             return (
-                f"You can reach Nav directly by email at **{self.NAV_DIRECT_EMAIL}** or connect with him on LinkedIn at [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/).",
+                f"You can reach Nav directly by email at **{self.NAV_DIRECT_EMAIL}** or connect with him on LinkedIn at [LinkedIn](https://www.linkedin.com/in/navthethi/).",
                 {"state": "direct_email_provided"}
             )
 
@@ -1126,39 +1226,7 @@ class AppointmentBookingService:
                 self._chat_metadata(booking, "collecting_details", missing_before)
             )
 
-        if booking.state == BookingState.READY_FOR_AVAILABILITY.value:
-            try:
-                availability = await self.get_availability(
-                    booking.id,
-                    conversation_id
-                )
-            except InvalidBookingRequest as exc:
-                return (
-                    str(exc),
-                    self._chat_metadata(booking, "invalid_request")
-                )
-            except CalendarNotConfigured:
-                return (
-                    "I have all your details, but appointment scheduling is temporarily unavailable. "
-                    "Please try again later.",
-                    self._chat_metadata(booking, "calendar_not_configured")
-                )
-            except CalendarError:
-                logger.exception("Calendar availability lookup failed for booking_id=%s", booking.id)
-                return (
-                    f"I have recorded all your details, but I couldn’t check the live calendar right now. "
-                    f"Nav will get in touch with you directly, or feel free to email him at **{self.NAV_DIRECT_EMAIL}**.",
-                    self._chat_metadata(booking, "calendar_unavailable")
-                )
-
-            booking.state = BookingState.SLOTS_SHOWN.value
-            await self.session.commit()
-            response = self._format_slots(availability)
-            return response, self._chat_metadata(booking, "slots_shown", slots=[
-                slot.model_dump(mode="json") for slot in availability.slots
-            ], timezone=availability.timezone)
-
-        elif booking.state == BookingState.SLOTS_SHOWN.value:
+        if booking.state == BookingState.SLOTS_SHOWN.value:
             # Handle slot selection
             slot_selection = await self._handle_slot_selection(
                 booking,
@@ -1240,28 +1308,128 @@ class AppointmentBookingService:
         details_after = (booking.name, booking.email, booking.phone, booking.company_name, booking.issue)
         detail_provided = (details_before != details_after) or issue_provided_in_turn
 
-        # If user did NOT provide any contact detail on an existing booking (e.g. they asked a question or changed topic):
+        availability_confirmation_pending = bool(
+            isinstance(confirmation_context, dict)
+            and confirmation_context.get("booking_confirmation_state") == "PENDING_AVAILABILITY_CONFIRMATION"
+            and confirmation_context.get("awaiting_booking_slot") == "availability_confirmation"
+            and isinstance(confirmation_context.get("pending_appointment_offer"), dict)
+            and confirmation_context["pending_appointment_offer"].get("purpose") == "availability_confirmation"
+        )
+        availability_lookup_authorized = False
+        if (
+            booking.status == BookingStatus.PENDING.value
+            and booking.state == BookingState.COLLECTING_DETAILS.value
+            and not detail_provided
+            and not self._missing_fields(booking)
+        ):
+            invalid_fields = self._invalid_required_fields(booking)
+            if invalid_fields:
+                field = invalid_fields[0]
+                return (
+                    f"Please check your {field.replace('_', ' ')} and provide a valid value before I check appointment availability.",
+                    self._chat_metadata(booking, "collecting_details", invalid_fields)
+                )
+
+            if self.is_availability_confirmation_message(user_message):
+                if not availability_confirmation_pending:
+                    booking.state = BookingState.COLLECTING_DETAILS.value
+                    await self.session.commit()
+                    return (
+                        "Would you like me to check the currently available appointment times now?",
+                        self._chat_metadata(booking, "awaiting_availability_confirmation")
+                    )
+                # Context is consumed before lookup, so a replay cannot trigger another lookup.
+                booking.state = BookingState.READY_FOR_AVAILABILITY.value
+                await self.session.commit()
+                availability_lookup_authorized = True
+            elif availability_confirmation_pending:
+                booking.state = BookingState.COLLECTING_DETAILS.value
+                await self.session.commit()
+                return (
+                    "Please confirm whether you want me to check the currently available appointment times.",
+                    self._chat_metadata(booking, "awaiting_availability_confirmation")
+                )
+
+        if booking.state == BookingState.READY_FOR_AVAILABILITY.value and not availability_lookup_authorized:
+            booking.state = BookingState.COLLECTING_DETAILS.value
+            await self.session.commit()
+            return (
+                "Would you like me to check the currently available appointment times now?",
+                self._chat_metadata(booking, "awaiting_availability_confirmation")
+            )
+
+        if booking.state == BookingState.READY_FOR_AVAILABILITY.value and availability_lookup_authorized:
+            try:
+                availability = await self.get_availability(
+                    booking.id,
+                    conversation_id
+                )
+            except EmailVerificationRequired as exc:
+                booking.state = BookingState.COLLECTING_DETAILS.value
+                await self.session.commit()
+                return (
+                    str(exc),
+                    self._chat_metadata(booking, "email_verification_required")
+                )
+            except InvalidBookingRequest as exc:
+                return (
+                    str(exc),
+                    self._chat_metadata(booking, "invalid_request")
+                )
+            except CalendarNotConfigured:
+                return (
+                    "I have all your details, but appointment scheduling is temporarily unavailable. "
+                    "Please try again later.",
+                    self._chat_metadata(booking, "calendar_not_configured")
+                )
+            except CalendarError:
+                logger.exception("Calendar availability lookup failed for booking_id=%s", booking.id)
+                return (
+                    f"I have recorded all your details, but I couldn’t check the live calendar right now. "
+                    f"Nav will get in touch with you directly, or feel free to email him at **{self.NAV_DIRECT_EMAIL}**.",
+                    self._chat_metadata(booking, "calendar_unavailable")
+                )
+
+            booking.state = BookingState.SLOTS_SHOWN.value
+            await self.session.commit()
+            response = self._format_slots(availability)
+            return response, self._chat_metadata(booking, "slots_shown", slots=[
+                slot.model_dump(mode="json") for slot in availability.slots
+            ], timezone=availability.timezone)
+
+        # If the user did not provide a new detail on an existing booking,
+        # preserve the active workflow unless contextual confirmation handled it above.
         if not is_new_booking and not detail_provided:
-            # If user reiterated booking intent, prompt them for the next missing field rather than falling back to RAG
+            missing = self._missing_fields(booking)
+
+            # If the user reiterated booking intent, prompt for missing details.
             if (
                 self.BOOKING_INTENT_PATTERN.search(user_message)
                 or self.IMPLICIT_TALK_NAV_PATTERN.search(user_message)
                 or self.RESUME_BOOKING_PATTERN.search(user_message)
             ):
-                missing = self._missing_fields(booking)
                 if missing:
                     booking.state = BookingState.COLLECTING_DETAILS.value
                     await self.session.commit()
                     first_missing = missing[0]
                     intro = self._format_meeting_intro(booking.issue, missing)
+
                     if first_missing == "issue":
-                        prompt_q = f"Let's start with the reason for your meeting. {self.FIELD_QUESTIONS['issue']}"
+                        prompt_q = (
+                            f"Let's start with the reason for your meeting. "
+                            f"{self.FIELD_QUESTIONS['issue']}"
+                        )
                     else:
                         prompt_q = self.FIELD_QUESTIONS[first_missing]
+
                     return (
                         f"{intro}{prompt_q}",
-                        self._chat_metadata(booking, "collecting_details", missing)
+                        self._chat_metadata(
+                            booking, "collecting_details", missing
+                        )
                     )
+
+            # Preserve normal RAG handling for unrelated messages.
             booking.state = BookingState.COLLECTING_DETAILS.value
             await self.session.commit()
             return None
@@ -1288,40 +1456,13 @@ class AppointmentBookingService:
                 self._chat_metadata(booking, "collecting_details", missing)
             )
 
-        # All details are collected! Directly lookup availability without OTP verification
-        booking.state = BookingState.READY_FOR_AVAILABILITY.value
+        # All details are collected; ask before making the availability lookup.
+        booking.state = BookingState.COLLECTING_DETAILS.value
         await self.session.commit()
-
-        try:
-            availability = await self.get_availability(
-                booking.id,
-                conversation_id
-            )
-        except InvalidBookingRequest as exc:
-            return (
-                str(exc),
-                self._chat_metadata(booking, "invalid_request")
-            )
-        except CalendarNotConfigured:
-            return (
-                "I have all your details, but appointment scheduling is temporarily unavailable. "
-                "Please try again later.",
-                self._chat_metadata(booking, "calendar_not_configured")
-            )
-        except CalendarError:
-            logger.exception("Calendar availability lookup failed for booking_id=%s", booking.id)
-            return (
-                f"I have recorded all your details, but I couldn’t check the live calendar right now. "
-                f"Nav will get in touch with you directly, or feel free to email him at **{self.NAV_DIRECT_EMAIL}**.",
-                self._chat_metadata(booking, "calendar_unavailable")
-            )
-
-        booking.state = BookingState.SLOTS_SHOWN.value
-        await self.session.commit()
-        response = self._format_slots(availability)
-        return response, self._chat_metadata(booking, "slots_shown", slots=[
-            slot.model_dump(mode="json") for slot in availability.slots
-        ], timezone=availability.timezone)
+        return (
+            "I have all the required details. Would you like me to check the currently available appointment times now?",
+            self._chat_metadata(booking, "awaiting_availability_confirmation")
+        )
 
     async def _handle_slot_selection(
         self,
@@ -1516,6 +1657,7 @@ class AppointmentBookingService:
         )
         if booking.status != BookingStatus.PENDING.value:
             raise InvalidBookingRequest("This booking is not awaiting a time selection.")
+        await self._require_email_verification(booking, session_id=session_id)
 
         timezone_name = await asyncio.to_thread(self.calendar.get_timezone)
         try:
@@ -1608,6 +1750,7 @@ class AppointmentBookingService:
             raise InvalidBookingRequest("This booking cannot be confirmed.")
         if self._missing_fields(booking):
             raise InvalidBookingRequest("Required booking details are incomplete.")
+        await self._require_email_verification(booking, session_id=session_id)
 
         booking_id = booking.id
         event_id = booking.id.hex
@@ -1863,6 +2006,41 @@ class AppointmentBookingService:
                 raise BookingNotFound()
         return booking
 
+    async def _require_email_verification(
+        self, booking: AppointmentModel, *, session_id: Optional[str] = None
+    ) -> None:
+        conversation = await self.session.get(ConversationModel, booking.conversation_id)
+        if conversation is None:
+            raise BookingNotFound()
+        expected_session_hash = (
+            hash_session_token(session_id) if session_id else conversation.owner_session_hash
+        )
+        if not expected_session_hash:
+            raise EmailVerificationRequired(EMAIL_VERIFICATION_REQUIRED_MESSAGE)
+        result = await self.session.execute(
+            select(EmailOTPVerificationModel.id).where(
+                EmailOTPVerificationModel.booking_id == booking.id,
+                EmailOTPVerificationModel.email == (booking.email or "").lower(),
+                EmailOTPVerificationModel.session_hash == expected_session_hash,
+                EmailOTPVerificationModel.verified_at.is_not(None),
+            )
+        )
+        if result.scalar_one_or_none() is None:
+            raise EmailVerificationRequired(EMAIL_VERIFICATION_REQUIRED_MESSAGE)
+
+    async def _invalidate_email_verification(self, booking: AppointmentModel) -> None:
+        result = await self.session.execute(
+            select(EmailOTPVerificationModel)
+            .where(EmailOTPVerificationModel.booking_id == booking.id)
+            .with_for_update()
+        )
+        verification = result.scalar_one_or_none()
+        if isinstance(verification, EmailOTPVerificationModel):
+            verification.verified_at = None
+            verification.otp_hash = ""
+            verification.otp_salt = ""
+            verification.expires_at = datetime.now(timezone.utc)
+
     async def _collect_details(
         self,
         booking: AppointmentModel,
@@ -1872,24 +2050,27 @@ class AppointmentBookingService:
         missing_before = self._missing_fields(booking)
 
         # 1. Email extraction
+        previous_email = booking.email
         email_match = self.EMAIL_PATTERN.search(message)
         if email_match:
             try:
                 booking.email = validate_email(
                     email_match.group(0),
                     check_deliverability=False
-                ).normalized
+                ).normalized.lower()
             except EmailNotValidError as exc:
                 raise InvalidBookingRequest(
                     "That email address doesn’t look valid. Please enter a valid email."
                 ) from exc
+        if previous_email and booking.email and previous_email.lower() != booking.email.lower():
+            await self._invalidate_email_verification(booking)
         elif booking.email is None and "email" in missing_before and "@" in message:
             candidate = message.strip()
             try:
                 booking.email = validate_email(
                     candidate,
                     check_deliverability=False
-                ).normalized
+                ).normalized.lower()
             except EmailNotValidError as exc:
                 raise InvalidBookingRequest(
                     "That email address doesn’t look valid. Please enter a valid email."
@@ -1940,6 +2121,28 @@ class AppointmentBookingService:
                 booking.name = candidate
 
         # 4. Issue extraction
+        # Let a user revise an appointment's purpose explicitly while intake is
+        # active. Ordinary answers such as a name or company never replace it.
+        if booking.issue:
+            revised_reason = re.match(
+                r"^\s*(?:actually\s*[,:-]?\s*)?(?:instead\s*[,:-]?\s*)?"
+                r"(?:i(?:'d|\s+would)\s+like\s+to\s+discuss|"
+                r"i\s+want\s+to\s+discuss|the\s+(?:new\s+)?reason\s+is|"
+                r"change\s+(?:the\s+)?reason\s+to|let's\s+change\s+it\s+to)\s+"
+                r"(.+?)\s*[.!?]*\s*$",
+                message,
+                re.IGNORECASE,
+            )
+            if revised_reason:
+                revised_text = re.sub(
+                    r"\s+instead\s*$", "", revised_reason.group(1), flags=re.IGNORECASE
+                )
+                normalized_reason = self.normalize_meeting_reason(
+                    revised_text
+                )
+                if normalized_reason:
+                    booking.issue = normalized_reason
+
         if not booking.issue:
             issue_match = self.ISSUE_PATTERN.search(message)
             if issue_match:
@@ -2053,6 +2256,7 @@ class AppointmentBookingService:
             logger.exception("Failed to sync booking details to user memory")
 
     def _set_valid_phone(self, booking: AppointmentModel, raw_phone: str) -> None:
+        previous_phone = booking.phone
         if phonenumbers is None:
             # Minimal fallback validation: require at least 7 digits
             digit_count = sum(c.isdigit() for c in raw_phone)
@@ -2062,6 +2266,8 @@ class AppointmentBookingService:
                     "Please provide a valid phone number with country code."
                 )
             booking.phone = raw_phone.strip()
+            if previous_phone and previous_phone != booking.phone:
+                booking.phone_verified_at = None
             return
         try:
             parsed = phonenumbers.parse(raw_phone, self.config.APPOINTMENT_PHONE_REGION)
@@ -2077,6 +2283,8 @@ class AppointmentBookingService:
             parsed,
             phonenumbers.PhoneNumberFormat.E164
         )
+        if previous_phone and previous_phone != booking.phone:
+            booking.phone_verified_at = None
 
     @staticmethod
     def _parse_requested_schedule(
@@ -2157,9 +2365,10 @@ class AppointmentBookingService:
             return None
         msg_clean = message.strip()
 
-        # Skip messages that are pure contact requests, cancellations, refusals, or contact info
+        # Skip messages that are pure contact requests, cancellations, refusals, contact info, or factual media lookups
         if (
             AppointmentBookingService.is_pure_contact_request(msg_clean)
+            or AppointmentBookingService.is_factual_media_lookup(msg_clean)
             or AppointmentBookingService.CANCEL_PATTERN.search(msg_clean)
             or AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(msg_clean)
             or AppointmentBookingService.EMAIL_PATTERN.search(msg_clean)
@@ -2274,7 +2483,7 @@ class AppointmentBookingService:
             flags=re.IGNORECASE
         )
         norm = AppointmentBookingService.normalize_meeting_reason(cleaned)
-        if norm and not AppointmentBookingService.is_pure_contact_request(norm):
+        if norm and not AppointmentBookingService.is_pure_contact_request(norm) and not AppointmentBookingService.is_factual_media_lookup(norm):
             return norm
 
         return None
@@ -2306,6 +2515,29 @@ class AppointmentBookingService:
     def _missing_fields(booking: AppointmentModel) -> list[str]:
         return [field for field in AppointmentBookingService.REQUIRED_FIELDS
                 if not getattr(booking, field)]
+
+    def _invalid_required_fields(self, booking: AppointmentModel) -> list[str]:
+        invalid = []
+        try:
+            validate_email(booking.email, check_deliverability=False)
+        except (EmailNotValidError, TypeError):
+            invalid.append("email")
+
+        if phonenumbers is None:
+            if sum(char.isdigit() for char in (booking.phone or "")) < 7:
+                invalid.append("phone")
+        else:
+            try:
+                parsed_phone = phonenumbers.parse(
+                    booking.phone,
+                    self.config.APPOINTMENT_PHONE_REGION,
+                )
+            except (phonenumbers.NumberParseException, TypeError):
+                invalid.append("phone")
+            else:
+                if not phonenumbers.is_valid_number(parsed_phone):
+                    invalid.append("phone")
+        return invalid
 
     def _apply_contact_details(
         self,

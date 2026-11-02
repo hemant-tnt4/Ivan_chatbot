@@ -528,7 +528,7 @@ class TestWebinarPricingAndParticipation:
         response = (
             "Specific guest-selection criteria and speaker invitation processes are not confirmed in our current records. "
             "If you would like to express interest in joining as a guest or participating in future webinars, "
-            "you can message Nav directly on LinkedIn: [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/)."
+            "you can message Nav directly on LinkedIn: [LinkedIn](https://www.linkedin.com/in/navthethi/)."
         )
         request = validation_request_factory(response, evidence, current_user_message="How can I come as a guest in the webinar?")
         result = grounding_validator.validate(request)

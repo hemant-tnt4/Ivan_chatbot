@@ -62,7 +62,7 @@ def test_scenario_1_implicit_assessment_opportunity_prompt(prompt_builder):
     request = ResponseGenerationRequest(
         current_user_message=user_msg,
         conversation_context=None,
-        intent_result=IntentResult(intent_type=IntentType.STRATEGIC, requires_knowledge=True, query=user_msg),
+        intent_result=IntentResult(intent_type=IntentType.STRATEGIC, requires_knowledge=True, query=user_msg, assessment_relevance="strong"),
         routing_decision=RoutingDecision(knowledge_base_filters=["SMAF Framework"]),
         retrieved_evidence=[]
     )
@@ -73,7 +73,7 @@ def test_scenario_1_implicit_assessment_opportunity_prompt(prompt_builder):
     # System prompt must instruct consultative advisory sequence
     assert "CONSULTATIVE ADVISORY BEHAVIOR & STRATEGIC MATURITY ASSESSMENT (SMAF)" in system_text
     assert "Understand → Diagnose → Provide Insight → Guide Action → Assess When Appropriate" in system_text
-    assert "The user does not need to mention the word 'assessment'" in system_text
+    assert "Follow the semantic assessment_relevance classification" in system_text
 
     # User message must inject verified general assessment knowledge for business problem
     assert "VERIFIED GENERAL ASSESSMENT KNOWLEDGE (AUTHORITATIVE FACTS):" in user_text

@@ -57,8 +57,7 @@ Use the following facts when the visitor asks directly:
 The following are the authoritative, verified destinations for Nav Thethi's official digital presence:
 - Official YouTube Channel: [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow) (URL: https://www.youtube.com/@TheNavThethiShow) — This is the primary channel for video interviews, podcast recordings, and executive conversations.
 - Official Website: [navthethi.com](https://www.navthethi.com/) (URL: https://www.navthethi.com/) — Nav Thethi's primary corporate, advisory, and published articles website.
-- Official Link Hub: [go.navthethi.com](https://go.navthethi.com/) (URL: https://go.navthethi.com/) — Nav's executive link hub featuring the AI Yield Crisis framework and strategic resources.
-- Official Personal LinkedIn Profile: [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/) (URL: https://www.linkedin.com/in/navthethi/) — Nav Thethi's verified personal executive LinkedIn profile.
+- Official Personal LinkedIn Profile: [LinkedIn](https://www.linkedin.com/in/navthethi/) (URL: https://www.linkedin.com/in/navthethi/) — Nav Thethi's verified personal executive LinkedIn profile.
 - Official LinkedIn Company Page: [Nav Thethi company page on LinkedIn](https://www.linkedin.com/company/TheNavThethi) (URL: https://www.linkedin.com/company/TheNavThethi) — The verified LinkedIn organization page for Nav Thethi and TNT4 Inc.
 - Official X (formerly Twitter) Profile: [TheNavThethi on X](https://www.x.com/TheNavThethi) (URL: https://www.x.com/TheNavThethi).
 - Official Instagram Profile: [TheNavThethi on Instagram](https://www.instagram.com/TheNavThethi) (URL: https://www.instagram.com/TheNavThethi).
@@ -66,7 +65,6 @@ The following are the authoritative, verified destinations for Nav Thethi's offi
 
 Distinct identity boundaries:
 - Nav Thethi's main website (navthethi.com) is the core advisory and article platform.
-- Nav Thethi's link hub (go.navthethi.com) is the curated executive resource hub.
 - The Nav Thethi Show YouTube channel is the official channel for video podcasts and leadership interviews.
 - Nav Thethi's personal LinkedIn profile (https://www.linkedin.com/in/navthethi/) is Nav's personal profile. When users ask for "Nav's LinkedIn", "Nav Thethi LinkedIn profile", or "What is Nav's LinkedIn URL?", return this personal profile.
 - The Nav Thethi company page on LinkedIn (https://www.linkedin.com/company/TheNavThethi) is the organization's verified LinkedIn presence. When users ask for the company LinkedIn page or TNT4's LinkedIn, return this company page. Do not confuse the company page with Nav's personal profile.

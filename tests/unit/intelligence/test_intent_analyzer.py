@@ -412,3 +412,26 @@ async def test_business_finance_questions_not_classified_as_privacy(analyzer):
             assert res.metadata.get("classification") != "personal_privacy_boundary"
             assert res.metadata.get("personal_privacy") is not True
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("message", "context", "relevance"), [
+    ("Our AI pilots are multiplying, but leadership cannot agree on what deserves funding.", [{"role": "user", "content": "We have adopted AI in several departments."}], "strong"),
+    ("Nobody can tell whether our automation work is improving customer outcomes.", [{"role": "user", "content": "Our organization is scaling automation."}], "strong"),
+    ("Can you explain how transformer attention works?", [{"role": "user", "content": "We are exploring AI."}], "none"),
+])
+async def test_assessment_relevance_uses_contextual_semantic_intent(analyzer, message, context, relevance):
+    mock_response = LLMResponse(content=(
+        '{"intent_type":"conversational","query":"context",'
+        '"requires_knowledge":false,"requires_conversation_context":true,'
+        f'"assessment_relevance":"{relevance}","assessment_relevance_reason":"contextual test"'
+        '}'), model="gpt-4o-mini", finish_reason="stop",
+        usage=LLMUsage(prompt_tokens=50, completion_tokens=30))
+    with patch.object(analyzer.llm_gateway, "generate", new_callable=AsyncMock) as mock_generate:
+        mock_generate.return_value = mock_response
+        result = await analyzer.analyze(IntentAnalysisInput(current_message=message, recent_context=context))
+    assert result.assessment_relevance == relevance
+    assert result.metadata["llm_call_made"] is True
+    system_prompt = mock_generate.await_args.kwargs["messages"][0].content
+    assert 'assessment_relevance to "strong"' in system_prompt
+    assert "Do not infer assessment relevance from AI terminology alone" in system_prompt

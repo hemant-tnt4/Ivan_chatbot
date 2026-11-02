@@ -249,6 +249,7 @@ class AppointmentModel(Base):
     name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     email: Mapped[Optional[str]] = mapped_column(String(320), nullable=True)
     phone: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    phone_verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     company_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     issue: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     calendar_event_id: Mapped[Optional[str]] = mapped_column(String(128))
@@ -282,7 +283,7 @@ class AppointmentModel(Base):
             name="chk_appointments_status"
         ),
         CheckConstraint(
-            "state IN ('BOOKING_REQUESTED', 'COLLECTING_DETAILS', "
+            "state IN ('BOOKING_REQUESTED', 'COLLECTING_DETAILS', 'EMAIL_VERIFICATION_PENDING', "
             "'READY_FOR_AVAILABILITY', 'SLOTS_SHOWN', 'SLOT_SELECTED', "
             "'BOOKING_IN_PROGRESS', 'BOOKED', 'BOOKING_FAILED', 'CANCELLED')",
             name="chk_appointments_state"
@@ -295,6 +296,31 @@ class AppointmentModel(Base):
         ),
         Index("idx_appointments_conversation_created", "conversation_id", "created_at"),
         Index("ix_appointments_calendar_event_id", "calendar_event_id", unique=True),
+    )
+
+
+class EmailOTPVerificationModel(Base):
+    """One active, session and appointment bound email OTP at a time."""
+    __tablename__ = "email_otp_verifications"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    booking_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("appointments.id", ondelete="CASCADE"), nullable=False
+    )
+    session_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    email: Mapped[str] = mapped_column(String(320), nullable=False, index=True)
+    otp_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    otp_salt: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        CheckConstraint("attempts >= 0", name="chk_email_otp_attempts_nonnegative"),
+        UniqueConstraint("booking_id", name="uq_email_otp_booking_id"),
+        Index("ix_email_otp_session_email", "session_hash", "email"),
     )
 
 # ---------------------------------------------------------------------------

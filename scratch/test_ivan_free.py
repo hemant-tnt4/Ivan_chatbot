@@ -6,7 +6,7 @@ headers = {"Authorization": f"Bearer {api_key}"}
 payload = {
     "model": "openrouter/free",
     "messages": [
-        {"role": "system", "content": "You are Ivan, Nav Thethi's AI executive assistant. When asked about Nav's LinkedIn, return [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/)."},
+        {"role": "system", "content": "You are Ivan, Nav Thethi's AI executive assistant. When asked about Nav's LinkedIn, return [LinkedIn](https://www.linkedin.com/in/navthethi/)."},
         {"role": "user", "content": "What is Nav's LinkedIn?"}
     ]
 }

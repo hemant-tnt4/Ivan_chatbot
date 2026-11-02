@@ -464,3 +464,23 @@ async def test_scenario_10_streaming_consistency(db_session):
     done3 = [e for e in events3 if e.get("type") == "done"][0]
     assert "governance" in done3["answer"].lower()
     assert "what email" not in done3["answer"].lower()
+
+
+def test_strong_assessment_recommendation_adds_canonical_link_once():
+    intent = IntentResult(
+        intent_type=IntentType.CONVERSATIONAL,
+        query="organizational maturity concern",
+        assessment_relevance="strong",
+    )
+    answer = ConversationQAOrchestrator._ensure_assessment_recommendation_link(
+        "A cross-functional baseline can help clarify priorities.", intent
+    )
+    assert answer.count("https://nav.ac/dma7t") == 1
+
+    unchanged = ConversationQAOrchestrator._ensure_assessment_recommendation_link(answer, intent)
+    assert unchanged == answer
+
+    objected = ConversationQAOrchestrator._ensure_assessment_recommendation_link(
+        "Understood; we can discuss another approach.", intent, suppressed=True
+    )
+    assert "https://nav.ac/dma7t" not in objected

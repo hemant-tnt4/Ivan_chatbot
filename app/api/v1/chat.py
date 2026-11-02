@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import require_api_key
+from app.booking.email_otp import redact_otp_codes
 from app.conversation.guest_sessions import ConversationAccessError
 from app.core.config import settings
 from app.core.logging import logger
@@ -45,7 +46,10 @@ async def chat(
     Returns:
         QAResponse with answer and orchestration metadata
     """
-    logger.info(f"Received chat request: question={request.question[:50]}..., conversation_id={request.conversation_id}")
+    logger.info(
+        f"Received chat request: question={redact_otp_codes(request.question[:50])}..., "
+        f"conversation_id={request.conversation_id}"
+    )
 
     try:
         # Instantiate orchestrator with database session
@@ -137,7 +141,7 @@ async def chat_stream(
         )
 
     logger.info(
-        f"Received streaming chat request: question={question[:50]}..., "
+        f"Received streaming chat request: question={redact_otp_codes(question[:50])}..., "
         f"conversation_id={clean_conversation_id}, session_id={clean_session_id}"
     )
 

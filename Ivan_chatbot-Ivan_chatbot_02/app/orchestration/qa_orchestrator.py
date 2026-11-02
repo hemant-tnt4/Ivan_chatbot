@@ -1740,8 +1740,7 @@ class ConversationQAOrchestrator:
                             "Media & Published Work:\n"
                             "- Host of [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow) podcast / executive interview channel on YouTube.\n"
                             "- Primary Advisory Website: [navthethi.com](https://www.navthethi.com/)\n"
-                            "- Executive Link Hub: [go.navthethi.com](https://go.navthethi.com/)\n"
-                            "- Personal LinkedIn: [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/)\n"
+                            "- Personal LinkedIn: [LinkedIn](https://www.linkedin.com/in/navthethi/)\n"
                             "- Company LinkedIn: [Nav Thethi company page on LinkedIn](https://www.linkedin.com/company/TheNavThethi)\n\n"
                             "Professional Background & Education:\n"
                             "- Master's degree in business economics.\n"
@@ -1964,7 +1963,7 @@ class ConversationQAOrchestrator:
                         "ensure each recording URL is verified and matched 1-to-1 with its exact episode number and title, "
                         "never cite the 2-minute channel teaser/trailer (https://www.youtube.com/watch?v=5SCFlMpBbPQ) as a watch link for any episode or webinar (for Webinar 1 use https://www.youtube.com/watch?v=Q1NoprQy21A), "
                         "do not invent panelists or seat reservations, do not claim an event is paid or free unless explicit source evidence confirms it, "
-                        "and never instruct users to leave a 'FUTURE' marker or comment on a LinkedIn thread. Instead, guide them to message Nav directly on LinkedIn at [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/)."
+                        "and never instruct users to leave a 'FUTURE' marker or comment on a LinkedIn thread. Instead, guide them to message Nav directly on LinkedIn at [LinkedIn](https://www.linkedin.com/in/navthethi/)."
                     )
                 generation_result = await self._generate_response(
                     request.question,
@@ -3364,8 +3363,7 @@ class ConversationQAOrchestrator:
                             "Media & Published Work:\n"
                             "- Host of [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow) podcast / executive interview channel on YouTube.\n"
                             "- Primary Advisory Website: [navthethi.com](https://www.navthethi.com/)\n"
-                            "- Executive Link Hub: [go.navthethi.com](https://go.navthethi.com/)\n"
-                            "- Personal LinkedIn: [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/)\n"
+                            "- Personal LinkedIn: [LinkedIn](https://www.linkedin.com/in/navthethi/)\n"
                             "- Company LinkedIn: [Nav Thethi company page on LinkedIn](https://www.linkedin.com/company/TheNavThethi)\n\n"
                             "Professional Background & Education:\n"
                             "- Master's degree in business economics.\n"

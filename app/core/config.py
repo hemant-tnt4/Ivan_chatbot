@@ -121,6 +121,16 @@ class Settings(BaseSettings):
     APPOINTMENT_SLOT_DURATION_MINUTES: int = Field(default=30, ge=15, le=120)
     APPOINTMENT_PHONE_REGION: str = "IN"
 
+    # Transactional email and appointment email verification.
+    EMAIL_PROVIDER: str = "brevo"
+    BREVO_API_KEY: SecretStr = SecretStr("")
+    EMAIL_FROM_ADDRESS: str = ""
+    EMAIL_FROM_NAME: str = "Ivan - Nav Thethi"
+    EMAIL_OTP_EXPIRY_SECONDS: int = Field(default=300, ge=60, le=3600)
+    EMAIL_OTP_LENGTH: int = Field(default=6, ge=6, le=6)
+    EMAIL_OTP_MAX_ATTEMPTS: int = Field(default=5, ge=1, le=20)
+    EMAIL_OTP_RESEND_COOLDOWN: int = Field(default=60, ge=1, le=3600)
+
     # ------------------------------------------------------------------ #
     # Rate limiting                                                        #
     # ------------------------------------------------------------------ #

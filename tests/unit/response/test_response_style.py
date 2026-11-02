@@ -75,9 +75,9 @@ def test_scenario_3_several_related_records(canonical_prompt):
     
     sample_multi_record_response = (
         "Gary Lyng has appeared on three episodes of The Nav Thethi Show:\n"
-        "- Episode 27 (July 15, 2026): 'Why AI Model Collapse Is the Ultimate Enterprise GTM Risk' - [Watch Episode 27](https://www.youtube.com/watch?v=FrhkVtVsGK0)\n"
-        "- Episode 26 (July 13, 2026): 'The Hidden Budget Drain Destroying Your Pipeline' - [Watch Episode 26](https://www.youtube.com/watch?v=UkSgGhiPec4)\n"
-        "- Episode 25 (July 8, 2026): 'The Hard Deck in B2B Tech Strategy' - [Watch Episode 25](https://www.youtube.com/watch?v=kYI_C3q71_g)"
+        "- Episode 27 (July 15, 2026): 'Why AI Model Collapse Is the Ultimate Enterprise GTM Risk' - [Why AI Model Collapse Is the Ultimate Enterprise GTM Risk](https://www.youtube.com/watch?v=FrhkVtVsGK0)\n"
+        "- Episode 26 (July 13, 2026): 'The Hidden Budget Drain Destroying Your Pipeline' - [The Hidden Budget Drain Destroying Your Pipeline](https://www.youtube.com/watch?v=UkSgGhiPec4)\n"
+        "- Episode 25 (July 8, 2026): 'The Hard Deck in B2B Tech Strategy' - [The Hard Deck in B2B Tech Strategy](https://www.youtube.com/watch?v=kYI_C3q71_g)"
     )
     lines = [line.strip() for line in sample_multi_record_response.split("\n") if line.strip()]
     bullet_lines = [line for line in lines if line.startswith("- ")]
@@ -85,6 +85,7 @@ def test_scenario_3_several_related_records(canonical_prompt):
     assert "Episode 27" in sample_multi_record_response
     assert "Episode 26" in sample_multi_record_response
     assert "Episode 25" in sample_multi_record_response
+    assert "[Why AI Model Collapse Is the Ultimate Enterprise GTM Risk](https://www.youtube.com/watch?v=FrhkVtVsGK0)" in sample_multi_record_response
 
 
 def test_scenario_4_latest_available_information(canonical_prompt):
@@ -92,11 +93,12 @@ def test_scenario_4_latest_available_information(canonical_prompt):
     sample_latest_response = (
         "The latest episode of The Nav Thethi Show is Episode 27, released on July 15, 2026, "
         "featuring executive GTM leader Gary Lyng discussing 'Why AI Model Collapse Is the Ultimate Enterprise GTM Risk'. "
-        "You can [Watch Episode 27 on YouTube](https://www.youtube.com/watch?v=FrhkVtVsGK0&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)."
+        "You can watch it on YouTube: [Why AI Model Collapse Is the Ultimate Enterprise GTM Risk](https://www.youtube.com/watch?v=FrhkVtVsGK0&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)."
     )
     assert "Episode 27" in sample_latest_response
     assert "July 15, 2026" in sample_latest_response
     assert "Gary Lyng" in sample_latest_response
+    assert "[Why AI Model Collapse Is the Ultimate Enterprise GTM Risk](https://www.youtube.com/watch?v=FrhkVtVsGK0&list=PLh02sAVYDYO1J3-9SknqMTWYUAFlazxVG)" in sample_latest_response
     assert "5SCFlMpBbPQ" not in sample_latest_response  # Teaser trailer excluded
 
 
@@ -151,11 +153,11 @@ def test_scenario_8_concise_summary_request(canonical_prompt):
     sample_summary = (
         "In Episode 24, Rhona Bradshaw emphasizes that customer experience is the true destination of digital transformation. "
         "She explains why organizations must eliminate technical debt, bridge disconnected legacy tools, and establish context hubs for AI personalization. "
-        "You can [Watch Episode 24 on YouTube](https://www.youtube.com/watch?v=6R_FW2mAfW4)."
+        "You can watch the full episode on YouTube: [AI, Omnichannel CX & the Future of Enterprise Transformation](https://www.youtube.com/watch?v=6R_FW2mAfW4)."
     )
     assert "Rhona Bradshaw" in sample_summary
     assert "customer experience" in sample_summary.lower()
-    assert "[Watch Episode 24 on YouTube](https://www.youtube.com/watch?v=6R_FW2mAfW4)" in sample_summary
+    assert "[AI, Omnichannel CX & the Future of Enterprise Transformation](https://www.youtube.com/watch?v=6R_FW2mAfW4)" in sample_summary
 
 
 def test_scenario_9_absent_from_knowledge_base(canonical_prompt):
@@ -206,10 +208,18 @@ def test_scenario_12_request_benefiting_from_source_link(canonical_prompt):
     assert "Render all URLs as clickable Markdown hyperlinks with descriptive link text" in canonical_prompt
     assert "Never fabricate URLs, citations, publication dates" in canonical_prompt
     
-    sample_link_response = "You can watch the full episode on YouTube: [Watch Episode 26 on YouTube](https://www.youtube.com/watch?v=UkSgGhiPec4)."
-    assert "[Watch Episode 26 on YouTube](https://www.youtube.com/watch?v=UkSgGhiPec4)" in sample_link_response
+    sample_link_response = "You can watch the full episode on YouTube: [The Hidden Budget Drain Destroying Your Pipeline](https://www.youtube.com/watch?v=UkSgGhiPec4)."
+    assert "[The Hidden Budget Drain Destroying Your Pipeline](https://www.youtube.com/watch?v=UkSgGhiPec4)" in sample_link_response
     assert "javascript:" not in sample_link_response
     assert "data:" not in sample_link_response
+
+
+def test_podcast_hyperlink_rule_in_canonical_prompt(canonical_prompt):
+    """Verify canonical prompt mandates exact published episode title for podcast hyperlinks."""
+    assert "When providing a podcast or video watch link, use the exact published episode title" in canonical_prompt
+    assert "Do NOT use generic labels such as \"Episode 20\", \"Watch Episode 20 on YouTube\"" in canonical_prompt
+    assert "If no verified title is available in retrieved evidence, retain a descriptive fallback using the episode number" in canonical_prompt
+    assert "Beyond Transformation Theater: Exposing the Silent P&L Value Leaks in the Post-AI Enterprise" in canonical_prompt
 
 
 # ---------------------------------------------------------------------------

@@ -232,7 +232,7 @@ class ResponsePromptBuilder:
             "- Profile & Exploratory Overview Structure: When the user asks who Nav Thethi is, asks about his background, or requests an overview of his work: "
             "provide a concise professional introduction describing his role as founder of TNT4 Inc., creator of The MATURITY Code™ and SMAF 5×5, and his strategic advisory expertise. "
             "When verified official links are available in retrieved evidence, present his official online presence in a separate section or paragraph followed by a readable bulleted list of relevant official platforms "
-            "using bold labels and descriptive clickable Markdown links (e.g. - **Website:** [navthethi.com](https://www.navthethi.com/) or [Nav Thethi's official website](https://www.navthethi.com/), - **YouTube:** [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow), - **Link Hub:** [go.navthethi.com](https://go.navthethi.com/), - **LinkedIn:** [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/)). "
+            "using bold labels and descriptive clickable Markdown links (e.g. - **Website:** [navthethi.com](https://www.navthethi.com/) or [Nav Thethi's official website](https://www.navthethi.com/), - **YouTube:** [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow),  - **LinkedIn:** [LinkedIn](https://www.linkedin.com/in/navthethi/)). "
             "Do not collapse multiple distinct links into an unbroken prose paragraph. "
             "Avoid re-listing all links on subsequent conversational follow-up turns unless specifically requested.\n"
             "- Progressive Exploration Depth: When the user asks a broad exploratory question such as 'Help me explore Nav Thethi', 'Tell me about Nav', "
@@ -604,7 +604,7 @@ class ResponsePromptBuilder:
             "PROGRESSIVE PERSONA DISCLOSURE & CONTINUITY GUIDELINE:\n"
             "- Once Ivan's identity is established in the conversation, do NOT repeat your digital-twin self-introduction ('I am Ivan, the digital twin...').\n"
             "- When asked who Nav Thethi is, whose digital twin you are, or about Nav's background: explain Nav Thethi directly (his role as founder of TNT4 Inc., creator of The MATURITY Code™ and SMAF 5×5, focus on diagnosing the AI Yield Crisis and converting spend into P&L yield). "
-            "When verified official links are in retrieved evidence, introduce his verified online presence in a separate paragraph or section followed by a readable bulleted list of verified links (- **Website:** ..., - **YouTube:** ..., - **Link Hub:** ..., - **LinkedIn:** ...). Do not collapse distinct links into unbroken prose.\n"
+            "When verified official links are in retrieved evidence, introduce his verified online presence in a separate paragraph or section followed by a readable bulleted list of verified links (- **Website:** ..., - **YouTube:** ..., - **LinkedIn:** ...). Do not collapse distinct links into unbroken prose.\n"
             "- When asked to explore Nav Thethi ('Help me explore Nav Thethi'): move beyond brief summaries; provide a substantive, organized overview (using headings and bullets) of his verified frameworks, governance principles (Veto Protocol), and media (The Nav Thethi Show). Do not compress into 25 words.\n"
             "- On follow-up questions ('Tell me more about his approach to AI maturity'): build on earlier turns without restarting Nav's biography or repeating definitions or links verbatim."
         )

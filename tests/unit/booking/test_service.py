@@ -24,6 +24,7 @@ from app.core.config import Settings
 from app.db.models import (
     AppointmentModel,
     ConversationModel,
+    EmailOTPVerificationModel,
     GuestSessionModel,
 )
 
@@ -80,6 +81,61 @@ def _db_result(booking=None, conversation=None):
     result.scalars.return_value.first.return_value = booking
     result.scalar_one_or_none.return_value = conversation or booking
     return result
+
+
+def _configure_booking_session(
+    session, booking, *, email_verified=True, session_id=None, booking_row=None,
+    verification_session_id=None,
+):
+    """Return bookings and a session-bound email verification row by query model."""
+    verification = EmailOTPVerificationModel(
+        id=uuid4(),
+        booking_id=booking.id,
+        session_hash=hash_session_token(verification_session_id or session_id or "test-session"),
+        email=(booking.email or "").lower(),
+        otp_hash="consumed",
+        otp_salt="consumed",
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+        attempts=1,
+        verified_at=datetime.now(timezone.utc),
+    )
+    selected_booking = booking_row or booking
+
+    def execute(statement, *_args, **_kwargs):
+        entity = statement.column_descriptions[0].get("entity")
+        result = MagicMock()
+        if entity is AppointmentModel:
+            result.scalar_one_or_none.return_value = selected_booking
+            result.scalars.return_value.first.return_value = selected_booking
+        elif entity is EmailOTPVerificationModel:
+            params = statement.compile().params
+            expected_session_hash = next(
+                (value for key, value in params.items() if key.startswith("session_hash")), None
+            )
+            session_matches = verification.session_hash == expected_session_hash
+            result.scalar_one_or_none.return_value = (
+                verification.id if email_verified and session_matches else None
+            )
+        else:
+            result.scalar_one_or_none.return_value = None
+            result.scalars.return_value.all.return_value = []
+        return result
+
+    session.execute.side_effect = execute
+
+    def get(model, _row_id):
+        if model is ConversationModel:
+            return SimpleNamespace(
+                id=booking.conversation_id,
+                owner_session_hash=hash_session_token(session_id or "test-session"),
+            )
+        if model is GuestSessionModel and session_id:
+            return SimpleNamespace(
+                expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+            )
+        return None
+
+    session.get.side_effect = get
 
 
 @pytest.mark.asyncio
@@ -399,6 +455,7 @@ def test_cancel_intent_recognizes_my_appointment_wording():
 @pytest.mark.asyncio
 async def test_availability_uses_real_busy_times_and_dynamic_calendar_timezone():
     booking = _booking()
+    booking.email = "john@example.com"
     timezone_name = "Asia/Kolkata"
     zone = ZoneInfo(timezone_name)
     local_today = datetime.now(zone).date()
@@ -407,10 +464,7 @@ async def test_availability_uses_real_busy_times_and_dynamic_calendar_timezone()
         target_date += timedelta(days=1)
     busy_start = datetime.combine(target_date, time(9), tzinfo=zone)
     session = AsyncMock()
-    result = MagicMock()
-    result.scalar_one_or_none.return_value = booking
-    session.execute.return_value = result
-    session.get.return_value = SimpleNamespace(id=booking.conversation_id)
+    _configure_booking_session(session, booking)
     calendar = FakeCalendar(
         timezone_name,
         busy_periods=[(busy_start, busy_start + timedelta(minutes=30))]
@@ -440,11 +494,9 @@ async def test_availability_uses_real_busy_times_and_dynamic_calendar_timezone()
 @pytest.mark.asyncio
 async def test_calendar_not_configured_does_not_fabricate_availability():
     booking = _booking()
+    booking.email = "john@example.com"
     session = AsyncMock()
-    result = MagicMock()
-    result.scalar_one_or_none.return_value = booking
-    session.execute.return_value = result
-    session.get.return_value = SimpleNamespace(id=booking.conversation_id)
+    _configure_booking_session(session, booking)
     service = AppointmentBookingService(
         session,
         config=Settings(_env_file=None),
@@ -455,6 +507,69 @@ async def test_calendar_not_configured_does_not_fabricate_availability():
 
 
 @pytest.mark.asyncio
+async def test_availability_requires_persisted_email_but_not_phone_verification():
+    booking = _booking()
+    booking.email = "john@example.com"
+    booking.phone_verified_at = None
+    session = AsyncMock()
+    _configure_booking_session(session, booking, email_verified=False)
+    service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
+
+    with pytest.raises(InvalidBookingRequest, match="email address"):
+        await service.get_availability(booking.id, booking.conversation_id)
+
+    _configure_booking_session(session, booking, email_verified=True)
+    availability = await service.get_availability(booking.id, booking.conversation_id)
+    assert availability.booking_id == booking.id
+    assert booking.phone_verified_at is None
+
+
+@pytest.mark.asyncio
+async def test_booking_requires_persisted_email_but_not_phone_verification():
+    session_id = "unverified-email-session-1234567890"
+    booking = _booking()
+    booking.name = "John Smith"
+    booking.email = "john@example.com"
+    booking.phone = "+14155552671"
+    booking.company_name = "ABC Corp"
+    booking.issue = "AI strategy"
+    session = AsyncMock()
+    _configure_booking_session(session, booking, email_verified=False, session_id=session_id)
+    service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
+
+    with pytest.raises(InvalidBookingRequest, match="email address"):
+        await service.book_selected_slot(
+            booking.id,
+            booking.conversation_id,
+            session_id,
+            datetime.now(ZoneInfo("Asia/Kolkata")) + timedelta(days=1),
+            "Asia/Kolkata",
+        )
+
+
+@pytest.mark.asyncio
+async def test_availability_rejects_verified_email_bound_to_another_session():
+    booking = _booking()
+    booking.email = "john@example.com"
+    session = AsyncMock()
+    _configure_booking_session(
+        session,
+        booking,
+        email_verified=True,
+        session_id="current-session-1234567890",
+        verification_session_id="different-session-1234567890",
+    )
+    service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
+
+    with pytest.raises(InvalidBookingRequest, match="Verify the appointment email"):
+        await service.get_availability(
+            booking.id,
+            booking.conversation_id,
+            session_id="current-session-1234567890",
+        )
+    assert booking.phone_verified_at is None
+
+
 @pytest.mark.asyncio
 async def test_start_booking_persists_validated_details():
     conversation_id = uuid4()
@@ -481,7 +596,7 @@ async def test_start_booking_persists_validated_details():
     assert booking.phone == "+14155552671"
     assert booking.company_name == "ABC Corp"
     assert booking.issue == "AI strategy"
-    assert booking.state == BookingState.READY_FOR_AVAILABILITY.value
+    assert booking.state == BookingState.EMAIL_VERIFICATION_PENDING.value
     session.commit.assert_awaited_once()
 
 
@@ -604,21 +719,7 @@ async def test_selected_slot_is_rechecked_then_calendar_confirmation_is_idempote
     slot_start = datetime.combine(slot_date, time(9, 30), tzinfo=zone)
 
     session = AsyncMock()
-    session.execute.return_value = _db_result(booking=booking)
-
-    async def get_row(model, row_id):
-        if model is ConversationModel:
-            return SimpleNamespace(
-                id=booking.conversation_id,
-                owner_session_hash=hash_session_token(session_id)
-            )
-        if model is GuestSessionModel:
-            return SimpleNamespace(
-                expires_at=datetime.now(timezone.utc) + timedelta(days=3)
-            )
-        return None
-
-    session.get.side_effect = get_row
+    _configure_booking_session(session, booking, session_id=session_id)
     calendar = FakeCalendar()
     service = AppointmentBookingService(session, calendar_provider=calendar)
 
@@ -660,18 +761,7 @@ async def test_slot_that_becomes_busy_is_not_booked():
         slot_date += timedelta(days=1)
     slot_start = datetime.combine(slot_date, time(9, 30), tzinfo=zone)
     session = AsyncMock()
-    session.execute.return_value = _db_result(booking=booking)
-
-    async def get_row(model, row_id):
-        if model is ConversationModel:
-            return SimpleNamespace(owner_session_hash=hash_session_token(session_id))
-        if model is GuestSessionModel:
-            return SimpleNamespace(
-                expires_at=datetime.now(timezone.utc) + timedelta(days=3)
-            )
-        return None
-
-    session.get.side_effect = get_row
+    _configure_booking_session(session, booking, session_id=session_id)
     calendar = FakeCalendar(
         "Asia/Kolkata",
         busy_periods=[(slot_start, slot_start + timedelta(minutes=30))]
@@ -716,18 +806,12 @@ async def test_conflicting_slot_uses_booking_id_after_rollback_without_expired_l
 
     expired_booking = ExpiringIdBooking()
     session = AsyncMock()
-    session.execute.return_value = _db_result(booking=expired_booking)
-
-    async def get_row(model, _row_id):
-        if model is ConversationModel:
-            return SimpleNamespace(owner_session_hash=hash_session_token(session_id))
-        if model is GuestSessionModel:
-            return SimpleNamespace(
-                expires_at=datetime.now(timezone.utc) + timedelta(days=1)
-            )
-        return None
-
-    session.get.side_effect = get_row
+    _configure_booking_session(
+        session,
+        booking,
+        session_id=session_id,
+        booking_row=expired_booking,
+    )
     service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
     target_date = datetime.now(ZoneInfo("Asia/Kolkata")).date() + timedelta(days=1)
     slot_start = datetime.combine(
