@@ -135,7 +135,7 @@ async def test_c_privacy_refusal_respects_email_and_uses_normalized_reason(db_se
         question="I am not comfortable providing my email address."
     ))
     assert r2.status == QAStatus.SUCCESS
-    assert "nav.thethi@navthethi.com" in r2.answer
+    assert "contact@navthethi.com" in r2.answer
     # Does NOT claim user refused phone number
     assert "your email or phone number" not in r2.answer.lower()
     assert "email address" in r2.answer.lower() or "personal details" in r2.answer.lower()
@@ -230,7 +230,7 @@ async def test_e_repeated_refusal_after_resumption_is_clean(db_session):
         question="I prefer not to share my email address."
     ))
     assert r4.status == QAStatus.SUCCESS
-    assert "nav.thethi@navthethi.com" in r4.answer
+    assert "contact@navthethi.com" in r4.answer
     assert "regarding I want to book" not in r4.answer
     assert "your email or phone number" not in r4.answer.lower()
     assert "how to integrate AI into my business operations" in r4.answer

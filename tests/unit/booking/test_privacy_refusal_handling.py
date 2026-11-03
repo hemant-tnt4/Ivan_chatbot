@@ -5,7 +5,7 @@ Validates:
   PROVIDED_DETAIL, PRIVACY_REFUSAL, SKIP_REQUEST, CLARIFICATION_REQUEST,
   BOOKING_CANCELLATION, UNRELATED_OR_AMBIGUOUS.
 - Natural-language variations of privacy refusals handled on first attempt.
-- Service-level state transitions and verified fallback contact (nav.thethi@navthethi.com).
+- Service-level state transitions and verified fallback contact (contact@navthethi.com).
 - Repeated refusals handled gracefully without looping or re-prompting.
 - Distinction between refusals, clarifications, skip requests, and abandonments.
 - Non-streaming and streaming orchestration parity with database consistency.
@@ -150,7 +150,7 @@ async def test_privacy_refusal_at_email_prompt_handled_on_first_attempt():
 
     # Deterministic fallback contact
     assert AppointmentBookingService.NAV_DIRECT_EMAIL in reply
-    assert "nav.thethi@navthethi.com" in reply
+    assert "contact@navthethi.com" in reply
     # Must acknowledge user decision respectfully without pressure
     assert "comfortable providing" in reply or "understand" in reply
     # Correct state transitions
@@ -331,7 +331,7 @@ async def test_orchestrator_non_streaming_privacy_refusal_handled_first_attempt(
 
     # Handled on the FIRST attempt!
     assert "What email address" not in res3.answer
-    assert "nav.thethi@navthethi.com" in res3.answer
+    assert "contact@navthethi.com" in res3.answer
     # Must not be stuck in collecting_details
     booking_meta = res3.metadata.get("appointment_booking", {})
     assert booking_meta.get("state") == "cancelled_privacy_refusal"
@@ -375,7 +375,7 @@ async def test_orchestrator_streaming_privacy_refusal_parity(db_session):
     answer = done_event["answer"]
     meta = done_event["metadata"]["appointment_booking"]
 
-    assert "nav.thethi@navthethi.com" in answer
+    assert "contact@navthethi.com" in answer
     assert meta["state"] == "cancelled_privacy_refusal"
 
     b_res = await db_session.execute(

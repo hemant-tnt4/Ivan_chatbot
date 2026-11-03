@@ -121,7 +121,7 @@ class AppointmentBookingService:
         r")\b",
         re.IGNORECASE
     )
-    NAV_DIRECT_EMAIL = "nav.thethi@navthethi.com"
+    NAV_DIRECT_EMAIL = "contact@navthethi.com"
     BOOKING_INTENT_PATTERN = EXPLICIT_BOOKING_PATTERN
     CANCEL_PATTERN = re.compile(
         r"\b(?:cancel|stop|abort|abandon)\s+(?:(?:my|the|this|current)\s+)?"
@@ -902,7 +902,7 @@ class AppointmentBookingService:
                     return (
                         f"I've cancelled your appointment scheduled for "
                         f"{cancelled.start_time.astimezone(ZoneInfo(cancelled.timezone)):%a, %b %d at %I:%M %p}. "
-                        f"If you prefer to reach out directly, you can email Nav at **nav.thethi@navthethi.com**{issue_ctx}. "
+                        f"If you prefer to reach out directly, you can email Nav at **contact@navthethi.com**{issue_ctx}. "
                         f"Let me know if you'd like to reschedule.",
                         self._chat_metadata(cancelled, "cancelled")
                     )

@@ -513,7 +513,7 @@ Terms and Conditions
 
   Contact Information
 
- If you have any questions about these Terms and Conditions, please contact us at nav.thethi@navthethi.com.
+ If you have any questions about these Terms and Conditions, please contact us at contact@navthethi.com.
 
 ---
 

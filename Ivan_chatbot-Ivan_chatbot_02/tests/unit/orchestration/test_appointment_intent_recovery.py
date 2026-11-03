@@ -155,7 +155,7 @@ async def test_informational_request_nav_email_does_not_start_booking(db_session
         session_id=sess_id, question="What is Nav's email address?"
     ))
     assert resp.status == QAStatus.SUCCESS
-    assert "nav.thethi@navthethi.com" in resp.answer
+    assert "contact@navthethi.com" in resp.answer
     assert resp.metadata.get("appointment_booking") is None or resp.metadata.get("appointment_booking", {}).get("state") != "collecting_details"
 
 
@@ -259,7 +259,7 @@ async def test_correct_handling_of_missing_required_fields(db_session):
     # Trying to skip without phone/email explains requirements
     r_skip = await orchestrator.answer(QARequest(conversation_id=conv_id, session_id=sess_id, question="Can we proceed without email?"))
     assert "email address is required" in r_skip.answer.lower()
-    assert "nav.thethi@navthethi.com" in r_skip.answer
+    assert "contact@navthethi.com" in r_skip.answer
 
 
 @pytest.mark.asyncio
@@ -390,8 +390,8 @@ async def test_exact_16_turn_meeting_reason_recall_and_resumption(db_session):
         question="I don't want share my personal details."
     ))
     assert r9.status == QAStatus.SUCCESS
-    assert "nav.thethi@navthethi.com" in r9.answer
-    assert ("closed" in r9.answer.lower() or "cancel" in r9.answer.lower() or "nav.thethi@navthethi.com" in r9.answer)
+    assert "contact@navthethi.com" in r9.answer
+    assert ("closed" in r9.answer.lower() or "cancel" in r9.answer.lower() or "contact@navthethi.com" in r9.answer)
     assert r9.metadata["appointment_booking"]["state"] == "cancelled_privacy_refusal"
 
     # Turn 11: User asks: "Which area do I have to focus to integrate AI in my business with limited budget?"

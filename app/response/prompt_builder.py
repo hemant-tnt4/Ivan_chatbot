@@ -340,7 +340,7 @@ class ResponsePromptBuilder:
                 state_lines.append(
                     "Booking Consent: DECLINED. The user previously declined booking.\n"
                     "- Do NOT propose meetings, do NOT offer appointments, and do NOT request contact details unless the user explicitly requests to schedule a meeting.\n"
-                    "- Nav's direct contact details (email: nav.thethi@navthethi.com) have already been provided following the booking cancellation. Do NOT repeat Nav's email, LinkedIn, or contact options, and do NOT suggest calling or emailing Nav unless the user explicitly asks for contact options.\n"
+                    "- Nav's direct contact details (email: contact@navthethi.com) have already been provided following the booking cancellation. Do NOT repeat Nav's email, LinkedIn, or contact options, and do NOT suggest calling or emailing Nav unless the user explicitly asks for contact options.\n"
                     "- Do NOT treat earlier pre-cancellation messages (such as wanting to call Nav) as active unfulfilled requests requiring contact options. Focus exclusively on answering the user's latest question."
                 )
             if meta.get("objection_active"):
@@ -368,7 +368,7 @@ class ResponsePromptBuilder:
                 m.content for m in request.conversation_context.recent_messages[-4:]
                 if m.role == MessageRole.ASSISTANT and m.content
             ]
-            if any("nav.thethi@navthethi.com" in m or "linkedin.com/in/navthethi" in m for m in recent_assistant_msgs):
+            if any("contact@navthethi.com" in m or "linkedin.com/in/navthethi" in m for m in recent_assistant_msgs):
                 state_lines.append(
                     "Contact Info Already Provided: Nav's direct email/contact details were already shared in recent messages. "
                     "Do NOT repeat Nav's email or LinkedIn details unless the user explicitly asks how to contact Nav."

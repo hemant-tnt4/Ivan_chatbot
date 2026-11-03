@@ -140,7 +140,7 @@ Website.md is expected to contain but does not have:
 ### Partial Contact Information (2 queries)
 Contact emails exist but are:
 - privacy@navthethi.com (for DPO/privacy questions only)
-- nav.thethi@navthethi.com (for terms questions only)
+- contact@navthethi.com (for terms questions only)
 - pr@navthethi.com (for media inquiries only)
 - No general contact email for business inquiries
 

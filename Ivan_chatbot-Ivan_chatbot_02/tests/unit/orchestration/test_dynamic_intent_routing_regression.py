@@ -52,7 +52,7 @@ async def test_scenario_1_booking_to_unrelated_question(db_session):
         question="I don't want to share my email address."
     ))
     assert r3.status == QAStatus.SUCCESS
-    assert "nav.thethi@navthethi.com" in r3.answer
+    assert "contact@navthethi.com" in r3.answer
 
     # Turn 4: Renewed booking intent but still declines email
     r4 = await orch.answer(QARequest(
@@ -217,7 +217,7 @@ async def test_scenario_4_changed_mind_and_email_refusal(db_session):
         question="I don't want to share my email address."
     ))
     assert "closed the appointment booking request" not in r2.answer.lower()
-    assert "nav.thethi@navthethi.com" in r2.answer
+    assert "contact@navthethi.com" in r2.answer
 
     # Renewed booking intent with refusal
     r3 = await orch.answer(QARequest(
@@ -227,7 +227,7 @@ async def test_scenario_4_changed_mind_and_email_refusal(db_session):
     ))
     assert r3.status == QAStatus.SUCCESS
     assert "email address is required" in r3.answer.lower()
-    assert "nav.thethi@navthethi.com" in r3.answer
+    assert "contact@navthethi.com" in r3.answer
     assert "appointment is confirmed" not in r3.answer.lower()
 
 

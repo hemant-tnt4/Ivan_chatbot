@@ -84,8 +84,8 @@ async def test_exact_reproduction_conversation_sequence(db_session, monkeypatch)
         question="I don't want share my email address."
     ))
     assert r5.status == QAStatus.SUCCESS
-    assert "nav.thethi@navthethi.com" in r5.answer
-    assert ("cancelled" in r5.answer.lower() or "closed" in r5.answer.lower() or "nav.thethi@navthethi.com" in r5.answer)
+    assert "contact@navthethi.com" in r5.answer
+    assert ("cancelled" in r5.answer.lower() or "closed" in r5.answer.lower() or "contact@navthethi.com" in r5.answer)
     assert r5.metadata["appointment_booking"]["state"] in ("cancelled_privacy_refusal", "booking_cancelled_privacy_refusal")
 
     # Turn 6: "what problem I am facing"
@@ -120,7 +120,7 @@ async def test_exact_reproduction_conversation_sequence(db_session, monkeypatch)
     assert "what email address" not in r6.answer.lower()
 
     # 2. Response must NOT repeat contact info
-    assert "nav.thethi@navthethi.com" not in r6.answer.lower()
+    assert "contact@navthethi.com" not in r6.answer.lower()
     assert "linkedin.com/in/navthethi" not in r6.answer.lower()
     assert "direct email" not in r6.answer.lower()
 
@@ -168,7 +168,7 @@ async def test_explicit_resumption_after_cancellation_still_works(db_session):
         conversation_id=conv_id, session_id=sess_id,
         question="I don't want share my email address."
     ))
-    assert ("cancelled" in r3.answer.lower() or "closed" in r3.answer.lower() or "nav.thethi@navthethi.com" in r3.answer)
+    assert ("cancelled" in r3.answer.lower() or "closed" in r3.answer.lower() or "contact@navthethi.com" in r3.answer)
 
     # 4. User asks ambiguous follow-up
     r4 = await orchestrator.answer(QARequest(
@@ -235,7 +235,7 @@ def test_prompt_builder_contact_suppression_and_discovery_directives():
             ),
             Message(
                 id="m2", conversation_id="c-123", role=MessageRole.ASSISTANT,
-                content="I completely understand! You can directly email Nav at nav.thethi@navthethi.com. I have cancelled the booking workflow.",
+                content="I completely understand! You can directly email Nav at contact@navthethi.com. I have cancelled the booking workflow.",
                 created_at=datetime.now(timezone.utc)
             ),
         ],
@@ -293,7 +293,7 @@ async def test_general_technical_question_after_cancellation(db_session):
         conversation_id=conv_id, session_id=sess_id,
         question="I don't want share my email address."
     ))
-    assert ("cancelled" in r3.answer.lower() or "closed" in r3.answer.lower() or "nav.thethi@navthethi.com" in r3.answer)
+    assert ("cancelled" in r3.answer.lower() or "closed" in r3.answer.lower() or "contact@navthethi.com" in r3.answer)
 
     # 4. User asks general technical question
     tech_response = "RAG retrieves relevant external documents into the prompt context, while fine-tuning updates model weights directly."
@@ -322,7 +322,7 @@ async def test_general_technical_question_after_cancellation(db_session):
     assert "calendar invitation" not in r4.answer.lower()
 
     # Contact details must not be repeated
-    assert "nav.thethi@navthethi.com" not in r4.answer.lower()
+    assert "contact@navthethi.com" not in r4.answer.lower()
     assert "linkedin.com/in/navthethi" not in r4.answer.lower()
 
     # Technical answer provided

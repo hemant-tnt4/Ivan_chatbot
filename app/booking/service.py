@@ -82,7 +82,7 @@ class AppointmentBookingService:
         "phone": "What phone number can Nav use to reach you? Please include the country code.",
     }
     FIELD_RETRY = {
-        "email": "That doesn't look like an email address. Please send one like name@company.com.",
+        "email": "That doesn't look like an email address. Please send one like contact@navthethi.com.",
         "phone": "I couldn't read a phone number there. Please include the country code, e.g. +91 98765 43210.",
         "name": "I didn't catch a name. Please send your full name, e.g. Priya Sharma.",
     }
@@ -133,7 +133,7 @@ class AppointmentBookingService:
         r")\b",
         re.IGNORECASE
     )
-    NAV_DIRECT_EMAIL = "nav.thethi@navthethi.com"
+    NAV_DIRECT_EMAIL = "contact@navthethi.com"
     BOOKING_INTENT_PATTERN = EXPLICIT_BOOKING_PATTERN
     CANCEL_PATTERN = re.compile(
         r"\b(?:cancel|stop|abort|abandon)\s+(?:(?:my|the|this|current|existing)\s+)?"
@@ -1033,7 +1033,7 @@ class AppointmentBookingService:
                     return (
                         f"I've cancelled your appointment scheduled for "
                         f"{cancelled.start_time.astimezone(ZoneInfo(cancelled.timezone)):%a, %b %d at %I:%M %p}. "
-                        f"If you prefer to reach out directly, you can email Nav at **nav.thethi@navthethi.com**{issue_ctx}. "
+                        f"If you prefer to reach out directly, you can email Nav at **contact@navthethi.com**{issue_ctx}. "
                         f"Let me know if you'd like to reschedule.",
                         self._chat_metadata(cancelled, "cancelled")
                     )

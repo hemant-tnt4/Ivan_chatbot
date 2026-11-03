@@ -222,7 +222,7 @@ async def test_no_unnecessary_email_on_no_active_booking_cancellation(db_session
         question="Cancel my appointment with Nav."
     ))
     # Must not contain unsolicited direct email
-    assert "nav.thethi@navthethi.com" not in r1.answer
+    assert "contact@navthethi.com" not in r1.answer
 
 
 @pytest.mark.asyncio
@@ -252,7 +252,7 @@ async def test_contact_info_not_repeated_after_privacy_refusal(db_session):
         session_id=sess_id,
         question="I don't want to provide my email address"
     ))
-    assert "nav.thethi@navthethi.com" in r3.answer
+    assert "contact@navthethi.com" in r3.answer
 
     # Turn 4: User asks a follow-up question
     with patch.object(orchestrator, "_generate_response") as mock_gen, \
@@ -272,7 +272,7 @@ async def test_contact_info_not_repeated_after_privacy_refusal(db_session):
             session_id=sess_id,
             question="Where should we begin with cloud migration?"
         ))
-        assert "nav.thethi@navthethi.com" not in r4.answer
+        assert "contact@navthethi.com" not in r4.answer
 
 
 @pytest.mark.asyncio
@@ -287,7 +287,7 @@ async def test_contact_info_provided_when_explicitly_requested(db_session):
         question="What is Nav's email address?"
     ))
     assert r.status == QAStatus.SUCCESS
-    assert "nav.thethi@navthethi.com" in r.answer
+    assert "contact@navthethi.com" in r.answer
 
 
 # ---------------------------------------------------------------------------
@@ -322,7 +322,7 @@ async def test_booking_requirements_cannot_proceed_without_email(db_session):
     assert "we can proceed without" not in ans_lower
     # Must truthfully state email is required
     assert "required" in ans_lower or "need" in ans_lower
-    assert "nav.thethi@navthethi.com" in ans_lower
+    assert "contact@navthethi.com" in ans_lower
 
 
 @pytest.mark.asyncio

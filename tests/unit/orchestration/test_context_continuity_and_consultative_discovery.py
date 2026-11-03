@@ -435,7 +435,7 @@ def test_booking_privacy_refusal_semantic_distinctions(msg, expected_category):
 
 @pytest.mark.asyncio
 async def test_first_privacy_refusal_provides_canonical_direct_email():
-    """First privacy refusal provides direct contact with nav.thethi@navthethi.com and preserves issue."""
+    """First privacy refusal provides direct contact with contact@navthethi.com and preserves issue."""
     b = AppointmentModel(
         id=uuid.uuid4(),
         conversation_id=uuid.uuid4(),
@@ -456,7 +456,7 @@ async def test_first_privacy_refusal_provides_canonical_direct_email():
     reply, meta = await service.handle_chat_turn(b.conversation_id, None, "I can't share my personal details.")
 
     # Canonical email check
-    assert "nav.thethi@navthethi.com" in reply
+    assert "contact@navthethi.com" in reply
     # Must preserve issue context
     assert "efficient way to integrate AI in CX department" in reply
     # Must transition to cancelled_privacy_refusal
@@ -493,7 +493,7 @@ async def test_booking_state_recovery_no_unexpected_restart(db_session):
     r_refuse = await orchestrator.answer(QARequest(
         conversation_id=conv_id, session_id=sess_id, question="I'm not comfortable providing my email."
     ))
-    assert "nav.thethi@navthethi.com" in r_refuse.answer
+    assert "contact@navthethi.com" in r_refuse.answer
     assert r_refuse.metadata["appointment_booking"]["state"] == "cancelled_privacy_refusal"
 
     # 3. Follow-up informational question must NOT prompt for email again
@@ -550,7 +550,7 @@ def test_guardrail_validator_rejects_internal_terminology(guardrail_validator, l
 def test_guardrail_validator_allows_natural_business_phrasing(guardrail_validator):
     """GuardrailValidator must permit legitimate appointment and contact terminology."""
     legitimate_responses = [
-        "I completely understand. If you'd prefer not to share your personal details here, you can contact Nav directly at nav.thethi@navthethi.com to discuss efficient ways to integrate AI into your CX department.",
+        "I completely understand. If you'd prefer not to share your personal details here, you can contact Nav directly at contact@navthethi.com to discuss efficient ways to integrate AI into your CX department.",
         "Would you like me to help you book an appointment with Nav to discuss this?",
         "To arrange a meeting with Nav, I'll need a few details first: the reason for your meeting, your full name, email address, company name, and mobile number.",
         "I've cancelled this appointment request as you asked. Let me know if you would like to reschedule in the future.",

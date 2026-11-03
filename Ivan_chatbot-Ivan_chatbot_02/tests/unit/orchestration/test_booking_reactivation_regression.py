@@ -64,8 +64,8 @@ async def test_exact_reproduction_sequence_non_streaming(db_session):
         question="I don't want to provide my email address"
     ))
     assert r5.status == QAStatus.SUCCESS
-    assert "nav.thethi@navthethi.com" in r5.answer
-    assert ("cancelled" in r5.answer.lower() or "closed" in r5.answer.lower() or "nav.thethi@navthethi.com" in r5.answer)
+    assert "contact@navthethi.com" in r5.answer
+    assert ("cancelled" in r5.answer.lower() or "closed" in r5.answer.lower() or "contact@navthethi.com" in r5.answer)
     assert r5.metadata["appointment_booking"]["state"] == "cancelled_privacy_refusal"
 
     # 6. User: "what problem I am facing in my business"
@@ -129,7 +129,7 @@ async def test_exact_reproduction_sequence_streaming(db_session):
 
     # 5. Email refusal
     ans5, meta5, _ = await _collect_stream("I don't want to provide my email address", conv_id)
-    assert "nav.thethi@navthethi.com" in ans5
+    assert "contact@navthethi.com" in ans5
     assert meta5["appointment_booking"]["state"] in ("cancelled", "cancelled_privacy_refusal", "booking_cancelled_privacy_refusal")
 
     # 6. "what problem I am facing in my business"
@@ -225,7 +225,7 @@ async def test_privacy_refusal_at_phone_stage_does_not_reactivate(db_session):
         question="I don't feel comfortable sharing my phone number"
     ))
     assert r6.status == QAStatus.SUCCESS
-    assert "nav.thethi@navthethi.com" in r6.answer
+    assert "contact@navthethi.com" in r6.answer
 
     # 7. User asks general technical question
     with patch.object(orchestrator, "_generate_response") as mock_gen, \

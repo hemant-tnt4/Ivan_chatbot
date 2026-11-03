@@ -209,7 +209,7 @@ Effective Date: March 18th, 2025. By accessing or using this website, Users agre
 7. **Changes to Terms & Conditions.** The Company reserves the right to update or modify these Terms at any time without prior notice; continued use after changes constitutes acceptance.
 8. **Governing Law.** These Terms are governed by the laws of California, USA, and disputes are subject to the exclusive jurisdiction of California courts.
 
-**Contact:** Questions about these Terms can be sent to nav.thethi@navthethi.com.
+**Contact:** Questions about these Terms can be sent to contact@navthethi.com.
 
 ---
 
