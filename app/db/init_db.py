@@ -22,7 +22,7 @@ async def initialize_database_and_seed():
             # 2. Create any missing tables (idempotent - skips existing tables)
             await conn.run_sync(Base.metadata.create_all)
 
-            # 3. Ensure required columns on existing tables exist
+            # 3. Ensure required columns and constraints on existing tables exist
             try:
                 await conn.execute(
                     text("ALTER TABLE document_chunks ADD COLUMN IF NOT EXISTS is_excluded BOOLEAN NOT NULL DEFAULT false;")
@@ -32,6 +32,25 @@ async def initialize_database_and_seed():
                 )
             except Exception as col_err:
                 logger.warning(f"Notice ensuring document_chunks.is_excluded: {col_err}")
+
+            try:
+                await conn.execute(
+                    text("ALTER TABLE appointments ADD COLUMN IF NOT EXISTS phone_verified_at TIMESTAMP WITH TIME ZONE;")
+                )
+                await conn.execute(text("""
+                    DO $$
+                    BEGIN
+                        IF EXISTS (
+                            SELECT 1 FROM pg_constraint WHERE conname = 'chk_appointments_state'
+                        ) THEN
+                            ALTER TABLE appointments DROP CONSTRAINT chk_appointments_state;
+                        END IF;
+                        ALTER TABLE appointments ADD CONSTRAINT chk_appointments_state 
+                            CHECK (state IN ('BOOKING_REQUESTED', 'COLLECTING_DETAILS', 'EMAIL_VERIFICATION_PENDING', 'READY_FOR_AVAILABILITY', 'SLOTS_SHOWN', 'SLOT_SELECTED', 'BOOKING_IN_PROGRESS', 'BOOKED', 'BOOKING_FAILED', 'CANCELLED'));
+                    END $$;
+                """))
+            except Exception as appt_err:
+                logger.warning(f"Notice ensuring appointments schema: {appt_err}")
 
             logger.info("Database schema verification and creation complete.")
 
