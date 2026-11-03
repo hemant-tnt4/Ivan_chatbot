@@ -1,5 +1,7 @@
 """Persistent, one-time email verification for appointment bookings."""
 
+from __future__ import annotations
+
 import hashlib
 import hmac
 import re
@@ -7,6 +9,7 @@ import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from html import escape
+from typing import Optional
 
 from email_validator import EmailNotValidError, validate_email
 from sqlalchemy import select
@@ -95,13 +98,23 @@ class EmailOTPService:
         return booking, token_hash
 
     @staticmethod
-    def _email_html(otp: str) -> str:
+    def _email_html(otp: str, link: Optional[str] = None) -> str:
         code = escape(otp)
+        link_block = ""
+        instruction = "Please use the verification code below to verify your email address in chat:"
+        if link:
+            instruction = "You can verify your email by clicking the link below or by copying the OTP code:"
+            link_block = f"""<div style="text-align:center;margin:24px 0">
+  <a href="{escape(link)}" style="background:#2563eb;color:#ffffff;text-decoration:none;padding:12px 24px;border-radius:6px;font-size:16px;font-weight:bold;display:inline-block">Click here to verify email</a>
+</div>
+<p style="font-size:12px;color:#64748b;text-align:center;word-break:break-all">Or click this link directly:<br><a href="{escape(link)}" style="color:#2563eb">{escape(link)}</a></p>"""
         return f"""<!doctype html><html><body style="margin:0;background:#f4f6f8;font-family:Arial,sans-serif;color:#17202a">
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" style="padding:32px 12px">
 <table role="presentation" width="100%" style="max-width:560px;background:#fff;border-radius:12px;padding:32px">
 <tr><td><p style="color:#52606d">Ivan · Nav Thethi's AI Digital Twin</p><h1 style="font-size:22px">Verify your email address</h1>
-<p>Hello,</p><p>You requested an appointment with Nav Thethi. Enter this code to verify your email address:</p>
+<p>Hello,</p><p>You requested an appointment with Nav Thethi. {instruction}</p>
+{link_block}
+<p style="text-align:center;font-size:14px;color:#64748b;margin-top:20px">Verification Code (OTP):</p>
 <p style="font-size:32px;letter-spacing:8px;font-weight:bold;text-align:center;padding:16px;background:#f4f6f8">{code}</p>
 <p>This code expires in five minutes. Do not share it with anyone. If you did not request this appointment, you can ignore this email.</p>
 <p style="color:#687684;font-size:13px">Ivan · Nav Thethi's AI Digital Twin</p></td></tr></table></td></tr></table></body></html>"""

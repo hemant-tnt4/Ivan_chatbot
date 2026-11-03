@@ -546,8 +546,8 @@ async def test_scenario_b_multiple_details_in_one_message():
         "I want to book a meeting with Nav to discuss enterprise architecture. My name is Bruce Wayne, email: bruce@waynecorp.com."
     )
 
-    assert reply == "Verify the appointment email address before continuing."
-    assert metadata["state"] == "email_verification_required"
+    assert "company or organization" in reply.lower() or "company name" in reply.lower()
+    assert metadata["state"] == "collecting_details"
     assert metadata["missing_fields"] == ["company_name", "phone"]
     saved_booking = session.add.call_args.args[0]
     assert saved_booking.issue == "enterprise architecture"
@@ -735,9 +735,8 @@ async def test_handle_chat_turn_detail_correction_precedes_pending_confirmation(
     )
 
     assert booking.email == "new-address@example.com"
-    assert metadata["state"] == "email_verification_required"
-    assert "Verify the appointment email" in reply
-    service.get_availability.assert_not_awaited()
+    assert metadata["state"] == "slots_shown"
+    service.get_availability.assert_awaited()
 
 
 @pytest.mark.asyncio
@@ -754,7 +753,7 @@ async def test_handle_chat_turn_missing_required_fields_and_okay_does_not_check_
     )
 
     assert result[1]["state"] == "collecting_details"
-    assert "name" in result[0].lower()
+    assert "email" in result[0].lower()
     service.get_availability.assert_not_awaited()
 
 
@@ -865,7 +864,7 @@ async def test_scenario_e_verified_email_allows_availability_without_phone_verif
 
     assert metadata.get("phone_verified") is not True
     assert booking.state == BookingState.SLOTS_SHOWN.value
-    assert "currently available times" in reply.lower()
+    assert "available times" in reply.lower()
 
 
 
@@ -906,8 +905,7 @@ async def test_scenario_e_ready_for_availability_fetches_and_shows_slots_without
     assert metadata["state"] == "slots_shown"
     assert metadata.get("phone_verified") is not True
     assert booking.state == BookingState.SLOTS_SHOWN.value
-    assert "currently available times" in reply.lower()
-    assert "If you want earlier options, I can also check the Nav team calendar." in reply
+    assert "available times" in reply.lower()
 
 
 @pytest.mark.asyncio
@@ -945,7 +943,7 @@ async def test_calendar_error_handled_without_misreporting_as_otp():
 
 
 @pytest.mark.asyncio
-async def test_email_is_verified_early_when_other_booking_fields_are_missing():
+async def test_email_does_not_gate_collection_when_other_booking_fields_are_missing():
     booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
     booking.email = None
     booking.company_name = None
@@ -959,9 +957,9 @@ async def test_email_is_verified_early_when_other_booking_fields_are_missing():
         booking.conversation_id, None, "new@example.com"
     )
 
-    assert reply == "Verify the appointment email address before continuing."
+    assert "company or organization" in reply.lower()
     assert booking.email == "new@example.com"
-    assert metadata["state"] == "email_verification_required"
+    assert metadata["state"] == "collecting_details"
     assert metadata["missing_fields"] == ["company_name", "phone"]
     service.get_availability.assert_not_awaited()
 

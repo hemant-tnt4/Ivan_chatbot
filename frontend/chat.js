@@ -12,6 +12,7 @@ const CONFIG = {
 let conversationId = null;
 let sessionId = null;
 let isRequestPending = false;
+let bookingInactivityTimer = null;
 // Keep verification codes out of the streaming URL query string. This changes
 // transport only; the backend still decides whether a chat message is an OTP.
 const SIX_DIGIT_CODE_PATTERN = /\b\d{6}\b/;
@@ -34,7 +35,10 @@ function setupEventListeners() {
     sendBtn.addEventListener('click', sendMessage);
     messageInput.addEventListener('keydown', handleKeyDown);
     newConversationBtn.addEventListener('click', startNewConversation);
-    messageInput.addEventListener('input', autoResizeTextarea);
+    messageInput.addEventListener('input', () => {
+        autoResizeTextarea();
+        clearBookingInactivityTimer();
+    });
 }
 
 function handleKeyDown(e) {
@@ -56,6 +60,7 @@ function getContactId() {
 }
 
 async function sendMessage() {
+    clearBookingInactivityTimer();
     const message = messageInput.value.trim();
 
     if (!message || isRequestPending) {
@@ -156,6 +161,7 @@ async function sendMessage() {
                             loadingIndicator.style.display = 'none';
                             addMessage(event.answer, 'assistant');
                         }
+                        handleBookingInactivityTimer(event);
                     } else if (event.type === 'error') {
                         console.error('Stream error message:', event.message);
                         showError(event.message || 'An error occurred while processing your request.');
@@ -208,6 +214,7 @@ async function sendMessage() {
                 console.error('Pipeline error:', data);
             } else if (data.answer) {
                 addMessage(data.answer, 'assistant');
+                handleBookingInactivityTimer(data);
             } else {
                 showError('Response validation failed. Please try again.');
             }
@@ -414,6 +421,7 @@ function hideError() {
 }
 
 function startNewConversation() {
+    clearBookingInactivityTimer();
     // Clear conversation state
     conversationId = null;
     sessionId = null;
@@ -429,4 +437,108 @@ function startNewConversation() {
 
     // Focus input
     messageInput.focus();
+}
+
+function clearBookingInactivityTimer() {
+    if (bookingInactivityTimer) {
+        clearTimeout(bookingInactivityTimer);
+        bookingInactivityTimer = null;
+    }
+}
+
+function handleBookingInactivityTimer(eventOrData) {
+    clearBookingInactivityTimer();
+    const meta = eventOrData?.metadata || {};
+    const appt = meta.appointment_booking || {};
+    const isAskingDetails = appt.awaiting_personal_info || appt.state === 'collecting_details';
+    if (isAskingDetails) {
+        bookingInactivityTimer = setTimeout(() => {
+            triggerInactivityTimeout();
+        }, 35000);
+    }
+}
+
+async function triggerInactivityTimeout() {
+    clearBookingInactivityTimer();
+    if (isRequestPending) return;
+
+    isRequestPending = true;
+    sendBtn.disabled = true;
+    loadingIndicator.style.display = 'flex';
+    hideError();
+
+    const contactId = getContactId();
+    try {
+        const params = new URLSearchParams({ question: '__booking_inactivity_timeout__' });
+        if (conversationId) params.append('conversation_id', conversationId);
+        if (sessionId) params.append('session_id', sessionId);
+        if (contactId) params.append('contact_id', contactId);
+        if (CONFIG.API_KEY) params.append('api_key', CONFIG.API_KEY);
+
+        const streamUrl = `${CONFIG.STREAM_URL}?${params.toString()}`;
+        const response = await fetch(streamUrl, {
+            method: 'GET',
+            headers: { 'Accept': 'text/event-stream' }
+        });
+        if (!response.ok) {
+            throw new Error(`Inactivity stream failed: ${response.status}`);
+        }
+
+        let streamedAnswer = '';
+        let hasReceivedFirstToken = false;
+        let contentDiv = null;
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split(/\r?\n/);
+            buffer = lines.pop();
+
+            for (const line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed || !trimmed.startsWith('data:')) continue;
+                const jsonStr = trimmed.replace(/^data:\s*/, '');
+                if (jsonStr === '[DONE]') continue;
+
+                try {
+                    const event = JSON.parse(jsonStr);
+                    if (event.type === 'token') {
+                        if (!hasReceivedFirstToken) {
+                            hasReceivedFirstToken = true;
+                            loadingIndicator.style.display = 'none';
+                            const messageDiv = document.createElement('div');
+                            messageDiv.className = 'message assistant';
+                            contentDiv = document.createElement('div');
+                            contentDiv.className = 'message-content';
+                            messageDiv.appendChild(contentDiv);
+                            chatMessages.appendChild(messageDiv);
+                        }
+                        streamedAnswer += event.token;
+                        contentDiv.innerHTML = formatMessage(streamedAnswer);
+                        chatMessages.scrollTop = chatMessages.scrollHeight;
+                    } else if (event.type === 'done') {
+                        if (event.conversation_id) conversationId = event.conversation_id;
+                        if (event.session_id) sessionId = event.session_id;
+                        if (!hasReceivedFirstToken && event.answer) {
+                            hasReceivedFirstToken = true;
+                            loadingIndicator.style.display = 'none';
+                            addMessage(event.answer, 'assistant');
+                        }
+                    }
+                } catch (parseError) {
+                    console.error('Error parsing SSE in inactivity timeout:', parseError);
+                }
+            }
+        }
+    } catch (err) {
+        console.warn('Inactivity stream error:', err);
+    } finally {
+        isRequestPending = false;
+        sendBtn.disabled = false;
+        loadingIndicator.style.display = 'none';
+    }
 }

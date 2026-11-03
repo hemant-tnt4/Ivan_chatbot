@@ -50,8 +50,8 @@ async def test_explicit_booking_explains_purpose_and_asks_reason_first(db_sessio
 
 
 @pytest.mark.asyncio
-async def test_explicit_booking_collects_in_exact_order(db_session, mock_brevo_delivery):
-    """Full booking intake verifies the email as soon as it is collected."""
+async def test_explicit_booking_collects_in_exact_order(db_session):
+    """Full booking intake collects details in exact order; slots show directly after all details."""
     orchestrator = ConversationQAOrchestrator(db_session)
     guest_session = await orchestrator.guest_session_service.resolve(None)
 
@@ -78,21 +78,13 @@ async def test_explicit_booking_collects_in_exact_order(db_session, mock_brevo_d
     ))
     assert "What email address should I use for the calendar invitation?" in res3.answer
 
-    # 4. Email
+    # 4. Email -> next missing field is asked; verification happens later, after slot selection.
     res4 = await orchestrator.answer(QARequest(
         question="sarah@cyberdyne.com",
         conversation_id=res1.conversation_id,
         session_id=guest_session.session_id
     ))
-    assert "sent a 6-digit code" in res4.answer
-
-    res4_verified = await orchestrator.answer(QARequest(
-        question=mock_brevo_delivery.code_for("sarah@cyberdyne.com"),
-        conversation_id=res1.conversation_id,
-        session_id=guest_session.session_id,
-    ))
-    assert "Email verified" in res4_verified.answer
-    assert "What is your company or organization called?" in res4_verified.answer
+    assert "What is your company or organization called?" in res4.answer
 
     # 5. Company
     res5 = await orchestrator.answer(QARequest(
@@ -112,7 +104,7 @@ async def test_explicit_booking_collects_in_exact_order(db_session, mock_brevo_d
         ))
         assert res6.metadata["appointment_booking"]["state"] == "slots_shown"
         assert "Would you like me to check the currently available appointment times now" not in res6.answer
-        assert "currently available times" in res6.answer.lower()
+        assert "available times on Nav's calendar" in res6.answer
 
 
 
@@ -276,7 +268,7 @@ async def test_user_asks_why_details_are_required(db_session):
 
 
 @pytest.mark.asyncio
-async def test_multiple_details_in_one_message_retained(db_session, mock_brevo_delivery):
+async def test_multiple_details_in_one_message_retained(db_session):
     """Scenario B: Multiple details provided in one message are retained, and only next missing field is asked."""
     orchestrator = ConversationQAOrchestrator(db_session)
     guest_session = await orchestrator.guest_session_service.resolve(None)
@@ -287,14 +279,10 @@ async def test_multiple_details_in_one_message_retained(db_session, mock_brevo_d
         session_id=guest_session.session_id
     ))
     assert res.status == QAStatus.SUCCESS
-    assert "sent a 6-digit code" in res.answer
-    resumed = await orchestrator.answer(QARequest(
-        question=mock_brevo_delivery.code_for("bruce@wayne.com"),
-        conversation_id=res.conversation_id,
-        session_id=guest_session.session_id,
-    ))
-    assert "What is your company or organization called?" in resumed.answer
-    assert resumed.metadata["appointment_booking"]["missing_fields"] == ["company_name", "phone"]
+    # Details complete except company/phone -> collection continues. The
+    # verification email is dispatched only after a slot has been selected.
+    assert "What is your company or organization called?" in res.answer
+    assert res.metadata["appointment_booking"]["missing_fields"] == ["company_name", "phone"]
 
 
 @pytest.mark.asyncio

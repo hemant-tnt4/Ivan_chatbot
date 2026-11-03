@@ -1015,6 +1015,8 @@ class ConversationQAOrchestrator:
             metadata["awaiting_booking_slot"] = missing[0]
         elif appointment_metadata.get("state") == "slots_shown":
             metadata["awaiting_booking_slot"] = "slot_selection"
+        elif appointment_metadata.get("state") == "awaiting_call_pref":
+            metadata["awaiting_booking_slot"] = "call_preference"
         else:
             metadata["awaiting_booking_slot"] = None
         return reply, appointment_metadata
@@ -2280,6 +2282,7 @@ class ConversationQAOrchestrator:
                 or AppointmentBookingService.CANCELLATION_STATUS_PATTERN.search(request.question)
                 or AppointmentBookingService.EXPLICIT_CONTACT_REQUEST_PATTERN.search(request.question)
                 or AppointmentBookingService.CAN_PROCEED_WITHOUT_PATTERN.search(request.question)
+                or request.question.strip() == "__booking_inactivity_timeout__"
             ):
                 booking_turn = await AppointmentBookingService(
                     self.session
@@ -2444,6 +2447,9 @@ class ConversationQAOrchestrator:
                             break
                 if not topic:
                     extracted = AppointmentBookingService.extract_issue_from_user_message(request.question)
+                    if not extracted and getattr(settings, "APPOINTMENT_TOPIC_LLM_FALLBACK", False):
+                        booking_svc = AppointmentBookingService(self.session)
+                        extracted = await booking_svc._extract_issue_with_llm_fallback(request.question)
                     if extracted and not AppointmentBookingService.is_pure_contact_request(extracted):
                         topic = extracted
                 if topic and AppointmentBookingService.is_pure_contact_request(topic):
@@ -4600,6 +4606,7 @@ class ConversationQAOrchestrator:
                 or AppointmentBookingService.CANCELLATION_STATUS_PATTERN.search(request.question)
                 or AppointmentBookingService.EXPLICIT_CONTACT_REQUEST_PATTERN.search(request.question)
                 or AppointmentBookingService.CAN_PROCEED_WITHOUT_PATTERN.search(request.question)
+                or request.question.strip() == "__booking_inactivity_timeout__"
             ):
                 booking_turn = await AppointmentBookingService(
                     self.session
@@ -4669,6 +4676,17 @@ class ConversationQAOrchestrator:
                 conv_metadata["lead_intent_state"] = LeadIntentState.HIGH_INTENT.value
                 if not initial_details.get("issue"):
                     prior_prob = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory)
+                    if not prior_prob and getattr(settings, "APPOINTMENT_TOPIC_LLM_FALLBACK", False):
+                        if conversation_context and getattr(conversation_context, "recent_messages", None):
+                            booking_svc = AppointmentBookingService(self.session)
+                            for msg in reversed(conversation_context.recent_messages):
+                                role = getattr(msg, "role", None)
+                                role_val = getattr(role, "value", role)
+                                if role_val in (MessageRole.USER, "user", "User"):
+                                    cand_issue = await booking_svc._extract_issue_with_llm_fallback(getattr(msg, "content", ""))
+                                    if cand_issue and not AppointmentBookingService.is_pure_contact_request(cand_issue):
+                                        prior_prob = cand_issue
+                                        break
                     if prior_prob and not AppointmentBookingService.is_pure_contact_request(prior_prob):
                         initial_details["issue"] = AppointmentBookingService.normalize_meeting_reason(prior_prob)
                 if initial_details.get("issue"):
@@ -4759,6 +4777,9 @@ class ConversationQAOrchestrator:
                             break
                 if not topic:
                     extracted = AppointmentBookingService.extract_issue_from_user_message(request.question)
+                    if not extracted and getattr(settings, "APPOINTMENT_TOPIC_LLM_FALLBACK", False):
+                        booking_svc = AppointmentBookingService(self.session)
+                        extracted = await booking_svc._extract_issue_with_llm_fallback(request.question)
                     if extracted and not AppointmentBookingService.is_pure_contact_request(extracted):
                         topic = extracted
                 if topic and AppointmentBookingService.is_pure_contact_request(topic):

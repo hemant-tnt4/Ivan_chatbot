@@ -94,8 +94,6 @@ def test_turn_2_whose_digital_twin_continuity(prompt_builder):
             topics=["nav", "persona"],
             confidence=0.92,
             assessment_relevance="strong"
-            confidence=0.92,
-            assessment_relevance="strong"
         )
     )
     messages = prompt_builder.build(req)

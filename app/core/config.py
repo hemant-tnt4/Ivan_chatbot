@@ -138,6 +138,7 @@ class Settings(BaseSettings):
     EMAIL_OTP_LENGTH: int = Field(default=6, ge=6, le=6)
     EMAIL_OTP_MAX_ATTEMPTS: int = Field(default=5, ge=1, le=20)
     EMAIL_OTP_RESEND_COOLDOWN: int = Field(default=60, ge=1, le=3600)
+    APP_BASE_URL: str = Field(default="http://localhost:8000")
 
     # ------------------------------------------------------------------ #
     # Rate limiting                                                        #

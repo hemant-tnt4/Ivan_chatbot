@@ -401,28 +401,21 @@ async def test_12_availability_not_fetched_before_all_prerequisites_satisfied(db
 
 
 @pytest.mark.asyncio
-async def test_13_email_is_verified_before_availability_and_then_slots_show_directly(
-    db_session, mock_brevo_delivery
+async def test_13_details_collected_before_availability_and_then_slots_show_directly(
+    db_session,
 ):
-    """The email OTP is persisted before availability and phone OTP is not required."""
+    """All details are collected before availability; live slots appear directly (no OTP gate)."""
     orchestrator = ConversationQAOrchestrator(db_session)
     guest_session = await orchestrator.guest_session_service.resolve(None)
 
-    # Full details provided with consent (Case E)
+    # Full details except phone provided with consent (Case E)
     res1 = await orchestrator.answer(QARequest(
         question="Yes, please book a meeting with Nav to discuss AI governance. My name is Bruce Wayne, email is bruce@wayne.com, my company is Wayne Enterprises.",
         session_id=guest_session.session_id
     ))
-    assert "sent a 6-digit code" in res1.answer
-    verified = await orchestrator.answer(QARequest(
-        question=mock_brevo_delivery.code_for("bruce@wayne.com"),
-        conversation_id=res1.conversation_id,
-        session_id=guest_session.session_id,
-    ))
-    assert "Email verified" in verified.answer
-    assert "What phone number can Nav use to reach you?" in verified.answer
+    assert "What phone number can Nav use to reach you?" in res1.answer
 
-    # Provide phone -> live slots appear directly after persisted verification.
+    # Provide phone -> live slots appear directly.
     with patch("app.booking.service.GoogleCalendarProvider.get_timezone", return_value="UTC"), \
          patch("app.booking.service.GoogleCalendarProvider.get_busy_periods", return_value=[]):
         res2 = await orchestrator.answer(QARequest(
@@ -432,12 +425,12 @@ async def test_13_email_is_verified_before_availability_and_then_slots_show_dire
         ))
         assert res2.metadata["appointment_booking"]["state"] == "slots_shown"
         assert "Would you like me to check the currently available appointment times now" not in res2.answer
-        assert "currently available times" in res2.answer.lower()
+        assert "available times on Nav's calendar" in res2.answer
 
 
 @pytest.mark.asyncio
-async def test_unrelated_question_does_not_repeat_availability_after_otp_completion(
-    db_session, mock_brevo_delivery
+async def test_unrelated_question_does_not_repeat_availability_after_slots_shown(
+    db_session,
 ):
     orchestrator = ConversationQAOrchestrator(db_session)
     guest_session = await orchestrator.guest_session_service.resolve(None)
@@ -468,14 +461,7 @@ async def test_unrelated_question_does_not_repeat_availability_after_otp_complet
             ),
             session_id=guest_session.session_id,
         ))
-        assert "sent a 6-digit code" in start.answer
-
-        verified = await orchestrator.answer(QARequest(
-            question=mock_brevo_delivery.code_for("alex@example.com"),
-            conversation_id=start.conversation_id,
-            session_id=guest_session.session_id,
-        ))
-        assert verified.metadata["appointment_booking"]["state"] == "slots_shown"
+        assert start.metadata["appointment_booking"]["state"] == "slots_shown"
         lookup.assert_awaited_once()
 
         unrelated = await orchestrator.answer(QARequest(

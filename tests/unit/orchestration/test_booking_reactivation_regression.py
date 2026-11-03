@@ -213,15 +213,9 @@ async def test_privacy_refusal_at_phone_stage_does_not_reactivate(db_session, mo
     r2 = await orchestrator.answer(QARequest(conversation_id=conv_id, session_id=sess_id, question="Cloud AI migration"))
     # 3. Name
     r3 = await orchestrator.answer(QARequest(conversation_id=conv_id, session_id=sess_id, question="Alice Smith"))
-    # 4. Email
+    # 4. Email -> next missing field is asked; verification is deferred to post-slot selection
     r4 = await orchestrator.answer(QARequest(conversation_id=conv_id, session_id=sess_id, question="alice@example.com"))
-    assert "sent a 6-digit code" in r4.answer
-    r4_verified = await orchestrator.answer(QARequest(
-        conversation_id=conv_id,
-        session_id=sess_id,
-        question=mock_brevo_delivery.code_for("alice@example.com"),
-    ))
-    assert "Email verified" in r4_verified.answer
+    assert "What is your company or organization called?" in r4.answer
     # 5. Company
     r5 = await orchestrator.answer(QARequest(conversation_id=conv_id, session_id=sess_id, question="Acme Inc"))
     assert "phone" in r5.answer.lower()

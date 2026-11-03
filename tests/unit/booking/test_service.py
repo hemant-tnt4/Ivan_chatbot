@@ -507,7 +507,7 @@ async def test_calendar_not_configured_does_not_fabricate_availability():
 
 
 @pytest.mark.asyncio
-async def test_availability_requires_persisted_email_but_not_phone_verification():
+async def test_availability_does_not_require_email_verification_prior_to_slot_presentation():
     booking = _booking()
     booking.email = "john@example.com"
     booking.phone_verified_at = None
@@ -515,10 +515,6 @@ async def test_availability_requires_persisted_email_but_not_phone_verification(
     _configure_booking_session(session, booking, email_verified=False)
     service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
 
-    with pytest.raises(InvalidBookingRequest, match="email address"):
-        await service.get_availability(booking.id, booking.conversation_id)
-
-    _configure_booking_session(session, booking, email_verified=True)
     availability = await service.get_availability(booking.id, booking.conversation_id)
     assert availability.booking_id == booking.id
     assert booking.phone_verified_at is None
@@ -548,9 +544,13 @@ async def test_booking_requires_persisted_email_but_not_phone_verification():
 
 
 @pytest.mark.asyncio
-async def test_availability_rejects_verified_email_bound_to_another_session():
+async def test_booking_rejects_verified_email_bound_to_another_session():
     booking = _booking()
+    booking.name = "John Smith"
     booking.email = "john@example.com"
+    booking.phone = "+14155552671"
+    booking.company_name = "ABC Corp"
+    booking.issue = "AI strategy"
     session = AsyncMock()
     _configure_booking_session(
         session,
@@ -562,12 +562,13 @@ async def test_availability_rejects_verified_email_bound_to_another_session():
     service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
 
     with pytest.raises(InvalidBookingRequest, match="Verify the appointment email"):
-        await service.get_availability(
+        await service.book_selected_slot(
             booking.id,
             booking.conversation_id,
             session_id="current-session-1234567890",
+            start_time=datetime.now(ZoneInfo("Asia/Kolkata")) + timedelta(days=1),
+            timezone_name="Asia/Kolkata",
         )
-    assert booking.phone_verified_at is None
 
 
 @pytest.mark.asyncio
@@ -703,8 +704,8 @@ async def test_chat_booking_persists_partial_details_and_asks_only_for_missing_f
         "Email: john@example.com. I want to discuss AI strategy."
     )
 
-    assert reply == "Verify the appointment email address before continuing."
-    assert metadata["state"] == "email_verification_required"
+    assert "mobile number" in reply.lower() or "phone" in reply.lower()
+    assert metadata["state"] == "collecting_details"
     assert metadata["missing_fields"] == ["phone"]
     saved_booking = session.add.call_args.args[0]
     assert saved_booking.name == "John Smith"

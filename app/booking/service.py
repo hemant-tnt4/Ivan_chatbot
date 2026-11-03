@@ -149,6 +149,22 @@ class AppointmentBookingService:
         r"\b(?:withdraw|cancel)\s+(?:my\s+)?(?:request|booking|appointment|meeting)\b",
         re.IGNORECASE
     )
+    # Rule 21. Evaluates the phone-call preference. Answers that NEGATE a call
+    # are matched first at the call site: several of them contain affirmative
+    # tokens ("please don't call", "sure, but no call") and must never resolve
+    # to a wanted call.
+    CALL_PREFERENCE_NEGATIVE_PATTERN = re.compile(
+        r"\b(?:no|nope|not\s+really|not\s+needed|not\s+necessary|no\s+thanks|no\s+thank\s+you|"
+        r"prefer\s+email|email\s+only|rather\s+not)\b"
+        r"|\b(?:don'?t|dont|do\s+not|never|won'?t|will\s+not)\s+call\b"
+        r"|\bcall\b(?:\s+\w+){0,4}?\s+(?:don'?t|dont|do\s+not|not|never)\b"
+        r"|\bno\s+call\b|\bskip\s+the\s+call\b|\bwithout\s+a\s+call\b",
+        re.IGNORECASE
+    )
+    CALL_PREFERENCE_AFFIRMATIVE_PATTERN = re.compile(
+        r"\b(?:yes|yeah|yep|yup|sure|please|call\s+me|i\s+would|definitely|absolutely|of\s+course)\b",
+        re.IGNORECASE
+    )
     ASSESSMENT_ACCESS_PATTERN = re.compile(
         r"\b(?:"
         r"(?:send|share|give|provide|show|email|get|drop|post|paste)\s+(?:me\s+|us\s+)?(?:the\s+|a\s+)?(?:(?:strategic\s+maturity\s+)?assessment|smaf|dma7t)\s+(?:link|url)\b|"
@@ -474,7 +490,7 @@ class AppointmentBookingService:
         r"(?:i|we|he|she|they|you)\s+"
         r"(?:'d|'m|'re|'ll|am|is|are|was|were|have|has|had|need|needs|"
         r"want|wants|would|will|can|could|should|must|plan|plans|hope|"
-        r"hopes|like|wish|intend)\b",
+        r"hopes|like|wish|intend|hear|hears|think|thinks|feel|feels|believe|believes|know|knows)\b",
         re.IGNORECASE,
     )
 
@@ -1241,6 +1257,107 @@ class AppointmentBookingService:
                 # Unrelated query on a conversation with a confirmed booking - route to RAG
                 return None
 
+        # Rule 19: Check for client-side 35-second inactivity timeout trigger.
+        # Once a slot is already chosen (start_time set), the timeout must NOT
+        # re-offer a fresh slot list over the user's selection.
+        if user_message.strip() == "__booking_inactivity_timeout__":
+            if (
+                booking is not None
+                and booking.status == BookingStatus.PENDING.value
+                and booking.start_time is None
+            ):
+                return await self._show_inactivity_availability(booking, conversation_id)
+            return None
+
+        # Rule 21: Check if booking is in post-slot verification and call-preference phase
+        if (
+            booking is not None
+            and booking.status == BookingStatus.PENDING.value
+            and booking.start_time is not None
+            and not self._missing_fields(booking)
+            and booking.state in (BookingState.EMAIL_VERIFICATION_PENDING.value, BookingState.SLOT_SELECTED.value)
+        ):
+            # Check for call preference in user message first (so "no", "no thanks"
+            # answers the phone inquiry, not a cancellation). Negated answers
+            # ("please don't call", "I would rather not") must be evaluated before
+            # affirmative tokens such as "yes" / "please" in the same sentence.
+            wants_call = None
+            if self.CALL_PREFERENCE_NEGATIVE_PATTERN.search(user_message):
+                wants_call = False
+            elif self.CALL_PREFERENCE_AFFIRMATIVE_PATTERN.search(user_message):
+                wants_call = True
+
+            if wants_call is None and self.CANCEL_PATTERN.search(user_message):
+                booking.status = BookingStatus.CANCELLED.value
+                booking.state = BookingState.CANCELLED.value
+                await self.session.commit()
+                return (
+                    "I've cancelled this appointment request as requested. How else can I assist you?",
+                    self._chat_metadata(booking, "cancelled")
+                )
+
+            if wants_call is not None:
+                conversation = await self.session.get(ConversationModel, conversation_id)
+                if conversation:
+                    metadata = dict(conversation.conv_metadata or {})
+                    metadata["wants_phone_call"] = wants_call
+                    conversation.conv_metadata = metadata
+                    await self.session.commit()
+
+            # Check for OTP code in user message
+            otp_match = re.search(r"\b(\d{6})\b", user_message)
+            if otp_match:
+                code = otp_match.group(1)
+                from app.booking.email_otp import EmailOTPService, EmailOTPError
+                conversation = await self.session.get(ConversationModel, conversation_id)
+                session_id = conversation.session_id if conversation else None
+                try:
+                    await EmailOTPService(self.session).verify_for_appointment(
+                        session_id, booking.id, booking.email, code
+                    )
+                except EmailOTPError as exc:
+                    return (
+                        "That verification code is incorrect or expired. Please check your email and try again.",
+                        self._chat_metadata(booking, "email_verification_failed")
+                    )
+
+            # Check if email is now verified
+            conversation = await self.session.get(ConversationModel, conversation_id)
+            conv_metadata = dict(conversation.conv_metadata or {}) if conversation else {}
+            has_wants_call = conv_metadata.get("wants_phone_call") is not None
+            is_email_verified = await self._email_is_verified(booking)
+
+            if is_email_verified and has_wants_call:
+                session_id = conversation.session_id if conversation else None
+                booked = await self.book_selected_slot(
+                    booking.id,
+                    conversation_id,
+                    session_id,
+                    booking.start_time,
+                    booking.timezone or "Asia/Kolkata",
+                )
+                local_zone = ZoneInfo(booked.timezone or "Asia/Kolkata")
+                dur = int((booked.end_time - booked.start_time).total_seconds() // 60)
+                call_note = ""
+                if conv_metadata.get("wants_phone_call") is True:
+                    call_note = " Nav will also give you a phone call."
+                return (
+                    f"Great! I've booked your appointment for "
+                    f"{booked.start_time.astimezone(local_zone):%a, %b %d at %I:%M %p} ({dur} min). "
+                    f"You'll receive a calendar invitation at {booked.email}.{call_note}",
+                    self._chat_metadata(booked, "booked")
+                )
+            elif is_email_verified and not has_wants_call:
+                return (
+                    "Thank you, your email has been verified! Would you also like to receive a phone call from Nav?",
+                    self._chat_metadata(booking, "awaiting_call_pref")
+                )
+            elif wants_call is not None:
+                return (
+                    "Thank you, I've noted your preference! Please enter the 6-digit verification code sent to your email so I can confirm your appointment.",
+                    self._chat_metadata(booking, "awaiting_email_verification")
+                )
+
         # Capture authoritative booking details present before this turn's processing
         details_before = (booking.name, booking.email, booking.phone, booking.company_name, booking.issue)
         pre_missing = [] if is_new_booking else self._missing_fields(booking)
@@ -1256,14 +1373,13 @@ class AppointmentBookingService:
         # Hydrate pre-existing user facts from session memory and initial_details
         combined_details = dict(initial_details or {})
         if (
-            asked_field == "issue"
-            and looks_like_plain_name
+            looks_like_plain_name
             and str(combined_details.get("issue") or "").strip().rstrip(".?!").casefold()
             == current_message.casefold()
         ):
             # The memory extractor may describe a bare person name as the
-            # current issue. Do not let that current-turn guess prefill the
-            # reason field while the user is answering its prompt.
+            # current issue. Do not let that prefill survive regardless of
+            # which field is being asked this turn.
             combined_details.pop("issue", None)
         company_was_just_entered_for_another_field = bool(
             asked_field != "company_name"
@@ -1290,7 +1406,6 @@ class AppointmentBookingService:
                         if k in mem_facts and k not in combined_details:
                             if (
                                 k == "issue"
-                                and asked_field == "issue"
                                 and looks_like_plain_name
                                 and str(mem_facts[k] or "").strip().rstrip(".?!").casefold()
                                 == current_message.casefold()
@@ -1336,6 +1451,17 @@ class AppointmentBookingService:
             current_issue = None
             if asked_field in (None, "issue") or self.ISSUE_PATTERN.search(user_message):
                 current_issue = prelock_issue
+            if (
+                current_issue
+                and looks_like_plain_name
+                and str(current_issue or "").strip().rstrip(".?!").casefold()
+                == current_message.casefold()
+                and asked_field != "issue"
+            ):
+                # A bare person name is never the meeting reason: when the user
+                # is just answering the name prompt (or replying with only their
+                # name), the extracted "topic" is that name — discard it.
+                current_issue = None
             if current_issue and not self.is_pure_contact_request(current_issue):
                 combined_details["issue"] = current_issue
                 issue_provided_in_turn = True
@@ -1526,25 +1652,6 @@ class AppointmentBookingService:
         details_after = (booking.name, booking.email, booking.phone, booking.company_name, booking.issue)
         detail_provided = (details_before != details_after) or issue_provided_in_turn
 
-        # Verification begins as soon as an appointment email is present. This
-        # gate reports persisted authorization state; only the orchestrator
-        # starts/reuses an OTP, and availability still checks independently.
-        if (
-            booking.status == BookingStatus.PENDING.value
-            and booking.email
-            and not await self._email_is_verified(booking)
-        ):
-            booking.state = BookingState.EMAIL_VERIFICATION_PENDING.value
-            await self.session.commit()
-            return (
-                EMAIL_VERIFICATION_REQUIRED_MESSAGE,
-                self._chat_metadata(
-                    booking,
-                    "email_verification_required",
-                    self._missing_fields(booking),
-                ),
-            )
-
         missing = self._missing_fields(booking)
         if (
             booking.status == BookingStatus.PENDING.value
@@ -1555,9 +1662,9 @@ class AppointmentBookingService:
             if invalid:
                 return (
                     f"Please check your {invalid[0].replace('_', ' ')} and send a valid value.",
-                    self._chat_metadata(booking, "collecting_details", invalid),
+                    self._chat_metadata(booking, "collecting_details", invalid, awaiting_personal_info=True),
                 )
-            return await self._show_availability(booking, conversation_id)
+            return await self._proceed_to_post_details_step(booking, conversation_id)
 
         # If the user did not provide a new detail on an existing booking,
         # preserve the active workflow unless contextual confirmation handled it above.
@@ -1567,7 +1674,7 @@ class AppointmentBookingService:
             # Accept an outstanding consent from older conversations while the
             # current flow shows slots as soon as verified details are complete.
             if not missing and self.is_availability_confirmation_message(user_message):
-                return await self._show_availability(booking, conversation_id)
+                return await self._proceed_to_post_details_step(booking, conversation_id)
 
             # If the user reiterated booking intent, prompt for missing details.
             if (
@@ -1622,17 +1729,54 @@ class AppointmentBookingService:
                     prompt_q = self.FIELD_QUESTIONS[first_missing]
                 return (
                     f"{intro}{prompt_q}",
-                    self._chat_metadata(booking, "collecting_details", missing)
+                    self._chat_metadata(booking, "collecting_details", missing, awaiting_personal_info=True)
                 )
 
             greeting = f"Thanks, {booking.name}. " if (booking.name and first_missing != "name") else ("Thanks. " if first_missing != "name" else "")
             return (
                 f"{greeting}{self.FIELD_QUESTIONS[first_missing]}",
-                self._chat_metadata(booking, "collecting_details", missing)
+                self._chat_metadata(booking, "collecting_details", missing, awaiting_personal_info=True)
             )
 
-        # All fields are collected and the persisted email verification gate
-        # above passed. Show live slots directly without another consent turn.
+        # All fields are collected.
+        return await self._proceed_to_post_details_step(booking, conversation_id)
+
+    async def _proceed_to_post_details_step(
+        self, booking: AppointmentModel, conversation_id: uuid.UUID
+    ) -> tuple[str, dict]:
+        """Once all details are complete, either proceed to slot presentation or verification if slot already selected."""
+        if booking.start_time is not None:
+            is_verified = await self._email_is_verified(booking)
+            if not is_verified and booking.email:
+                # Dispatch the verification email only on the first entry into
+                # the verification phase. Re-profiling neutral turns
+                # ("one moment...") must not re-send the email: each dispatch
+                # rotates the OTP and would invalidate the previous one.
+                if booking.state != BookingState.EMAIL_VERIFICATION_PENDING.value:
+                    conversation = await self.session.get(ConversationModel, conversation_id)
+                    session_id = conversation.session_id if conversation else None
+                    try:
+                        from app.booking.email_otp import EmailOTPService
+                        await EmailOTPService(self.session).send_for_appointment(
+                            session_id, booking.id, booking.email
+                        )
+                    except Exception:
+                        logger.exception("Failed to dispatch verification email on completing details")
+
+                    booking.state = BookingState.EMAIL_VERIFICATION_PENDING.value
+                    await self.session.commit()
+
+                return (
+                    "Can you do me a favor? I sent you a verification email already; "
+                    "once you open it, copy/paste the 6-digit verification code here.\n\n"
+                    "Note: Do also check your spam folder just in case, and mark it not-spam for seamless future.",
+                    self._chat_metadata(
+                        booking,
+                        "awaiting_verification_and_call_pref",
+                    )
+                )
+
+        # Show live slots directly.
         return await self._show_availability(booking, conversation_id)
 
     async def _email_is_verified(self, booking: AppointmentModel) -> bool:
@@ -1646,15 +1790,16 @@ class AppointmentBookingService:
     async def _show_availability(
         self, booking: AppointmentModel, conversation_id: uuid.UUID
     ) -> tuple[str, dict]:
-        """Load slots after required details and persisted email verification."""
+        """Load 4 responsive slots (Rule 20): all after 15 days, 45 min each, one per day."""
         booking.state = BookingState.READY_FOR_AVAILABILITY.value
+        conversation = await self.session.get(ConversationModel, conversation_id)
+        if conversation:
+            meta = dict(conversation.conv_metadata or {})
+            meta["slots_variant"] = "responsive"
+            conversation.conv_metadata = meta
         await self.session.commit()
         try:
-            availability = await self.get_availability(booking.id, conversation_id)
-        except EmailVerificationRequired as exc:
-            booking.state = BookingState.EMAIL_VERIFICATION_PENDING.value
-            await self.session.commit()
-            return str(exc), self._chat_metadata(booking, "email_verification_required")
+            availability = await self.get_availability(booking.id, conversation_id, variant="responsive")
         except (InvalidBookingRequest, CalendarNotConfigured, CalendarError) as exc:
             booking.state = BookingState.COLLECTING_DETAILS.value
             await self.session.commit()
@@ -1674,17 +1819,73 @@ class AppointmentBookingService:
             )
         booking.state = BookingState.SLOTS_SHOWN.value
         await self.session.commit()
-        return self._format_slots(availability), self._chat_metadata(
-            booking,
-            "slots_shown",
-            slots=[slot.model_dump(mode="json") for slot in availability.slots],
-            timezone=availability.timezone,
+        slots_text = self._format_slots(availability)
+        return (
+            f"Thanks, I have all your details. Here are 4 available times on Nav's calendar (45 min each, one per day):\n\n"
+            f"{slots_text}\n\n"
+            "Please select a time to confirm it.",
+            self._chat_metadata(
+                booking,
+                "slots_shown",
+                slots=[slot.model_dump(mode="json") for slot in availability.slots],
+                timezone=availability.timezone,
+                variant="responsive",
+            ),
+        )
+
+    async def _show_inactivity_availability(
+        self, booking: AppointmentModel, conversation_id: uuid.UUID
+    ) -> tuple[str, dict]:
+        """Load 3 inactivity slots (Rule 19): 1 over next 5 biz days (30 min) + 2 after 15 days (45 min each, <= 3 biz days apart)."""
+        booking.state = BookingState.READY_FOR_AVAILABILITY.value
+        conversation = await self.session.get(ConversationModel, conversation_id)
+        if conversation:
+            meta = dict(conversation.conv_metadata or {})
+            meta["slots_variant"] = "inactivity"
+            conversation.conv_metadata = meta
+        await self.session.commit()
+        try:
+            availability = await self.get_availability(booking.id, conversation_id, variant="inactivity")
+        except (CalendarNotConfigured, CalendarError, InvalidBookingRequest) as exc:
+            booking.state = BookingState.COLLECTING_DETAILS.value
+            await self.session.commit()
+            if isinstance(exc, InvalidBookingRequest):
+                return (
+                    str(exc),
+                    self._chat_metadata(booking, "collecting_details", self._missing_fields(booking))
+                )
+            if isinstance(exc, CalendarNotConfigured):
+                return (
+                    "I have your appointment request, but appointment scheduling is temporarily unavailable. "
+                    "Please try again later.",
+                    self._chat_metadata(booking, "calendar_not_configured"),
+                )
+            logger.exception("Calendar availability lookup failed for booking_id=%s", booking.id)
+            return (
+                f"I couldn't check the live calendar right now. "
+                f"Nav will get in touch with you directly, or email him at **{self.NAV_DIRECT_EMAIL}**.",
+                self._chat_metadata(booking, "calendar_unavailable"),
+            )
+        booking.state = BookingState.SLOTS_SHOWN.value
+        await self.session.commit()
+        slots_text = self._format_slots(availability)
+        return (
+            "I noticed you might be away! To help you schedule, here are 3 available times on Nav's calendar:\n\n"
+            f"{slots_text}\n\n"
+            "Please select the time that works best for you.",
+            self._chat_metadata(
+                booking,
+                "slots_shown",
+                slots=[slot.model_dump(mode="json") for slot in availability.slots],
+                timezone=availability.timezone,
+                variant="inactivity",
+            ),
         )
 
     async def continue_after_verification(
         self, booking_id: uuid.UUID, conversation_id: uuid.UUID
     ) -> tuple[str, dict]:
-        """Resume intake only for the verified booking in the same conversation."""
+        """Resume intake or finalize booking for the verified appointment."""
         result = await self.session.execute(
             select(AppointmentModel).where(
                 AppointmentModel.id == booking_id,
@@ -1697,6 +1898,39 @@ class AppointmentBookingService:
             raise BookingNotFound()
         if not await self._email_is_verified(booking):
             raise EmailVerificationRequired(EMAIL_VERIFICATION_REQUIRED_MESSAGE)
+
+        if booking.start_time is not None:
+            conversation = await self.session.get(ConversationModel, conversation_id)
+            conv_meta = dict(conversation.conv_metadata or {}) if conversation else {}
+            has_wants_call = conv_meta.get("wants_phone_call") is not None
+            if not has_wants_call:
+                booking.state = BookingState.EMAIL_VERIFICATION_PENDING.value
+                await self.session.commit()
+                return (
+                    "Thank you, your email has been verified! Would you also like to receive a phone call from Nav?",
+                    self._chat_metadata(booking, "awaiting_call_pref"),
+                )
+
+            session_id = conversation.session_id if conversation else None
+            booked = await self.book_selected_slot(
+                booking.id,
+                conversation_id,
+                session_id,
+                booking.start_time,
+                booking.timezone or "Asia/Kolkata",
+            )
+            local_zone = ZoneInfo(booked.timezone or "Asia/Kolkata")
+            dur = int((booked.end_time - booked.start_time).total_seconds() // 60)
+            call_note = ""
+            if conv_meta.get("wants_phone_call") is True:
+                call_note = " Nav will also give you a phone call."
+            return (
+                f"Great! I've booked your appointment for "
+                f"{booked.start_time.astimezone(local_zone):%a, %b %d at %I:%M %p} ({dur} min). "
+                f"You'll receive a calendar invitation at {booked.email}.{call_note}",
+                self._chat_metadata(booked, "booked"),
+            )
+
         missing = self._missing_fields(booking)
         if missing:
             booking.state = BookingState.COLLECTING_DETAILS.value
@@ -1717,14 +1951,22 @@ class AppointmentBookingService:
         # Parse slot selection from user message
         selected_slot = self._parse_slot_selection(user_message)
         if selected_slot is None:
-            # No clear slot selection detected
             return None
+
+        conversation = await self.session.get(ConversationModel, conversation_id)
+        if conversation is None:
+            raise BookingNotFound()
+        session_id = conversation.session_id
+
+        conv_meta = getattr(conversation, "conv_metadata", {}) or {}
+        slots_variant = conv_meta.get("slots_variant", "responsive")
 
         # Get fresh availability to match against
         try:
             availability = await self.get_availability(
                 booking.id,
-                conversation_id
+                conversation_id,
+                variant=slots_variant,
             )
         except CalendarNotConfigured:
             return (
@@ -1739,7 +1981,6 @@ class AppointmentBookingService:
                 self._chat_metadata(booking, "calendar_unavailable")
             )
 
-        # Match selection against available slots
         slot_index = selected_slot - 1  # Convert 1-based to 0-based
         if slot_index < 0 or slot_index >= len(availability.slots):
             return (
@@ -1747,17 +1988,64 @@ class AppointmentBookingService:
                 self._chat_metadata(booking, "invalid_slot_selection")
             )
 
-        # Get the conversation to extract session_id
-        conversation = await self.session.get(ConversationModel, conversation_id)
-        if conversation is None:
-            raise BookingNotFound()
-        session_id = conversation.session_id
+        selected_slot_obj = availability.slots[slot_index]
+        booking.start_time = selected_slot_obj.start
+        booking.end_time = selected_slot_obj.end
+        booking.timezone = availability.timezone
 
-        # Attempt to book the selected slot
+        # Check if booking details are still incomplete (e.g. Inactivity flow where user selected slot before giving contact details)
+        missing = self._missing_fields(booking)
+        if missing:
+            booking.state = BookingState.COLLECTING_DETAILS.value
+            await self.session.commit()
+            local_zone = ZoneInfo(availability.timezone)
+            slot_str = selected_slot_obj.start.astimezone(local_zone).strftime("%a, %b %d at %I:%M %p")
+            dur = int((selected_slot_obj.end - selected_slot_obj.start).total_seconds() // 60)
+            first_missing = missing[0]
+            question = self.FIELD_QUESTIONS[first_missing]
+            return (
+                f"Great choice! I have reserved that time for you ({slot_str}, {dur} min). "
+                f"To finalize your appointment and send the invitation, I just need a few details: "
+                f"your full name, email address, company name, and mobile number. "
+                f"{question}",
+                self._chat_metadata(
+                    booking,
+                    "collecting_details",
+                    missing,
+                    awaiting_personal_info=True,
+                    selected_slot=selected_slot_obj.model_dump(mode="json"),
+                )
+            )
+
         booking.state = BookingState.SLOT_SELECTED.value
         await self.session.commit()
 
-        selected_slot_obj = availability.slots[slot_index]
+        # Rule 21: Check if email is verified
+        is_verified = await self._email_is_verified(booking)
+        if not is_verified and booking.email:
+            try:
+                from app.booking.email_otp import EmailOTPService
+                await EmailOTPService(self.session).send_for_appointment(
+                    session_id, booking.id, booking.email
+                )
+            except Exception:
+                logger.exception("Failed to dispatch verification email on slot selection")
+
+            booking.state = BookingState.EMAIL_VERIFICATION_PENDING.value
+            await self.session.commit()
+
+            return (
+                "Can you do me a favor? I sent you a verification email already; "
+                "once you open it, copy/paste the 6-digit verification code here.\n\n"
+                "Note: Do also check your spam folder just in case, and mark it not-spam for seamless future.",
+                self._chat_metadata(
+                    booking,
+                    "awaiting_verification_and_call_pref",
+                    slots=[s.model_dump(mode="json") for s in availability.slots],
+                    selected_slot=selected_slot_obj.model_dump(mode="json"),
+                )
+            )
+
         try:
             booked = await self.book_selected_slot(
                 booking.id,
@@ -1767,17 +2055,17 @@ class AppointmentBookingService:
                 availability.timezone
             )
             local_zone = ZoneInfo(availability.timezone)
+            dur = int((booked.end_time - booked.start_time).total_seconds() // 60)
             return (
                 f"Great! I've booked your appointment for "
-                f"{booked.start_time.astimezone(local_zone):%a, %b %d at %I:%M %p}. "
+                f"{booked.start_time.astimezone(local_zone):%a, %b %d at %I:%M %p} ({dur} min). "
                 f"You'll receive a calendar invitation at {booked.email}.",
                 self._chat_metadata(booked, "booked")
             )
         except SlotUnavailable as exc:
-            # Slot became unavailable, show fresh availability
             fresh_response = self._format_slots(exc.availability)
             return (
-                f"Sorry, that slot was just taken. Here are the updated available times: {fresh_response}",
+                f"Sorry, that slot was just taken. Here are the updated available times:\n\n{fresh_response}",
                 self._chat_metadata(booking, "slot_unavailable", slots=[
                     slot.model_dump(mode="json") for slot in exc.availability.slots
                 ], timezone=exc.availability.timezone)
@@ -1890,7 +2178,9 @@ class AppointmentBookingService:
         booking_id: uuid.UUID,
         conversation_id: uuid.UUID,
         requested_date: Optional[date] = None,
-        session_id: Optional[str] = None
+        session_id: Optional[str] = None,
+        variant: Optional[str] = None,
+        slot_duration: Optional[int] = None,
     ) -> AppointmentAvailability:
         booking = await self._get_owned_booking(
             booking_id,
@@ -1900,7 +2190,6 @@ class AppointmentBookingService:
         )
         if booking.status != BookingStatus.PENDING.value:
             raise InvalidBookingRequest("This booking is not awaiting a time selection.")
-        await self._require_email_verification(booking, session_id=session_id)
 
         timezone_name = await asyncio.to_thread(self.calendar.get_timezone)
         try:
@@ -1913,12 +2202,21 @@ class AppointmentBookingService:
         first_date = effective_requested_date or now_local.date()
         if first_date < now_local.date():
             raise InvalidBookingRequest("Appointment date must be today or later.")
-        if effective_requested_date is not None:
-            final_date = effective_requested_date
-        else:
-            final_date = first_date + timedelta(days=self.config.APPOINTMENT_DAYS_AHEAD)
 
-        if effective_requested_date is None and booking.requested_time_text:
+        if variant == "inactivity":
+            query_start_date = now_local.date()
+            query_end_date = query_start_date + timedelta(days=40)
+        elif variant == "responsive" or (requested_date is None and effective_requested_date is None and not booking.requested_time_text):
+            query_start_date = now_local.date()
+            query_end_date = query_start_date + timedelta(days=50)
+        elif effective_requested_date is not None:
+            query_start_date = effective_requested_date
+            query_end_date = effective_requested_date
+        else:
+            query_start_date = first_date
+            query_end_date = first_date + timedelta(days=self.config.APPOINTMENT_DAYS_AHEAD)
+
+        if effective_requested_date is None and booking.requested_time_text and variant is None:
             parsed_date, parsed_start = self._parse_requested_schedule(
                 booking.requested_time_text,
                 zone,
@@ -1932,6 +2230,8 @@ class AppointmentBookingService:
                 first_date = parsed_date
                 final_date = parsed_date
                 effective_requested_date = parsed_date
+                query_start_date = parsed_date
+                query_end_date = parsed_date
 
         if (
             self.config.APPOINTMENT_WORKDAY_START_HOUR
@@ -1941,20 +2241,32 @@ class AppointmentBookingService:
 
         work_start = time(self.config.APPOINTMENT_WORKDAY_START_HOUR)
         work_end = time(self.config.APPOINTMENT_WORKDAY_END_HOUR)
-        query_start = datetime.combine(first_date, work_start, tzinfo=zone)
-        query_end = datetime.combine(final_date, work_end, tzinfo=zone)
+        query_start = datetime.combine(query_start_date, work_start, tzinfo=zone)
+        query_end = datetime.combine(query_end_date, work_end, tzinfo=zone)
         busy_periods = await asyncio.to_thread(
             self.calendar.get_busy_periods,
             query_start,
             query_end
         )
-        slots = self._available_slots(
-            first_date,
-            final_date,
-            now_local,
-            zone,
-            busy_periods
-        )
+
+        if variant == "inactivity":
+            slots = self._get_inactivity_slots(now_local, zone, busy_periods)
+        elif variant == "responsive" or (requested_date is None and effective_requested_date is None and not booking.requested_time_text):
+            slots = self._get_responsive_slots(now_local, zone, busy_periods)
+        else:
+            dur = slot_duration or (
+                int((booking.end_time - booking.start_time).total_seconds() // 60)
+                if (booking.start_time and booking.end_time)
+                else self.config.APPOINTMENT_SLOT_DURATION_MINUTES
+            )
+            slots = self._available_slots(
+                query_start_date,
+                query_end_date,
+                now_local,
+                zone,
+                busy_periods,
+                slot_minutes=dur,
+            )
 
         if booking.requested_start_time and effective_requested_date is not None:
             desired = booking.requested_start_time.astimezone(zone)
@@ -2026,11 +2338,17 @@ class AppointmentBookingService:
         if start_time.tzinfo is None or start_time.utcoffset() is None:
             raise InvalidBookingRequest("The selected time must include a timezone.")
         localized_start = start_time.astimezone(requested_zone)
+        slot_dur = (
+            int((booking.end_time - booking.start_time).total_seconds() // 60)
+            if (booking.start_time and booking.end_time)
+            else self.config.APPOINTMENT_SLOT_DURATION_MINUTES
+        )
         availability = await self.get_availability(
             booking_id,
             conversation_id,
             requested_date=localized_start.date(),
-            session_id=session_id
+            session_id=session_id,
+            slot_duration=slot_dur,
         )
         selected_slot = next(
             (
@@ -2045,7 +2363,8 @@ class AppointmentBookingService:
                 booking_id,
                 conversation_id,
                 requested_date=localized_start.date(),
-                session_id=session_id
+                session_id=session_id,
+                slot_duration=slot_dur,
             )
             raise SlotUnavailable(refreshed)
 
@@ -2057,10 +2376,17 @@ class AppointmentBookingService:
         booking.calendar_event_id = event_id
         await self.session.commit()
 
+        # Retrieve attendee call preference from conversation metadata if present
+        conversation = await self.session.get(ConversationModel, conversation_id)
+        wants_phone_call = None
+        conv_meta = getattr(conversation, "conv_metadata", None)
+        if isinstance(conv_meta, dict):
+            wants_phone_call = conv_meta.get("wants_phone_call")
+
         try:
             event = await asyncio.to_thread(
                 self.calendar.create_event,
-                self._event_payload(booking, event_id)
+                self._event_payload(booking, event_id, wants_phone_call=wants_phone_call)
             )
         except CalendarError:
             booking.status = BookingStatus.FAILED.value
@@ -2358,7 +2684,8 @@ class AppointmentBookingService:
             ):
                 booking.name = cand_name
         elif not is_new_booking and booking.name is None and asked("name"):
-            candidate = clean_name_msg
+            name_parts = [p.strip() for p in re.split(r"[,;\n]+", clean_name_msg) if p.strip()]
+            candidate = name_parts[0] if name_parts else clean_name_msg
             first_cw = candidate.lower().split()[0] if candidate.split() else ""
             words = candidate.lower().split()
             if (
@@ -2449,23 +2776,36 @@ class AppointmentBookingService:
         company_match = self.COMPANY_PATTERN.search(message)
         if company_match:
             booking.company_name = company_match.group(1).strip().rstrip(".,")
-        elif booking.company_name is None and asked("company_name"):
-            alt_match = re.search(
-                r"\b(?:company|organization|organisation)\s+(?:is|called|named)\s+([^,.!?]+)",
-                message,
-                re.IGNORECASE
-            )
-            if alt_match:
-                booking.company_name = alt_match.group(1).strip().rstrip(".,")
-            elif not self.EMAIL_PATTERN.search(message) and not self.PHONE_PATTERN.search(message):
-                candidate = message.strip().rstrip(".")
-                is_issue_like = bool(re.search(
-                    r"\b(?:discuss|talk|regarding|about|meeting|issue|problem|help|strategy|consult|want to|like to|need|implementing|transformation)\b",
-                    candidate,
+        elif booking.company_name is None:
+            if asked("company_name"):
+                alt_match = re.search(
+                    r"\b(?:company|organization|organisation)\s+(?:is|called|named)\s+([^,.!?]+)",
+                    message,
                     re.IGNORECASE
-                ))
-                if asked("company_name") and not is_issue_like and len(candidate) <= 100:
-                    booking.company_name = candidate
+                )
+                if alt_match:
+                    booking.company_name = alt_match.group(1).strip().rstrip(".,")
+                elif not self.EMAIL_PATTERN.search(message) and not self.PHONE_PATTERN.search(message):
+                    candidate = message.strip().rstrip(".")
+                    is_issue_like = bool(re.search(
+                        r"\b(?:discuss|talk|regarding|about|meeting|issue|problem|help|strategy|consult|want to|like to|need|implementing|transformation)\b",
+                        candidate,
+                        re.IGNORECASE
+                    ))
+                    if not is_issue_like and len(candidate) <= 100:
+                        booking.company_name = candidate
+            elif re.search(r"[,;\n]", message):
+                parts = [p.strip() for p in re.split(r"[,;\n]+", message) if p.strip()]
+                for p in parts:
+                    if (
+                        p != booking.name
+                        and not self.EMAIL_PATTERN.search(p)
+                        and not self.PHONE_PATTERN.search(p)
+                        and len(p) <= 60
+                        and not re.search(r"\b(?:yes|no|sure|cancel|book|schedule|hi|hello|hey|thanks|thank you)\b", p, re.IGNORECASE)
+                    ):
+                        booking.company_name = p
+                        break
 
         # 6. Requested Time Text
         requested_match = self.REQUESTED_TIME_TEXT_PATTERN.search(message)
@@ -2733,7 +3073,9 @@ class AppointmentBookingService:
             cleaned,
             flags=re.IGNORECASE
         )
-        norm = AppointmentBookingService.normalize_meeting_reason(cleaned)
+        cleaned = re.sub(r"^(?:an?\s+|the\s+)(?=(?:problem|issue|challenge)\b)", "", cleaned, flags=re.IGNORECASE)
+        trimmed = AppointmentBookingService._trim_topic_clause(cleaned)
+        norm = AppointmentBookingService.normalize_meeting_reason(trimmed)
         if norm and not AppointmentBookingService.is_pure_contact_request(norm) and not AppointmentBookingService.is_factual_media_lookup(norm):
             return norm
 
@@ -2817,25 +3159,48 @@ class AppointmentBookingService:
                 else:
                     setattr(booking, field, clean_val)
 
+    @staticmethod
+    def _add_business_days(start_date: date, num_days: int) -> date:
+        current = start_date
+        added = 0
+        while added < num_days:
+            current += timedelta(days=1)
+            if current.weekday() < 5:
+                added += 1
+        return current
+
+    @staticmethod
+    def _business_day_difference(date1: date, date2: date) -> int:
+        if date1 > date2:
+            date1, date2 = date2, date1
+        current = date1
+        diff = 0
+        while current < date2:
+            current += timedelta(days=1)
+            if current.weekday() < 5:
+                diff += 1
+        return diff
+
     def _available_slots(
         self,
         first_date: date,
         final_date: date,
         now_local: datetime,
         zone: ZoneInfo,
-        busy_periods: list[tuple[datetime, datetime]]
+        busy_periods: list[tuple[datetime, datetime]],
+        slot_minutes: Optional[int] = None,
     ) -> list[AppointmentSlot]:
         work_start = time(self.config.APPOINTMENT_WORKDAY_START_HOUR)
         work_end = time(self.config.APPOINTMENT_WORKDAY_END_HOUR)
-        slot_minutes = self.config.APPOINTMENT_SLOT_DURATION_MINUTES
+        slot_dur = slot_minutes or self.config.APPOINTMENT_SLOT_DURATION_MINUTES
         slots = []
         current_date = first_date
         while current_date <= final_date:
             if current_date.weekday() < 5:
                 slot_start = datetime.combine(current_date, work_start, tzinfo=zone)
                 day_end = datetime.combine(current_date, work_end, tzinfo=zone)
-                while slot_start + timedelta(minutes=slot_minutes) <= day_end:
-                    slot_end = slot_start + timedelta(minutes=slot_minutes)
+                while slot_start + timedelta(minutes=slot_dur) <= day_end:
+                    slot_end = slot_start + timedelta(minutes=slot_dur)
                     if slot_start > now_local and not self._overlaps_busy(
                         slot_start,
                         slot_end,
@@ -2844,6 +3209,84 @@ class AppointmentBookingService:
                         slots.append(AppointmentSlot(start=slot_start, end=slot_end))
                     slot_start = slot_end
             current_date += timedelta(days=1)
+        return slots
+
+    def _get_inactivity_slots(
+        self,
+        now_local: datetime,
+        zone: ZoneInfo,
+        busy_periods: list[tuple[datetime, datetime]],
+    ) -> list[AppointmentSlot]:
+        """Rule 19: 1 slot over next 5 business days (30 min) + 2 slots after 15 days (45 min each, <= 3 business days apart)."""
+        slots = []
+        today = now_local.date()
+        # Window 1: Next 5 business days, 30-min duration
+        window1_end = self._add_business_days(today, 5)
+        near_slots = self._available_slots(
+            today,
+            window1_end,
+            now_local,
+            zone,
+            busy_periods,
+            slot_minutes=30,
+        )
+        if near_slots:
+            slots.append(near_slots[0])
+
+        # Window 2: After 15 days, 45-min duration
+        window2_start = today + timedelta(days=15)
+        window2_end = window2_start + timedelta(days=21)
+        future_slots = self._available_slots(
+            window2_start,
+            window2_end,
+            now_local,
+            zone,
+            busy_periods,
+            slot_minutes=45,
+        )
+        if future_slots:
+            slot2 = future_slots[0]
+            slots.append(slot2)
+            slot3 = None
+            for cand in future_slots[1:]:
+                diff = self._business_day_difference(slot2.start.date(), cand.start.date())
+                if diff <= 3:
+                    slot3 = cand
+                    break
+            if slot3:
+                slots.append(slot3)
+            elif len(future_slots) > 1:
+                slots.append(future_slots[1])
+
+        return slots
+
+    def _get_responsive_slots(
+        self,
+        now_local: datetime,
+        zone: ZoneInfo,
+        busy_periods: list[tuple[datetime, datetime]],
+    ) -> list[AppointmentSlot]:
+        """Rule 20: 4 slots after 15 days, all 45 min each, strictly one per day across 4 distinct days."""
+        today = now_local.date()
+        window_start = today + timedelta(days=15)
+        window_end = window_start + timedelta(days=30)
+        candidate_slots = self._available_slots(
+            window_start,
+            window_end,
+            now_local,
+            zone,
+            busy_periods,
+            slot_minutes=45,
+        )
+        seen_dates = set()
+        slots = []
+        for slot in candidate_slots:
+            d = slot.start.date()
+            if d not in seen_dates:
+                seen_dates.add(d)
+                slots.append(slot)
+                if len(slots) == 4:
+                    break
         return slots
 
     @staticmethod
@@ -2855,7 +3298,18 @@ class AppointmentBookingService:
         return any(start < busy_end and end > busy_start for busy_start, busy_end in busy_periods)
 
     @staticmethod
-    def _event_payload(booking: AppointmentModel, event_id: str) -> dict:
+    def _event_payload(
+        booking: AppointmentModel,
+        event_id: str,
+        wants_phone_call: Optional[bool] = None,
+    ) -> dict:
+        if wants_phone_call is True:
+            call_pref = f"Yes (Phone: {booking.phone})"
+        elif wants_phone_call is False:
+            call_pref = "No (Email / Video meeting only)"
+        else:
+            call_pref = "Not specified"
+
         return {
             "id": event_id,
             "summary": "Ivan appointment with Nav",
@@ -2864,6 +3318,7 @@ class AppointmentBookingService:
                 f"Name: {booking.name}\n"
                 f"Company: {booking.company_name}\n"
                 f"Phone: {booking.phone}\n"
+                f"Phone Call Requested: {call_pref}\n"
                 f"Reason: {booking.issue}"
             ),
             "start": {
@@ -2885,17 +3340,11 @@ class AppointmentBookingService:
                 "Would you like me to check another date?"
             )
         local_zone = ZoneInfo(availability.timezone)
-        shown = availability.slots[:6]
-        formatted = [
-            f"{i}. {slot.start.astimezone(local_zone):%a, %b %d at %I:%M %p}"
-            for i, slot in enumerate(shown, start=1)
-        ]
-        slot_list = "\n".join(formatted)
-        return (
-            f"Thanks, I have the details. These are the currently available times ({availability.timezone}):\n\n"
-            f"{slot_list}\n\n"
-            "Select a time to confirm it. If you want earlier options, I can also check the Nav team calendar."
-        )
+        formatted = []
+        for i, slot in enumerate(availability.slots, start=1):
+            dur = int((slot.end - slot.start).total_seconds() // 60)
+            formatted.append(f"{i}. {slot.start.astimezone(local_zone):%a, %b %d at %I:%M %p} ({dur} min)")
+        return "\n".join(formatted)
 
     @staticmethod
     def _chat_metadata(

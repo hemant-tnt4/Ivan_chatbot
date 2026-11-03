@@ -155,14 +155,7 @@ async def test_off_topic_message_during_booking_preserves_active_booking(db_sess
         conversation_id=res1.conversation_id,
         session_id=guest_session.session_id
     ))
-    assert "sent a 6-digit code" in res5.answer
-    res5_verified = await orchestrator.answer(QARequest(
-        question=mock_brevo_delivery.code_for("alice@example.com"),
-        conversation_id=res1.conversation_id,
-        session_id=guest_session.session_id,
-    ))
-    assert "Email verified" in res5_verified.answer
-    assert "What is your company or organization called?" in res5_verified.answer
+    assert "What is your company or organization called?" in res5.answer
 
 
 @pytest.mark.asyncio
