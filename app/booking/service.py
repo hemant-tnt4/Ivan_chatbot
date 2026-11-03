@@ -44,6 +44,7 @@ from app.booking.schemas import (
     BookingStatus,
 )
 from app.conversation.guest_sessions import hash_session_token
+from app.booking.topic_normalizer import LLMTopicNormalizer
 from app.core.config import Settings, settings
 from app.core.logging import logger
 from app.db.models import AppointmentModel, ConversationModel, EmailOTPVerificationModel, GuestSessionModel, MessageModel
@@ -115,6 +116,7 @@ class AppointmentBookingService:
         r"(?:want\s+to|like\s+to|would\s+like\s+to|hope\s+to|wish\s+to|can\s+i|could\s+i|need\s+to|have\s+to|how\s+can\s+i|how\s+do\s+i)\s+"
         r"(?:discuss\s+(?:.+?\s+)?with\s+(?:the\s+)?(?:nav|him)|"
         r"speak\s+(?:directly\s+)?(?:with|to)\s+(?:the\s+)?(?:nav|him)|"
+        r"communicate\s+(?:directly\s+)?(?:with|to)\s+(?:the\s+)?(?:nav|him)|"
         r"talk\s+(?:directly\s+)?(?:with|to)\s+(?:the\s+)?(?:nav|him)|"
         r"meet\s+(?:with\s+)?(?:the\s+)?(?:nav|him)|"
         r"(?:have|get\s+on)\s+a\s+(?:quick\s+)?(?:chat|call|conversation|meeting|sync)\s+with\s+(?:the\s+)?(?:nav|him)|"
@@ -527,6 +529,70 @@ class AppointmentBookingService:
             display = f"the {display}"
         return display
 
+    # ------------------------------------------------------------------ #
+    # Hybrid topic extraction: deterministic rules first; a cheap LLM     #
+    # proposal only when the rules fail, and any proposal is re-validated #
+    # by the same deterministic rules before use.                         #
+    # ------------------------------------------------------------------ #
+    @classmethod
+    def _topic_llm_fallback_eligible(cls, message: str) -> bool:
+        """Only free-form descriptive text may reach the LLM proposal step.
+
+        Messages the regex layer already classifies confidently (contact
+        requests, inquiries, contact data, greetings, cancellations) never
+        cost an LLM call.
+        """
+        text = (message or "").strip()
+        if len(text) < 12 or not (5 <= len(text.split()) <= 80):
+            return False
+        if cls.EMAIL_PATTERN.search(text) or cls.PHONE_PATTERN.search(text):
+            return False
+        if (
+            cls.is_pure_contact_request(text)
+            or cls.is_factual_media_lookup(text)
+            or cls.INQUIRY_QUESTION_PATTERN.search(text)
+            or cls.NAME_PATTERN.search(text)
+            or cls.CANCEL_PATTERN.search(text)
+        ):
+            return False
+        return True
+
+    async def _extract_issue_with_llm_fallback(self, message: str) -> Optional[str]:
+        """Deterministic extraction first; LLM proposal only when it fails.
+
+        Guarantees: the LLM can only *propose*; a proposal is accepted only
+        after passing the deterministic validation pipeline
+        (normalize_meeting_reason + clean-topic check). Any LLM unavailability
+        or nonsense degrades to the deterministic result (None → generic intake).
+        """
+        candidate = self._extract_issue_from_user_message(message)
+        if candidate is not None and self._looks_like_clean_topic(candidate):
+            return candidate
+        if not self.config.APPOINTMENT_TOPIC_LLM_FALLBACK:
+            return None
+        if not self._topic_llm_fallback_eligible(message):
+            return None
+        normalizer = self.topic_normalizer
+        if normalizer is None:
+            normalizer = LLMTopicNormalizer()
+            self.topic_normalizer = normalizer
+        try:
+            proposal = await normalizer.extract_topic(message)
+        except Exception:  # noqa: BLE001 - booking intake must never depend on the LLM
+            logger.warning("LLM topic proposer raised unexpectedly")
+            return None
+        if not proposal:
+            return None
+        normalized = self.normalize_meeting_reason(proposal)
+        if normalized and self._looks_like_clean_topic(normalized):
+            logger.info(
+                "LLM topic fallback produced a validated meeting topic (%d words)",
+                len(normalized.split()),
+            )
+            return normalized
+        logger.info("LLM topic fallback proposal was rejected by deterministic validation")
+        return None
+
     @classmethod
     def normalize_meeting_reason(cls, text: Optional[str]) -> Optional[str]:
         """Normalize a meeting reason by stripping booking intent wrappers and conversational prefixes."""
@@ -864,11 +930,14 @@ class AppointmentBookingService:
         self,
         session: AsyncSession,
         calendar_provider: Optional[CalendarProvider] = None,
-        config: Settings = settings
+        config: Settings = settings,
+        topic_normalizer: Optional[LLMTopicNormalizer] = None,
     ):
         self.session = session
         self.calendar = calendar_provider or GoogleCalendarProvider(config)
         self.config = config
+        # Lazily constructed so no LLM client is created unless the fallback fires.
+        self.topic_normalizer = topic_normalizer
 
     async def start_booking(
         self,
@@ -923,7 +992,18 @@ class AppointmentBookingService:
         phone_verified: Optional[bool] = None,
         confirmation_context: Optional[dict] = None,
     ) -> Optional[tuple[str, dict]]:
-        """Handle booking requests and active detail collection without calling the LLM."""
+        """Handle booking requests and active detail collection without calling the LLM.
+
+        Note: message-level topic extraction (including the LLM topic fallback)
+        runs before the row lock below; no network call is ever made while
+        holding SELECT ... FOR UPDATE on the booking row.
+        """
+        # Extraction depends only on the user message, so compute it before
+        # acquiring the booking row lock. The deterministic layer is a handful
+        # of regexes; the LLM proposal fires only when the regex layer fails
+        # and the cheap eligibility gate accepts the message. The result is
+        # consumed at the same guarded capture point as before.
+        prelock_issue = await self._extract_issue_with_llm_fallback(user_message)
         result = await self.session.execute(
             select(AppointmentModel)
             .where(
@@ -1255,7 +1335,7 @@ class AppointmentBookingService:
         if not combined_details.get("issue") and not booking.issue:
             current_issue = None
             if asked_field in (None, "issue") or self.ISSUE_PATTERN.search(user_message):
-                current_issue = self._extract_issue_from_user_message(user_message)
+                current_issue = prelock_issue
             if current_issue and not self.is_pure_contact_request(current_issue):
                 combined_details["issue"] = current_issue
                 issue_provided_in_turn = True

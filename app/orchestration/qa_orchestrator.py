@@ -908,6 +908,25 @@ class ConversationQAOrchestrator:
         # B. Clear need for Nav's personal involvement
         is_implicit_talk_nav = bool(AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(q_clean))
 
+        # C. Validated LLM intent classification. The intent analyzer already
+        # ran for this turn; when it positively classified the message as an
+        # appointment booking, it satisfies the qualification regardless of
+        # synonym coverage in the regexes (e.g. "communicate directly with
+        # Nav"). It can only strengthen the positive decision — every veto
+        # above still takes precedence, and informational turns are excluded
+        # by check 4 before reaching this point.
+        if (
+            settings.APPOINTMENT_ROUTING_LLM_FALLBACK
+            and intent_result is not None
+            and intent_result.intent_type == IntentType.APPOINTMENT_BOOKING
+        ):
+            if not (is_explicit or is_implicit_talk_nav):
+                logger.info(
+                    "Appointment escalation qualified by LLM intent classification "
+                    "(deterministic qualification did not match)"
+                )
+            return True
+
         return is_explicit or is_implicit_talk_nav
 
     @classmethod

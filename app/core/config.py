@@ -120,6 +120,14 @@ class Settings(BaseSettings):
     APPOINTMENT_WORKDAY_END_HOUR: int = Field(default=17, ge=1, le=24)
     APPOINTMENT_SLOT_DURATION_MINUTES: int = Field(default=30, ge=15, le=120)
     APPOINTMENT_PHONE_REGION: str = "IN"
+    # When the deterministic meeting-reason extraction fails, propose a topic
+    # with a cheap LLM call; the result is always re-validated deterministically.
+    APPOINTMENT_TOPIC_LLM_FALLBACK: bool = True
+    # Allow an LLM intent classification (already computed per turn) to satisfy
+    # the positive appointment-escalation qualification when the deterministic
+    # regexes miss the phrasing. Regex vetoes (objections, contact-info,
+    # assessment, informational) still take precedence over this signal.
+    APPOINTMENT_ROUTING_LLM_FALLBACK: bool = True
 
     # Transactional email and appointment email verification.
     EMAIL_PROVIDER: str = "brevo"
