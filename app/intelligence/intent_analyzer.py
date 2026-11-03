@@ -311,9 +311,9 @@ class IntentAnalyzer:
     )
     _PODCAST_QUERY_PATTERN = re.compile(
         r"\b(?:"
-        r"latest\s+episode|lastest\s+episode|latest\s+podcast|lastest\s+podcast|latest\s+guest|recent\s+guest|newest\s+episode|"
+        r"latest\s+(?:episode|epsidode|epsiode|episde|eps|podcast|guest)|lastest\s+(?:episode|epsidode|epsiode|podcast)|recent\s+(?:episode|epsidode|epsiode|guest)|newest\s+(?:episode|epsidode|epsiode)|"
         r"the\s+nav\s+thethi\s+show|episode\s+\d+|ep\s*\d+|e\d+|ctmc|cmtc|ctnc|tnt|tnts|cracking\s+the\s+maturity\s+code|"
-        r"episodes?|podcasts?|"
+        r"episodes?|epsidodes?|epsiodes?|episdes?|podcasts?|"
         r"scott\s+brinker|bill\s+schmarzo|antonio\s+nieto[- ]rodriguez|"
         r"(?:present|appear(?:ed)?|featured)\s+in\s+(?:any|the|an)\s+(?:episode|podcast)|"
         r"(?:is\s+she|is\s+he|was\s+she|was\s+he|check\s+if)\s+.*(?:episode|podcast|show)"
@@ -719,7 +719,9 @@ class IntentAnalyzer:
                 }
             )
 
-        if self._is_user_contribution(input_data.current_message, input_data.recent_context):
+        if (self._is_user_contribution(input_data.current_message, input_data.recent_context)
+                and not input_data.recent_context
+                and len(input_data.current_message.split()) <= 8):
             return IntentResult(
                 intent_type=IntentType.CONVERSATIONAL,
                 query=input_data.current_message,

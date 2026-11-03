@@ -221,7 +221,7 @@ class Retriever:
             and not bool(re.search(r'\b(?:media|recognition|press\s+release|news)\b', query.query_text, re.IGNORECASE))
         )
         is_podcast_specific = (latest_ep is not None or ep_evidence is not None) or (
-            bool(re.search(r'\b(?:podcast|podcasts|episode|episodes)\b', query.query_text, re.IGNORECASE))
+            bool(re.search(r'\b(?:podcast|podcasts|podacsts?|episode|episodes|epsidodes?|epsiodes?|episdes?|eps?|ctmc|cmtc|tnt|tnts)\b', query.query_text, re.IGNORECASE))
             and not bool(re.search(r'\b(?:blog|blogs|column|columns|webinar|webinars)\b', query.query_text, re.IGNORECASE))
         )
         is_webinar_specific = (webinar_ev is not None) or (
@@ -712,13 +712,24 @@ class Retriever:
         if re.search(r'\b(?:webinar|webinars)\b', query_text, re.IGNORECASE) and not re.search(r'\b(?:podcast|podcasts|episode|episodes)\b', query_text, re.IGNORECASE):
             return None
 
+        # If the query is asking about a specific verified guest or person, bypass general latest episode lookup
+        # so that _lookup_guest_or_person handles retrieving that specific guest's latest episode.
+        target_guests = [
+            g for g in detect_query_entities(query_text, KNOWN_GUESTS, GUEST_ALIASES)
+            if g in KNOWN_GUESTS or any(g == v for v in GUEST_ALIASES.values())
+        ]
+        if target_guests:
+            return None
+
         is_latest_episode_query = bool(re.search(
-            r'\b(?:latest|lastest|most\s+recent|newest|recent|last)\b[^\.\?\!]*\b(?:episode|episodes|podcast|podcasts|show|interview|session)\b|'
+            r'\b(?:latest|lastest|most\s+recent|newest|recent|last)\b[^\.\?\!]*\b(?:episodes?|epsidodes?|epsiodes?|episdes?|episdoes?|epiosdes?|eposodes?|eps?|podcasts?|podacsts?|shows?|interviews?|sessions?)\b|'
             r'\b(?:who\s+(?:is|was)\s+(?:the\s+)?(?:latest|lastest|last|most\s+recent|recent)\s+guest)\b|'
             r'\b(?:last\s+guest|recent\s+guest)\b|\b(?:and\s+the\s+recent\s+one\??)\b|'
-            r'\b(?:give\s+me\s+the\s+(?:direct\s+)?link\s+to\s+the\s+latest\s+(?:podcast|episode))\b|'
-            r'\b(?:what\s+was\s+the\s+latest\s+episode\s+about)\b|\b(?:direct\s+link\s+to\s+the\s+latest\s+(?:episode|podcast))\b|'
-            r'\b(?:latest|lastest|last|newest)\s+episode\s+(?:in|of|on)\s+(?:ctmc|cmtc|ctnc|tnt|tnts|the\s+nav\s+thethi\s+show|cracking\s+the\s+maturity\s+code)\b',
+            r'\b(?:give\s+me\s+the\s+(?:direct\s+)?link\s+to\s+the\s+latest\s+(?:podcasts?|podacsts?|episodes?|epsidodes?|epsiodes?|episdes?|eps?))\b|'
+            r'\b(?:what\s+was\s+the\s+latest\s+(?:episodes?|epsidodes?|epsiodes?|episdes?|eps?|podcasts?)\s+about)\b|\b(?:direct\s+link\s+to\s+the\s+latest\s+(?:episodes?|epsidodes?|epsiodes?|episdes?|eps?|podcasts?))\b|'
+            r'\b(?:latest|lastest|last|newest|recent)\s+(?:episodes?|epsidodes?|epsiodes?|episdes?|eps?|podcasts?)\s+(?:in|of|on)\s+(?:ctmc|cmtc|ctnc|tnt|tnts|the\s+nav\s+thethi\s+show|cracking\s+the\s+maturity\s+code)\b|'
+            r'\b(?:latest|lastest|last|newest|recent)\s+(?:ctmc|cmtc|tnt|tnts)\s+(?:episodes?|epsidodes?|epsiodes?|episdes?|eps?|podcasts?)?\b|'
+            r'\b(?:what\s+is\s+the\s+latest\s+(?:in|of|on)\s+(?:ctmc|cmtc|tnt|tnts))\b',
             query_text,
             re.IGNORECASE
         ))
@@ -766,7 +777,11 @@ class Retriever:
 
         if live_ep:
             # If target channel is CTMC, return verified live YouTube evidence directly (avoids stale historical DB chunks)
-            if self.youtube_service and target_cid == self.youtube_service.secondary_channel_id:
+            if self.youtube_service and (
+                target_cid == self.youtube_service.secondary_channel_id
+                or "Cracking the Maturity Code" in channel_name
+                or "CTMC" in channel_name
+            ):
                 return self._youtube_episode_to_evidence(
                     live_ep,
                     channel_display_name=channel_name
@@ -808,14 +823,16 @@ class Retriever:
                     if live_ep.published_date:
                         evidence.metadata["publication_date"] = live_ep.published_date
                     if live_ep.description and len(live_ep.description) > len(evidence.content):
+                        clean_ep_title = self._clean_youtube_title(live_ep.title)
+                        link_title = (clean_ep_title or evidence.metadata.get("title") or "Watch Episode").strip()
                         evidence.content = (
-                            f"#### Episode {live_ep.episode_number or evidence.metadata.get('episode_number')}: {live_ep.title}\n\n"
+                            f"#### Episode {live_ep.episode_number or evidence.metadata.get('episode_number')}: {clean_ep_title or live_ep.title}\n\n"
                             f"- **Show:** The Nav Thethi Show\n"
                             f"- **Episode Number:** {live_ep.episode_number or evidence.metadata.get('episode_number')}\n"
                             f"- **Publication Date:** {live_ep.published_date}\n"
                             f"- **Guest:** {live_ep.guest_name or evidence.metadata.get('guest_name')}"
                             + (f", {live_ep.guest_role}" if live_ep.guest_role else "") + "\n"
-                            f"- **Direct Watch URL:** [Watch on YouTube]({live_ep.canonical_url})\n\n"
+                            f"- **Direct Watch URL:** [{link_title}]({live_ep.canonical_url})\n\n"
                             f"{live_ep.description}"
                         )
                     return evidence
@@ -828,6 +845,24 @@ class Retriever:
 
         # 2. Fallback to existing verified podcast archive in PostgreSQL
         return await self._lookup_latest_episode_from_db(channel_id=target_cid, channel_name=channel_name)
+
+    @staticmethod
+    def _clean_youtube_title(title: Optional[str]) -> str:
+        """
+        Extract ONLY the core episode/video title, stripping out guest names,
+        guest roles, series names, and episode numbers (e.g. '| Zack Hamilton | E31').
+        """
+        if not title:
+            return ""
+        import re
+        t = title.strip()
+        if "|" in t:
+            parts = [p.strip() for p in t.split("|") if p.strip()]
+            if parts:
+                t = parts[0]
+        t = re.sub(r'\s*[-–—]\s*(?:E|Ep\.?|Episode|W|Webinar|Session)\s*\d+\b.*$', '', t, flags=re.IGNORECASE)
+        t = re.sub(r'\s*[\(\[](?:E|Ep\.?|Episode|W|Webinar|Session)\s*\d+[\)\]]$', '', t, flags=re.IGNORECASE)
+        return t.strip()
 
     def _youtube_episode_to_evidence(
         self,
@@ -850,15 +885,18 @@ class Retriever:
 
         is_webinar = bool(live_ep.is_webinar)
         content_kind = "webinar" if is_webinar else "podcast_episode"
+        clean_ep_title = self._clean_youtube_title(live_ep.title)
 
         if is_webinar:
-            header_line = f"#### Webinar / Live Session: {live_ep.title}"
+            header_line = f"#### Webinar / Live Session: {clean_ep_title or live_ep.title}"
             num_line = f"- **Webinar / Session Number:** {ep_num_str}\n"
-            url_line = f"- **Direct Watch URL / Webinar Recording:** [Watch on YouTube]({live_ep.canonical_url})\n\n"
+            link_title = (clean_ep_title or f"Webinar {ep_num_str} Recording").strip()
+            url_line = f"- **Direct Watch URL / Webinar Recording:** [{link_title}]({live_ep.canonical_url})\n\n"
         else:
-            header_line = f"#### Episode {ep_num_str}: {live_ep.title}"
+            header_line = f"#### Episode {ep_num_str}: {clean_ep_title or live_ep.title}"
             num_line = f"- **Episode Number:** {ep_num_str}\n"
-            url_line = f"- **Direct Watch URL:** [Watch on YouTube]({live_ep.canonical_url})\n\n"
+            link_title = (clean_ep_title or f"Episode {ep_num_str}").strip()
+            url_line = f"- **Direct Watch URL:** [{link_title}]({live_ep.canonical_url})\n\n"
 
         content_str = (
             f"{header_line}\n\n"
@@ -922,11 +960,12 @@ class Retriever:
             format_line = f"- **Format:** Full Video\n"
 
         stale_note = f"- **Note:** Information retrieved from cache (as of {video.published_date})\n" if video.is_stale else ""
+        vid_title = (self._clean_youtube_title(video.title) or "YouTube Video").strip()
         content_str = (
-            f"#### YouTube Video: {video.title}\n\n"
+            f"#### YouTube Video: {vid_title}\n\n"
             f"- **Channel:** {video.channel_title}\n"
             f"- **Publication Date:** {video.published_date}\n"
-            f"- **Direct Watch URL:** [Watch on YouTube]({video.canonical_url})\n"
+            f"- **Direct Watch URL:** [{vid_title}]({video.canonical_url})\n"
             + format_line
             + stats_line +
             (f"- **Episode Number:** {video.episode_number}\n" if video.episode_number else "") +
@@ -1003,10 +1042,11 @@ class Retriever:
             if not stats:
                 return None
             views_str = f"{stats['view_count']:,}" if stats.get('view_count') is not None else "unavailable"
+            stat_title = (self._clean_youtube_title(stats.get("title")) or "YouTube Video").strip()
             content_str = (
-                f"#### YouTube Video Statistics: {stats['title']}\n\n"
+                f"#### YouTube Video Statistics: {stat_title}\n\n"
                 f"- **Video Title:** {stats['title']}\n"
-                f"- **Direct Watch URL:** [Watch on YouTube]({stats['canonical_url']})\n"
+                f"- **Direct Watch URL:** [{stat_title}]({stats['canonical_url']})\n"
                 f"- **View Count:** {views_str} views\n"
                 f"- **Publication Date:** {stats.get('published_date', 'Unknown')}\n"
             )
@@ -1137,7 +1177,7 @@ class Retriever:
                     .options(selectinload(DocumentChunkModel.document))
                     .where(or_(*db_conditions))
                     .order_by(DocumentChunkModel.chunk_index.asc())
-                    .limit(6)
+                    .limit(20)
                 )
                 res = await self.session.execute(stmt)
                 chunks = res.scalars().all()
@@ -1180,14 +1220,25 @@ class Retriever:
                         if not is_match:
                             continue
 
-                        # Enrich direct watch URL if DB chunk matches guest or channel+episode
+                        # Enrich direct watch URL if DB chunk matches this specific episode
                         if v.canonical_url:
                             for ev in entity_list:
-                                ev_guest = (ev.metadata.get("guest_name") or "").lower()
-                                v_guest = (v.guest_name or "").lower()
-                                guest_match = bool(v_guest and (v_guest in ev.content.lower() or v_guest in ev_guest))
-                                ep_match = (ev.metadata.get("episode_number") == v.episode_number and ev.metadata.get("channel_id") == v.channel_id)
-                                if guest_match or ep_match:
+                                ev_ep = ev.metadata.get("episode_number")
+                                v_ep = v.episode_number
+                                ep_match = False
+                                if ev_ep is not None and v_ep is not None:
+                                    try:
+                                        ep_match = int(ev_ep) == int(v_ep)
+                                    except Exception:
+                                        ep_match = str(ev_ep) == str(v_ep)
+                                title_match = bool(v.title and ev.metadata.get("title") and v.title.lower() == ev.metadata.get("title", "").lower())
+                                # Only match on guest name if both the chunk and video lack episode numbers
+                                guest_match = False
+                                if ev_ep is None and v_ep is None:
+                                    ev_guest = (ev.metadata.get("guest_name") or "").lower()
+                                    v_guest = (v.guest_name or "").lower()
+                                    guest_match = bool(v_guest and (v_guest in ev.content.lower() or v_guest in ev_guest))
+                                if ep_match or title_match or guest_match:
                                     ev.metadata["canonical_url"] = v.canonical_url
                                     ev.metadata["watch_url"] = v.canonical_url
                                     ev.metadata["live_verified"] = True
@@ -1201,13 +1252,20 @@ class Retriever:
                     import logging
                     logging.getLogger(__name__).warning(f"Error searching guest on YouTube: {e}")
 
-            # Prioritize exact entity matches, full podcast episodes, and direct URLs
+            # Prioritize exact entity matches, full podcast episodes, direct URLs, higher episode numbers, and publication dates
             def _ev_priority(ev: RetrievedEvidence):
                 e_score = ev.metadata.get("entity_score", 0.0)
                 is_full_ep = 1 if (ev.metadata.get("is_episode") and not ev.metadata.get("is_short")) or ev.metadata.get("content_kind") in ("podcast_episode", "webinar") else 0
                 has_url = 1 if ev.metadata.get("canonical_url") or ev.metadata.get("watch_url") else 0
                 has_ep_num = 1 if ev.metadata.get("episode_number") else 0
-                return (e_score, is_full_ep, has_url, has_ep_num)
+                ep_val = 0
+                try:
+                    if ev.metadata.get("episode_number"):
+                        ep_val = int(ev.metadata.get("episode_number"))
+                except Exception:
+                    ep_val = 0
+                pub_val = ev.metadata.get("publication_date") or ""
+                return (e_score, is_full_ep, has_url, has_ep_num, ep_val, pub_val)
 
             entity_list.sort(key=_ev_priority, reverse=True)
             evidence_by_entity[target_name] = entity_list
@@ -1220,13 +1278,31 @@ class Retriever:
         for target_name in target_names:
             items = evidence_by_entity.get(target_name, [])
             count = 0
+            # If guest appeared in multiple distinct episodes, include top chunk of each distinct episode first
+            distinct_episodes = []
+            seen_ep_numbers = set()
             for ev in items:
+                ep_num = ev.metadata.get("episode_number")
+                if ep_num and ep_num not in seen_ep_numbers:
+                    seen_ep_numbers.add(ep_num)
+                    distinct_episodes.append(ev)
+
+            for ev in distinct_episodes:
                 if ev.chunk_id not in seen_ids:
                     seen_ids.add(ev.chunk_id)
                     combined_evidence.append(ev)
                     count += 1
                     if count >= per_entity_limit:
                         break
+
+            if count < per_entity_limit:
+                for ev in items:
+                    if ev.chunk_id not in seen_ids:
+                        seen_ids.add(ev.chunk_id)
+                        combined_evidence.append(ev)
+                        count += 1
+                        if count >= per_entity_limit:
+                            break
 
         # Second pass: If budget remains and single entity query, backfill up to 4
         if num_entities == 1 and len(combined_evidence) < 4:

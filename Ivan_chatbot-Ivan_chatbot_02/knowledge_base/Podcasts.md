@@ -4996,6 +4996,125 @@ Together, the panel paints a picture of enterprises caught between ambitious AI 
 
 This episode functions as a high-level audit of current enterprise AI struggles, framed through the lens of operational maturity. While rich in conceptual critique, it lacks concrete case studies or quantifiable benchmarks beyond broad industry projections. Its strength lies in framing transformation failure as a multi-dimensional problem spanning culture, structure, data, and leadership alignment.
 
+# The Hard Cuts Needed for Real Bottom Line Impact | Zack Hamilton | E31
+
+**Channel:** Cracking the Maturity Code with Nav Thethi
+
+# Podcast Episode Report
+
+## Episode Overview
+- **Title:** The Hard Cuts Needed for Real Bottom Line Impact | Zack Hamilton | E31
+- **Channel:** Cracking the Maturity Code with Nav Thethi
+- **Upload Date:** June 22, 2026
+- **Direct Watch URL:** https://www.youtube.com/watch?v=oTXYsN1w9Oc
+- **Description:** The episode features Zack Hamilton, a veteran CX strategist, discussing the need for organizations to shift their focus from traditional customer experience metrics to more impactful operational metrics that align with financial performance.
+
+## Participants
+
+### Host
+- **Name:** Nav Thethi
+  - **Role:** Host of the Cracking the Maturity Code podcast.
+  - **Background and Career:** Not established from episode material.
+  - **Notable Achievements or Work:** Not established from episode material.
+  - **Areas of Expertise:** Not established from episode material.
+  - **Main Ideas Discussed:** Engages with Zack Hamilton on the limitations of traditional CX metrics and the importance of aligning customer experience with financial performance.
+
+### Guest
+- **Name:** Zack Hamilton
+  - **Current Role:** Founder of "Unf*cking CX" and veteran CX strategist.
+  - **Background and Career:** Extensive experience in customer experience (CX) executive roles, SaaS growth, and strategic advisory for global brands.
+  - **Notable Achievements or Work:** Creator of the experience performance system, which connects customer friction to financial outcomes.
+  - **Areas of Expertise:** Customer experience strategy, operational performance, financial impact of CX, and metrics development.
+  - **Main Ideas Discussed:**
+    - Traditional CX metrics like NPS and CSAT are no longer effective for mature organizations.
+    - The need for a shift from emotional outcomes to operational performance metrics.
+    - The importance of understanding P&L for CX leaders to advocate effectively for customer experience initiatives.
+    - Introduction of new metrics such as Friction Cost Index and Decision Velocity.
+  - **Relevance to the Episode:** Zack Hamilton provides insights into the evolving landscape of customer experience metrics and emphasizes the need for organizations to focus on operational performance to drive financial success.
+
+## Episode Themes and Key Takeaways
+- **Main Themes:**
+  - The inadequacy of traditional customer experience metrics in mature organizations.
+  - The necessity of aligning customer experience strategies with financial outcomes.
+  - The importance of understanding operational causes of customer friction rather than merely measuring sentiment.
+
+- **Key Takeaways:**
+  - Traditional metrics have plateaued because they focus on emotional outcomes rather than operational causes.
+  - CX leaders must understand their organization's financial mechanics to advocate for necessary changes effectively.
+  - New metrics such as the Friction Cost Index and Decision Velocity are essential for measuring true operational performance.
+  - Leaders should prioritize auditing operational friction and redesigning infrastructure to enhance performance rather than merely managing experience.
+
+## Distinction of Facts and Inferences
+- **Explicitly Supported Facts:**
+  - The episode features Zack Hamilton as a guest discussing the limitations of traditional CX metrics.
+  - The conversation emphasizes the need for metrics that align with financial performance.
+  
+- **Reasonable Inferences:**
+  - The discussion implies that organizations that fail to adapt their CX strategies may struggle with financial performance.
+  - It can be inferred that the shift in focus from sentiment to operational metrics is a response to changing customer behaviors and market dynamics.
+
+This report summarizes the key elements of the podcast episode, focusing on the participants and their contributions to the discussion on customer experience and operational performance.
+
+
+# Stop Delegating Your Digital Strategy to IT | Germain St-Denis | E30
+
+**Channel:** Cracking the Maturity Code with Nav Thethi
+
+# Podcast Episode Report
+
+## Episode Overview
+- **Title:** Stop Delegating Your Digital Strategy to IT | Germain St-Denis | E30
+- **Channel:** Cracking the Maturity Code with Nav Thethi
+- **Upload Date:** June 16, 2026
+- **Description:** The episode discusses the leadership gap in corporate digital and AI initiatives, emphasizing the need for executives to take ownership of digital strategy rather than delegating it to IT departments. Germain St-Denis returns to share insights on aligning vision with execution and addressing the challenges leaders face in digital transformation.
+
+## Participants
+
+### Host
+- **Name:** Nav Thethi
+- **Current Role:** Not established from episode material.
+- **Background and Career:** Not established from episode material.
+- **Notable Achievements or Work:** Not established from episode material.
+- **Areas of Expertise:** Not established from episode material.
+- **Main Ideas Discussed:** Nav facilitates the conversation, guiding Germain through topics related to digital strategy and leadership.
+- **Relevance to Episode:** As the host, Nav provides context and prompts for Germain's insights, making him integral to the discussion.
+
+### Guest
+- **Name:** Germain St-Denis
+- **Current Role:** Veteran strategist and architect of the "people first" framework.
+- **Background and Career:** Not established from episode material.
+- **Notable Achievements or Work:** Author of "Empowering People Through Caring Leadership" and known for his work on leadership strategies.
+- **Areas of Expertise:** Digital transformation, leadership alignment, employee experience, and organizational maturity.
+- **Main Ideas Discussed:**
+  - The importance of executives owning the digital strategy.
+  - The impact of imposter syndrome on leadership decisions.
+  - The F.E.A.R. framework (Fear of Missing Out, Education gaps, Alignment gaps, and missing Strategic Roadmap) as a cause of stalled projects.
+  - The connection between employee experience and customer experience.
+  - Recommendations for modern digital leaders to prioritize human adoption over technology deployment.
+- **Relevance to Episode:** Germain's expertise in leadership and digital strategy makes him a key figure in discussing the challenges and solutions for executives navigating digital transformation.
+
+## Main Themes and Key Takeaways
+1. **Leadership Ownership:** Executives must take responsibility for digital strategy rather than delegating it to IT departments. This ownership is crucial for aligning vision with execution.
+  
+2. **Imposter Syndrome:** A significant number of CEOs experience imposter syndrome, which can lead to poor decision-making and a tendency to delegate strategy due to fear of inadequacy.
+
+3. **F.E.A.R. Framework:** Germain introduces the F.E.A.R. framework to identify common pitfalls in digital initiatives, emphasizing the need for leaders to address these issues to improve execution.
+
+4. **Employee Experience:** The quality of employee experience directly affects customer experience, highlighting the importance of preparing staff for digital initiatives.
+
+5. **Communication and Trust:** Effective communication and establishing trust within teams are essential for successful digital transformation. Leaders should engage employees early in the process to foster a sense of ownership and accountability.
+
+## Distinction of Facts and Inferences
+- **Explicitly Supported Facts:**
+  - The episode features Germain St-Denis discussing leadership and digital strategy.
+  - The F.E.A.R. framework is introduced as a tool for understanding failure patterns in digital initiatives.
+  - The connection between employee experience and customer experience is emphasized.
+
+- **Reasonable Inferences:**
+  - The discussion implies that a lack of alignment between leadership and operational maturity can lead to failed digital initiatives.
+  - It can be inferred that Germain's previous appearance on the show contributed to his credibility and relevance in this episode.
+
+This report summarizes the key participants and themes of the podcast episode, providing insights into the discussion on digital strategy and leadership.
 
 # The Biggest Crack in the AI Business Case Has Finally Arrived | State of Strategic Maturity | W1
 

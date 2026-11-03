@@ -122,7 +122,7 @@ class KBRouter:
             topics.append(KnownTopic.AI_GOVERNANCE)
         if re.search(r"\b(?:digital transformation)\b", q_lower):
             topics.append(KnownTopic.DIGITAL_TRANSFORMATION)
-        if re.search(r"\b(?:podcast|podcasts|episode|episodes|interview|interviews|guest|guests|show|shows|ctmc|cmtc|tnt|tnts)\b", q_lower):
+        if re.search(r"\b(?:podcast|podcasts|podacsts?|episode|episodes|epsidodes?|epsiodes?|episdes?|eps?|interview|interviews|guest|guests|show|shows|ctmc|cmtc|tnt|tnts)\b", q_lower):
             topics.append(KnownTopic.PODCASTS)
         if re.search(r"\b(?:media|articles|youtube|watch|video|videos|channel|channels)\b", q_lower):
             topics.append(KnownTopic.MEDIA_CONTENT)

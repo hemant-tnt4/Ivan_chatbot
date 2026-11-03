@@ -330,8 +330,12 @@ function renderInlineMarkdown(escapedText) {
             const escapedSafeUrl = escapeHtml(safeUrl);
             let displayText = anchorText;
             if (/^https?:\/\//i.test(anchorText.trim())) {
-                if (/youtube\.com|youtu\.be/i.test(safeUrl)) {
+                if (/nav\.ac/i.test(anchorText)) {
+                    displayText = anchorText;
+                } else if (/youtube\.com|youtu\.be/i.test(safeUrl)) {
                     displayText = 'Watch on YouTube';
+                } else if (/nav\.ac/i.test(safeUrl)) {
+                    displayText = safeUrl;
                 } else {
                     try {
                         displayText = new URL(safeUrl).hostname.replace(/^www\./, '');

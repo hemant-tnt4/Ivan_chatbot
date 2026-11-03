@@ -284,7 +284,14 @@ def detect_query_entities(
         if m_who:
             candidate = m_who.group(1).strip()
             candidate = re.sub(r'\s+(?:on|in|with|from|does|did|has|and)\b.*$', '', candidate, flags=re.IGNORECASE).strip()
-            if candidate.lower() not in ("nav", "thethi", "nav thethi", "ivan", "you", "the show", "the podcast"):
+            generic_non_persons = {
+                "nav", "thethi", "nav thethi", "ivan", "you", "the show", "the podcast",
+                "the latest guest", "latest guest", "the last guest", "last guest",
+                "the recent guest", "recent guest", "the newest guest", "newest guest",
+                "the guest", "guest", "the speaker", "speaker", "the host", "host",
+                "the episode", "episode"
+            }
+            if candidate.lower() not in generic_non_persons:
                 canonical = guest_aliases.get(candidate.lower(), candidate)
                 matched_canonical.append(canonical)
 

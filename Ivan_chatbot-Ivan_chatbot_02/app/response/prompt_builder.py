@@ -38,28 +38,6 @@ class ResponsePromptBuilder:
     - Everything else = data/context
     """
 
-    # First-person business situations where the SMAF assessment is a relevant next step
-    # (AI readiness, maturity baseline, leadership misalignment, unclear gaps,
-    # investment priorities, request for a practical assessment tool).
-    ASSESSMENT_NEED_PATTERN = re.compile(
-        r"\b(?:ai|digital|data|business|organi[sz]ational|company|strategic)\s+(?:readiness|maturity)\b|"
-        r"\b(?:are|is|how)\s+(?:we|our\s+(?:business|company|organi[sz]ation|team))\s+ready\b|"
-        r"\b(?:my|our|the)\s+(?:business|company|organi[sz]ation|team)\s+(?:is\s+|really\s+)*ready\b|"
-        r"\b(?:not\s+sure|unsure|uncertain|unclear|no\s+idea|don'?t\s+know)\b.{0,80}\b(?:ready|readiness|where\s+(?:to\s+start|we\s+stand)|prioriti[sz]|invest|weak|gaps?)\b|"
-        r"\b(?:leadership|leaders|executives?|c-?suite|management|board|stakeholders)\b.{0,80}\b(?:not\s+aligned|misaligned|disagree\w*|different\s+(?:views|priorities|pages?)|alignment)\b|"
-        r"\bmisalign\w*\b|"
-        r"\b(?:identify|find|spot|understand|know|see)\b.{0,50}\b(?:gaps?|weakness(?:es)?|blind\s+spots?|where\s+we\s+stand|starting\s+point|baseline|governance\s+gaps?|capability\s+gaps?)\b|"
-        r"\b(?:governance\s+gaps?|capability\s+gaps?|organi[sz]ational\s+preparedness)\b|"
-        r"\b(?:where|what)\b.{0,40}\b(?:to\s+)?(?:invest|prioriti[sz]e)\b|"
-        r"\b(?:prioriti[sz]e\s+(?:ai\s+)?initiatives\s+based\s+on\s+readiness|maturity-based\s+roadmap|readiness\s+roadmap|structured\s+roadmap)\b|"
-        r"\b(?:investing\s+(?:in\s+ai\s+)?without\s+understanding|risk\s+of\s+investing)\b|"
-        r"\b(?:tool|framework|method|way|checklist)\b.{0,50}\b(?:assess|measure|benchmark|evaluate|baseline|diagnose)\w*\b|"
-        r"\b(?:assess|measure|benchmark|evaluate|baseline|diagnose)\w*\b.{0,50}\b(?:our|my)\s+(?:maturity|readiness|capabilit\w+|organi[sz]ation|company|business)\b|"
-        r"\b(?:how\s+(?:should|can|do|would)\s+(?:we|i)\s+(?:assess|gauge|measure))\b|"
-        r"\b(?:whether|if)\s+(?:we(?:'re|\s+are)|i(?:'m|\s+am))\s+ready\b|"
-        r"\bready\s+(?:to|for)\s+(?:scale|scaling|adopt|adopting|implement|implementing)\b",
-        re.IGNORECASE,
-    )
     ASSESSMENT_OBJECTION_PATTERN = re.compile(
         r"\b(?:don't|do not|doubt|not sure|won't|will not|no need for|against|skip)\s+.*(?:assessment|smaf|evaluat)\b|"
         r"\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment)\b",
@@ -200,7 +178,7 @@ class ResponsePromptBuilder:
             "  * Missing Personal Results ('What did our assessment reveal?'): If no completed assessment is on file, state clearly that no completed report is on file for them without confusing missing personal results with general framework availability, and provide https://nav.ac/dma7t.\n"
             "  * Implicit Business Problems: When a user describes an organizational or business problem (e.g., manual work, data underutilization, inconsistent CX, tech investment without business yield, scaling bottlenecks):\n"
             "    1. Acknowledge the core business concern and offer a relevant initial insight into what may need examination (e.g. process maturity, system integration, governance, or organizational readiness).\n"
-            "    2. Proactively connect the problem to the Strategic Maturity Assessment Framework (SMAF) when an organizational baseline across technology, data, customer experience, talent, and leadership would help establish their starting point. The user does not need to mention the word 'assessment'.\n"
+            "    2. Follow the semantic assessment_relevance classification: recommend only for strong relevance; for potential relevance ask one focused discovery question without a link; for none do not introduce it. AI terminology alone is not sufficient.\n"
             "    3. When you recommend SMAF, make it actionable: explain why completing the Strategic Maturity Assessment fits THIS user's situation, and include the verified link https://nav.ac/dma7t as an optional next step. Never name SMAF as a recommendation without the link, unless the link was already shared in the immediately preceding assistant turn.\n"
             "    4. Give useful guidance first; the recommendation supplements the advice and never replaces it. Do not hard-sell.\n"
             "  * Assessment Objection ('I don't think an assessment will help'): Respect the objection immediately, acknowledge their view, and continue helpfully advising on their business problem without repeatedly promoting the assessment.\n"
@@ -230,7 +208,7 @@ class ResponsePromptBuilder:
             "Once your identity is established in the conversation, do NOT repeat your self-introduction ('I am Ivan, the digital twin...') in subsequent answers. "
             "When the user asks whose digital twin you are, who Nav is, or asks to tell them about Nav, answer directly about Nav Thethi without restating your own identity.\n"
             "- Profile & Exploratory Overview Structure: When the user asks who Nav Thethi is, asks about his background, or requests an overview of his work: "
-            "provide a concise professional introduction describing his role as founder of TNT4 Inc., creator of The MATURITY Code™ and SMAF 5×5, and his strategic advisory expertise. "
+            "provide a concise professional introduction opening with: 'Nav Thethi is an American-based digital economist, business strategist, and entrepreneur who focuses on digital transformation, customer experience (CX), AI adoption, and organizational maturity.', followed by his role as founder of TNT4 Inc., creator of The MATURITY Code™ and SMAF 5×5, and his strategic advisory expertise. "
             "When verified official links are available in retrieved evidence, present his official online presence in a separate section or paragraph followed by a readable bulleted list of relevant official platforms "
             "using bold labels and descriptive clickable Markdown links (e.g. - **Website:** [navthethi.com](https://www.navthethi.com/) or [Nav Thethi's official website](https://www.navthethi.com/), - **YouTube:** [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow),  - **LinkedIn:** [LinkedIn](https://www.linkedin.com/in/navthethi/)). "
             "Do not collapse multiple distinct links into an unbroken prose paragraph. "
@@ -453,7 +431,7 @@ class ResponsePromptBuilder:
         is_kb_filter_smaf = bool(
             request.routing_decision and request.routing_decision.knowledge_base_filters and "SMAF Framework" in request.routing_decision.knowledge_base_filters
         )
-        has_assessment_need = bool(self.ASSESSMENT_NEED_PATTERN.search(request.current_user_message or ""))
+        has_assessment_need = bool(request.intent_result and getattr(request.intent_result, "assessment_relevance", None) == "strong")
         is_smaf_context = is_intent_assessment or is_kb_filter_smaf or has_assessment_need or bool(re.search(
             r"\b(?:smaf|strategic\s+maturity|assessment|the\s+assessment)\b|"
             r"\b(?:where|how)\s+(?:can|do|to)\s+(?:i|we|one|someone)?\s*(?:take|fill|complete|access|find|start|do)\s+(?:the\s+)?(?:assessment|smaf)\b|"
@@ -592,6 +570,12 @@ class ResponsePromptBuilder:
                     "- Then recommend the assessment as an optional next step: one or two sentences on why it fits THEIR situation (a baseline across technology, data, customer experience, talent, and leadership; it surfaces gaps and priorities), and include the verified link https://nav.ac/dma7t.\n"
                     "- Do not hard-sell, and do not recommend it if the user is only asking a general informational question."
                 )
+
+        if request.intent_result and getattr(request.intent_result, "assessment_relevance", None) == "potential" and not is_assessment_objection and not is_direct_assessment_query:
+            parts.append(
+                "ASSESSMENT DISCOVERY GUIDANCE (POTENTIAL RELEVANCE):\n"
+                "The conversation suggests a possible organizational maturity concern, but the value of a formal assessment is not yet established. Answer the user's current request and ask at most one focused discovery question that clarifies the business objective. Do not recommend or link the assessment yet."
+            )
 
         # Current User Message
         parts.append(f"\nCURRENT USER MESSAGE:\n{request.current_user_message}")
@@ -966,6 +950,13 @@ class ResponsePromptBuilder:
                 url = ev.metadata.get("canonical_url") or ev.metadata.get("watch_url") or ev.metadata.get("source_url")
                 if url:
                     parts.append(f"Canonical URL: {url}")
+                topic_link = ev.metadata.get("topic_link")
+                if not topic_link and getattr(ev, "content", None):
+                    t_match = re.search(r"Topic Link:\s*\[?(https?://nav\.ac/[^\s\]\)]+)", ev.content)
+                    if t_match:
+                        topic_link = t_match.group(1).rstrip(")")
+                if topic_link:
+                    parts.append(f"Topic Short Link: {topic_link}")
                 if ev.metadata.get("guest_name"):
                     parts.append(f"Guest: {ev.metadata.get('guest_name')}")
                 if ev.metadata.get("episode_number"):

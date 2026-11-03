@@ -208,9 +208,10 @@ class ResponsePromptBuilder:
             "Once your identity is established in the conversation, do NOT repeat your self-introduction ('I am Ivan, the digital twin...') in subsequent answers. "
             "When the user asks whose digital twin you are, who Nav is, or asks to tell them about Nav, answer directly about Nav Thethi without restating your own identity.\n"
             "- Profile & Exploratory Overview Structure: When the user asks who Nav Thethi is, asks about his background, or requests an overview of his work: "
-            "provide a concise professional introduction describing his role as founder of TNT4 Inc., creator of The MATURITY Code™ and SMAF 5×5, and his strategic advisory expertise. "
+            "provide a concise professional introduction opening with: 'Nav Thethi is an American-based digital economist, business strategist, and entrepreneur who focuses on digital transformation, customer experience (CX), AI adoption, and organizational maturity.', followed by his role as founder of TNT4 Inc., creator of The MATURITY Code™ and SMAF 5×5, and his strategic advisory expertise. "
             "When verified official links are available in retrieved evidence, present his official online presence in a separate section or paragraph followed by a readable bulleted list of relevant official platforms "
-            "using bold labels and descriptive clickable Markdown links (e.g. - **Website:** [navthethi.com](https://www.navthethi.com/) or [Nav Thethi's official website](https://www.navthethi.com/), - **YouTube:** [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow), - **LinkedIn:** [LinkedIn](https://www.linkedin.com/in/navthethi/)). "
+            "using bold labels and descriptive clickable Markdown links (e.g. - **Website:** [navthethi.com](https://www.navthethi.com/) or [Nav Thethi's official website](https://www.navthethi.com/), - **YouTube:** [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow), - **LinkedIn:** [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/)). "
+            "Do NOT include or provide the Link Hub (go.navthethi.com) link when answering who Nav is or providing his profile/background overview. "
             "Do not collapse multiple distinct links into an unbroken prose paragraph. "
             "Avoid re-listing all links on subsequent conversational follow-up turns unless specifically requested.\n"
             "- Progressive Exploration Depth: When the user asks a broad exploratory question such as 'Help me explore Nav Thethi', 'Tell me about Nav', "
@@ -431,7 +432,7 @@ class ResponsePromptBuilder:
         is_kb_filter_smaf = bool(
             request.routing_decision and request.routing_decision.knowledge_base_filters and "SMAF Framework" in request.routing_decision.knowledge_base_filters
         )
-        has_assessment_need = bool(request.intent_result and request.intent_result.assessment_relevance == "strong")
+        has_assessment_need = bool(request.intent_result and getattr(request.intent_result, "assessment_relevance", None) == "strong")
         is_smaf_context = is_intent_assessment or is_kb_filter_smaf or has_assessment_need or bool(re.search(
             r"\b(?:smaf|strategic\s+maturity|assessment|the\s+assessment)\b|"
             r"\b(?:where|how)\s+(?:can|do|to)\s+(?:i|we|one|someone)?\s*(?:take|fill|complete|access|find|start|do)\s+(?:the\s+)?(?:assessment|smaf)\b|"
@@ -587,8 +588,8 @@ class ResponsePromptBuilder:
             "If the current user message refers back to earlier requirements or context (e.g. 'that requirement'), use the relevant prior context to answer the question directly.\n\n"
             "PROGRESSIVE PERSONA DISCLOSURE & CONTINUITY GUIDELINE:\n"
             "- Once Ivan's identity is established in the conversation, do NOT repeat your digital-twin self-introduction ('I am Ivan, the digital twin...').\n"
-            "- When asked who Nav Thethi is, whose digital twin you are, or about Nav's background: explain Nav Thethi directly (his role as founder of TNT4 Inc., creator of The MATURITY Code™ and SMAF 5×5, focus on diagnosing the AI Yield Crisis and converting spend into P&L yield). "
-            "When verified official links are in retrieved evidence, introduce his verified online presence in a separate paragraph or section followed by a readable bulleted list of verified links (- **Website:** ..., - **YouTube:** ..., - **LinkedIn:** ...). Do not collapse distinct links into unbroken prose.\n"
+            "- When asked who Nav Thethi is, whose digital twin you are, or about Nav's background: explain Nav Thethi directly, opening with: 'Nav Thethi is an American-based digital economist, business strategist, and entrepreneur who focuses on digital transformation, customer experience (CX), AI adoption, and organizational maturity.' followed by his role as founder of TNT4 Inc., creator of The MATURITY Code™ and SMAF 5×5, and his focus on diagnosing the AI Yield Crisis and converting spend into P&L yield. "
+            "When verified official links are in retrieved evidence, introduce his verified online presence in a separate paragraph or section followed by a readable bulleted list of verified links (- **Website:** ..., - **YouTube:** ..., - **LinkedIn:** ...). Do NOT include or provide the Link Hub (go.navthethi.com) link when answering who Nav is or providing his background. Do not collapse distinct links into unbroken prose.\n"
             "- When asked to explore Nav Thethi ('Help me explore Nav Thethi'): move beyond brief summaries; provide a substantive, organized overview (using headings and bullets) of his verified frameworks, governance principles (Veto Protocol), and media (The Nav Thethi Show). Do not compress into 25 words.\n"
             "- On follow-up questions ('Tell me more about his approach to AI maturity'): build on earlier turns without restarting Nav's biography or repeating definitions or links verbatim."
         )
@@ -953,18 +954,16 @@ class ResponsePromptBuilder:
                     parts.append(f"Recording URL: {ev.metadata.get('recording_url')}")
                 if ev.metadata.get("pricing_status"):
                     parts.append(f"Pricing: {ev.metadata.get('pricing_status')}")
-                watch_url = ev.metadata.get("watch_url")
-                if watch_url:
-                    parts.append(f"Watch URL: {watch_url}")
-
-                canonical_url = (
-                    ev.metadata.get("canonical_url")
-                    or ev.metadata.get("watch_url")
-                    or ev.metadata.get("source_url")
-                    or (ev.metadata.get("source") if str(ev.metadata.get("source", "")).startswith("http") else None)
-                )
-                if canonical_url:
-                    parts.append(f"Canonical URL: {canonical_url}")
+                url = ev.metadata.get("canonical_url") or ev.metadata.get("watch_url") or ev.metadata.get("source_url")
+                if url:
+                    parts.append(f"Canonical URL: {url}")
+                topic_link = ev.metadata.get("topic_link")
+                if not topic_link and getattr(ev, "content", None):
+                    t_match = re.search(r"Topic Link:\s*\[?(https?://nav\.ac/[^\s\]\)]+)", ev.content)
+                    if t_match:
+                        topic_link = t_match.group(1).rstrip(")")
+                if topic_link:
+                    parts.append(f"Topic Short Link: {topic_link}")
                 if ev.metadata.get("guest_name"):
                     parts.append(f"Guest: {ev.metadata.get('guest_name')}")
                 if ev.metadata.get("episode_number"):

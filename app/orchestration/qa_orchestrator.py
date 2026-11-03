@@ -57,6 +57,12 @@ from app.retrieval.retriever import Retriever
 from app.retrieval.schemas import RetrievalResult, RetrievedEvidence
 from app.llm.pricing import calculate_embedding_cost
 from app.core.token_counter import get_token_counter
+from app.orchestration.shortlinks_catalog import (
+    CANONICAL_TO_SHORTLINK,
+    SHORTLINK_TO_CANONICAL,
+    get_canonical_for_shortlink,
+    get_shortlink_for_url,
+)
 
 
 class QAOrchestrationError(AIEngineException):
@@ -3201,7 +3207,8 @@ class ConversationQAOrchestrator:
                         document_name="Nav Thethi Profile.md",
                         content=(
                             "# Nav Thethi Profile & Core Identity\n\n"
-                            "Nav Thethi is a Digital Economist, Chief Maturity Architect, Strategic Architect, and founder of TNT4 Inc. "
+                            "Nav Thethi is an American-based digital economist, business strategist, and entrepreneur who focuses on digital transformation, customer experience (CX), AI adoption, and organizational maturity. "
+                            "He is a Digital Economist, Chief Maturity Architect, Strategic Architect, and founder of TNT4 Inc. "
                             "He is the creator of The MATURITY Code™ and SMAF 5×5 (Strategic Maturity Assessment Framework).\n\n"
                             "Distinctive Focus & Expertise:\n"
                             "- Diagnosing why enterprise AI and digital spend fails to convert into measurable P&L yield (the AI Yield Crisis) and sequencing operating reform.\n"
@@ -5460,7 +5467,8 @@ class ConversationQAOrchestrator:
                         document_name="Nav Thethi Profile.md",
                         content=(
                             "# Nav Thethi Profile & Core Identity\n\n"
-                            "Nav Thethi is a Digital Economist, Chief Maturity Architect, Strategic Architect, and founder of TNT4 Inc. "
+                            "Nav Thethi is an American-based digital economist, business strategist, and entrepreneur who focuses on digital transformation, customer experience (CX), AI adoption, and organizational maturity. "
+                            "He is a Digital Economist, Chief Maturity Architect, Strategic Architect, and founder of TNT4 Inc. "
                             "He is the creator of The MATURITY Code™ and SMAF 5×5 (Strategic Maturity Assessment Framework).\n\n"
                             "Distinctive Focus & Expertise:\n"
                             "- Diagnosing why enterprise AI and digital spend fails to convert into measurable P&L yield (the AI Yield Crisis) and sequencing operating reform.\n"
@@ -5913,6 +5921,14 @@ class ConversationQAOrchestrator:
 
         import re
 
+        # Normalize common episode typos in effective query
+        effective_query = re.sub(
+            r'\b(?:epsidodes?|epsiodes?|episdes?|episdoes?|epiosdes?|eposodes?)\b',
+            'episode',
+            effective_query,
+            flags=re.IGNORECASE
+        )
+
         # Expand elliptical queries like "Episode 16." or "E27" or "16."
         elliptical_match = re.match(r'^\s*(?:episode|ep|e)?\s*(\d+)\.?\s*$', effective_query, re.IGNORECASE)
         if elliptical_match:
@@ -6020,11 +6036,11 @@ class ConversationQAOrchestrator:
                     effective_query = "Who is the latest guest on The Nav Thethi Show?"
 
             # Check for episode reference ("that episode", "the episode", "where can i watch that episode", "what was it about", "who was the guest")
-            has_episode_ref = bool(re.search(r'\b(?:that\s+episode|the\s+episode|this\s+episode|where\s+can\s+i\s+watch\s+(?:that|it)|watch\s+it|link\s+to\s+(?:that|it)|direct\s+link\s+to\s+it|who\s+was\s+the\s+guest|what\s+was\s+(?:it|that)\s+about)\b', effective_query, re.IGNORECASE))
+            has_episode_ref = bool(re.search(r'\b(?:that\s+(?:episode|epsidode|epsiode|episde|eps)|the\s+(?:episode|epsidode|epsiode|episde|eps)|this\s+(?:episode|epsidode|epsiode|episde|eps)|where\s+can\s+i\s+watch\s+(?:that|it)|watch\s+it|link\s+to\s+(?:that|it)|direct\s+link\s+to\s+it|who\s+was\s+the\s+guest|what\s+was\s+(?:it|that)\s+about)\b', effective_query, re.IGNORECASE))
             if has_episode_ref:
                 show_ref = "Cracking the Maturity Code" if re.search(r'\b(?:ctmc|cmtc|maturity\s+code|cracking\s+the\s+maturity\s+code)\b', context_text, re.IGNORECASE) else "The Nav Thethi Show"
-                ep_match = re.search(r'\b(?:Episode|Ep|E)\s*[:#]?\s*(\d+)\b', context_text, re.IGNORECASE)
-                if ep_match and not re.search(r'\b(?:Episode|Ep|E)\s*[:#]?\s*(\d+)\b', effective_query, re.IGNORECASE):
+                ep_match = re.search(r'\b(?:Episode|Ep|E|epsidode|epsiode|episde)\s*[:#]?\s*(\d+)\b', context_text, re.IGNORECASE)
+                if ep_match and not re.search(r'\b(?:Episode|Ep|E|epsidode|epsiode|episde)\s*[:#]?\s*(\d+)\b', effective_query, re.IGNORECASE):
                     ep_num = ep_match.group(1)
                     effective_query = f"{effective_query} Episode {ep_num} of {show_ref}"
                 elif re.search(r'\b(?:latest\s+episode|latest\s+podcast|The\s+Nav\s+Thethi\s+Show|Cracking\s+the\s+Maturity\s+Code)\b', context_text, re.IGNORECASE):
@@ -6510,8 +6526,268 @@ class ConversationQAOrchestrator:
             metadata={"pipeline_metadata": pipeline_metadata.model_dump()}
         )
 
+    _KNOWN_YOUTUBE_TITLES: Dict[str, str] = {
+        # The Nav Thethi Show (TNT) Episodes
+        "FrhkVtVsGK0": "Why AI Model Collapse Is the Ultimate Enterprise GTM Risk",
+        "UkSgGhiPec4": "The Hidden Budget Drain Destroying Your Pipeline (How to Fix the Broken CMO-CFO Relationship for GTM Growth)",
+        "UU8BNp3UYak": "Why Modern GTM Fails Without a \"Content Mesh\" Integration",
+        "Kc6lQXWizwc": "From Red Tape to ROI: The Ethics Profit Advantage (The $3 Trillion Corporate Bribery Problem Nobody Talks About)",
+        "WexesGjooiY": "AI, Trust & Leadership in Action: Integrity, Privacy & Smarter Decisions (Private Offline AI vs Public Cloud: The Bankruptcy Reality)",
+        "Mp3F4opYVHs": "Leading Through the AI Revolution: Strategy, Accountability & Innovation",
+        "AZVrE1yqpU8": "AI, Personalization & Modern Marketing: Human-Centered Strategies for Growth",
+        "Uv8jrBfEzMc": "The Human Element of Success: Accountability, Communication & Growth",
+        "hTENHi-AFpM": "Transformative Leadership & Influence: Communication, Vision & Resilience",
+        "bLrE5pS7By4": "Scaling Companies, Transforming Culture: Strategic Growth, Resilience & the Future of Work",
+        "rYvHRqjMr-k": "The Art of Brave Leadership: Storytelling, Courage & Category Creation",
+        "bB7FG8POxJQ": "Leadership, Agile Mindsets & Growth: Transforming Teams in a Changing World",
+        "zuxgUVakA1Q": "Leading in the AI Era: Trust, Growth & Innovation in the Post-AI World",
+        "3M8PF7eZciY": "The Power of Belonging: Transforming Cultures, Remote Teams & Future-Ready Leaders",
+        "qgBrBwx1NxE": "Scaling SaaS & Engineering Cultures: Leadership, Trust & Accountability",
+        "40DZjGL8y78": "Beyond the Playbook: Navigating Culture, Tech & Strategic Transformation",
+        "s6lzoXCJqI8": "The Resilient Leader: Mastering Change, Accountability & Innovation in Complex Times",
+        "DK7Vyl-sg-8": "Human Connections in Digital Spaces: Community, Purpose & the Future of Leadership",
+        "9sVPjcZoGoU": "Building Modern Sales Engines: Strategy, Adaptability & the Art of High-Yield Growth",
+        "AFB__tpV9tc": "The AI Inflection Point: Culture, Transformation & Ethical Scaling for Tomorrow’s Enterprise",
+        "6HONwtLPHgM": "The Human Algorithm: Balancing Innovation, Purpose & Adaptability in Modern Organizations",
+        "4QpQP0GI17Q": "The Agile Horizon: Leading Teams Through Transformation, Tech Debt & Future Shifts",
+        "nQwOfd3T2iA": "Engineering Success: Architecture, Empathy & the Mechanics of Exceptional Teams",
+        "LQUWwzJy794": "Decoding Disruption: Leadership, Resilience & Strategy in Rapidly Shifting Markets",
+        "4QuiQ0pwlgE": "The Trust Equation: Transparency, Ethics & Leading High-Stakes Transformation",
+        "FQkyREY7z5E": "The Legal & Enterprise Realities of AI: Contracts, Risk & Digital Evolution",
+        # Cracking the Maturity Code (CTMC) & Webinars
+        "Q1NoprQy21A": "The Biggest Crack in the AI Business Case Has Finally Arrived",
+        "DYcQNcwqw2Q": "Why CEOs Are Losing Trust in Marketing | The Integration Mandate",
+        "B68lSxKSR8o": "Who Owns the Customer? What Metrics Matter? Future of the C-Suite",
+        "8P4Zq3NMndI": "Stop Funding Transformation Theater: The 2026 Enterprise Audit",
+        "oxcKCAV6N6I": "Beyond Productivity: Turning AI into an Economic Asset",
+        "z55zAiQcdWc": "Moving from Pilot to $2 Trillion Impact",
+        "m2rEnj4Rf6g": "Why AI Alone Won’t Fix Your CX Strategy",
+        "6R_FW2mAfW4": "Customer Experience as the North Star",
+        "E8KnXgAkLdI": "The Boardroom Mistake Killing Transformation",
+        "zBmRK5epd2k": "The Real Reason Customers Leave Your Brand",
+        "oTXYsN1w9Oc": "The Hard Cuts Needed for Real Bottom Line Impact",
+    }
+
     @classmethod
-    def _sanitize_response_text(cls, text: str, evidence: Optional[List[Any]] = None) -> str:
+    def _clean_youtube_title(cls, title: Optional[str]) -> str:
+        """
+        Extract ONLY the core episode/video title, stripping out guest names,
+        guest roles, series names, and episode numbers (e.g. '| Zack Hamilton | E31').
+        """
+        if not title:
+            return ""
+        t = title.strip()
+        if "|" in t:
+            parts = [p.strip() for p in t.split("|") if p.strip()]
+            if parts:
+                t = parts[0]
+        t = re.sub(r'\s*[-–—]\s*(?:E|Ep\.?|Episode|W|Webinar|Session)\s*\d+\b.*$', '', t, flags=re.IGNORECASE)
+        t = re.sub(r'\s*[\(\[](?:E|Ep\.?|Episode|W|Webinar|Session)\s*\d+[\)\]]$', '', t, flags=re.IGNORECASE)
+        return t.strip()
+
+    @classmethod
+    def _enrich_youtube_hyperlinks_with_titles(
+        cls, text: str, evidence: Optional[List[Any]] = None
+    ) -> str:
+        """
+        Ensure all YouTube links in the response use ONLY the core title of the video
+        as their anchor text, stripping guest names, roles, or episode tags, and
+        replacing generic text like 'Watch on YouTube', 'Watch here', 'link', or raw URLs.
+        """
+        if not text:
+            return text
+
+        title_map: Dict[str, str] = {
+            k: cls._clean_youtube_title(v) for k, v in cls._KNOWN_YOUTUBE_TITLES.items()
+        }
+        if evidence:
+            for ev in evidence:
+                meta = getattr(ev, "metadata", {}) or {}
+                vid = meta.get("video_id")
+                t = meta.get("title") or meta.get("event_title")
+                if vid and t and vid not in title_map:
+                    title_map[vid] = cls._clean_youtube_title(t)
+
+                content = getattr(ev, "content", "") or ""
+                hdr_match = re.search(
+                    r'####\s*(?:Episode\s*\d+|YouTube\s+Video(?:\s+Statistics)?|Webinar\s*/\s*Live\s+Session):\s*([^\n]+)',
+                    content,
+                    re.IGNORECASE
+                )
+                url_match = re.search(
+                    r'(?:https?://)?(?:www\.)?(?:youtube\.com/watch\?v=|youtu\.be/)([a-zA-Z0-9_\-]{8,15})',
+                    content
+                )
+                if hdr_match and url_match:
+                    v_id = url_match.group(1)
+                    parsed_title = hdr_match.group(1).strip()
+                    if v_id and parsed_title and v_id not in title_map:
+                        title_map[v_id] = cls._clean_youtube_title(parsed_title)
+
+        generic_anchor_pattern = re.compile(
+            r'^(?:'
+            r'watch(?:\s+(?:the|this|an?))?(?:\s+full)?(?:\s+(?:podcast|episode|video|recording|webinar))?(?:\s+on\s+youtube)?(?:\s+now)?'
+            r'|watch\s+on\s+youtube(?:\s+now)?'
+            r'|watch\s+(?:episode|webinar)\s+\w+(?:\s+on\s+youtube)?'
+            r'|episode\s+\w+(?:\s+on\s+youtube)?'
+            r'|webinar\s+\w+(?:\s+on\s+youtube)?'
+            r'|watch(?:\s+here|\s+now)?'
+            r'|click\s+here'
+            r'|video|recording|link|youtube|youtube\s+link|direct\s+watch\s+url'
+            r'|https?://[^\s]+'
+            r')$',
+            re.IGNORECASE
+        )
+
+        def _replace_yt_link(match: re.Match) -> str:
+            anchor = match.group(1).strip()
+            url = match.group(2).strip()
+            vid_id_match = re.search(
+                r'(?:youtube\.com/watch\?v=|youtu\.be/)([a-zA-Z0-9_\-]{8,15})',
+                url
+            )
+            if not vid_id_match:
+                return match.group(0)
+
+            vid_id = vid_id_match.group(1)
+
+            # If anchor contains guest names, roles, or episode tags (e.g. "... | Zack Hamilton | E31"),
+            # strip them down to ONLY the clean episode title.
+            cleaned_anchor = cls._clean_youtube_title(anchor)
+            if cleaned_anchor != anchor and cleaned_anchor:
+                return f"[{cleaned_anchor}]({url})"
+
+            # If anchor is already a rich/custom title, keep it
+            if not generic_anchor_pattern.match(anchor):
+                return match.group(0)
+
+            resolved_title = title_map.get(vid_id)
+            if resolved_title:
+                resolved_title = cls._clean_youtube_title(resolved_title)
+                return f"[{resolved_title}]({url})"
+            return match.group(0)
+
+        enriched = re.sub(
+            r'\[([^\]]+)\]\((https?://(?:www\.)?(?:youtube\.com/watch\?v=|youtu\.be/)[^\s\)]+)\)',
+            _replace_yt_link,
+            text
+        )
+
+        return enriched
+
+    @classmethod
+    def _enrich_shortlinks(
+        cls,
+        text: str,
+        question: Optional[str] = None,
+        evidence: Optional[List[Any]] = None
+    ) -> str:
+        """
+        Enrich non-video URLs so that short links (https://nav.ac/...) are displayed
+        to the user as the visible hyperlink anchor text, while keeping the canonical
+        original long link in the backend target (href):
+            [https://nav.ac/short_code](https://canonical-long-url)
+
+        YouTube video URLs are excluded from this rule and maintain their clean titles.
+        """
+        if not text:
+            return text
+
+        # Start with static mapping from shortlinks catalog
+        url_map: Dict[str, str] = dict(CANONICAL_TO_SHORTLINK)
+        rev_map: Dict[str, str] = dict(SHORTLINK_TO_CANONICAL)
+
+        def _is_youtube_video(url: str) -> bool:
+            u = url.lower()
+            return "watch?v=" in u or "youtu.be/" in u or "/embed/" in u or "/v/" in u
+
+        # Dynamically extract canonical -> topic_link from retrieved evidence
+        evidence_long_to_short: Dict[str, str] = {}
+        evidence_short_to_long: Dict[str, str] = {}
+        if evidence:
+            for ev in evidence:
+                meta = getattr(ev, "metadata", {}) or {}
+                canonical = meta.get("canonical_url") or meta.get("source_url")
+                content = getattr(ev, "content", "") or ""
+                if not canonical:
+                    m_src = re.search(r"Source URL:\s*([^\s\n]+)", content)
+                    if m_src:
+                        canonical = m_src.group(1).strip()
+                t_link = meta.get("topic_link")
+                if not t_link:
+                    m_top = re.search(r"Topic Link:\s*\[?(https?://nav\.ac/[^\s\]\)]+)", content)
+                    if m_top:
+                        t_link = m_top.group(1).rstrip(")")
+                if canonical and t_link and not _is_youtube_video(canonical):
+                    url_map[canonical] = t_link
+                    url_map[canonical.rstrip("/")] = t_link
+                    rev_map[t_link] = canonical
+                    rev_map[t_link.rstrip("/")] = canonical
+                    evidence_long_to_short[canonical] = t_link
+                    evidence_long_to_short[canonical.rstrip("/")] = t_link
+                    evidence_short_to_long[t_link] = canonical
+                    evidence_short_to_long[t_link.rstrip("/")] = canonical
+
+        # Clean up any redundant (https://nav.ac/...) right after markdown links
+        text = re.sub(r'\[([^\]]+)\]\(([^)]+)\)\s*\(\s*https://nav\.ac/[^\s)]+\s*\)', r'[\1](\2)', text)
+
+        # 1. Transform existing Markdown links: [Anchor](URL)
+        def _replace_markdown_hyperlink(match: re.Match) -> str:
+            anchor = match.group(1).strip()
+            url = match.group(2).strip()
+
+            # YouTube video episodes must not be converted to short links (keep clean video titles)
+            if _is_youtube_video(url):
+                return match.group(0)
+
+            norm_url = url.rstrip("/")
+
+            # If target URL is already a nav.ac short link
+            if "nav.ac" in url:
+                long_url = rev_map.get(url) or rev_map.get(norm_url)
+                if not long_url:
+                    long_url = get_canonical_for_shortlink(url, dynamic_rev=evidence_short_to_long)
+                if long_url:
+                    return f"[{url}]({long_url})"
+                # Fallback: keep shortlink visible
+                return f"[{url}]({url})"
+
+            # If target URL is a canonical long URL
+            short_url = url_map.get(url) or url_map.get(norm_url)
+            if not short_url:
+                short_url = get_shortlink_for_url(url, dynamic_map=evidence_long_to_short)
+
+            if short_url:
+                return f"[{short_url}]({url})"
+
+            return match.group(0)
+
+        text = re.sub(r'\[([^\]]+)\]\((https?://[^)\s]+)\)', _replace_markdown_hyperlink, text)
+
+        # 2. Transform raw URLs (not inside markdown links or angle brackets)
+        sorted_long_urls = sorted(url_map.keys(), key=len, reverse=True)
+        for long_u in sorted_long_urls:
+            if _is_youtube_video(long_u):
+                continue
+            short_u = url_map[long_u]
+            pattern = r'(?<![\[\(<\]])(?<![a-zA-Z0-9_\-/:])' + re.escape(long_u) + r'/?(?![a-zA-Z0-9_\-/])(?![\]\)>])'
+            text = re.sub(pattern, f'[{short_u}]({long_u})', text)
+
+        sorted_short_urls = sorted(rev_map.keys(), key=len, reverse=True)
+        for short_u in sorted_short_urls:
+            long_u = rev_map[short_u]
+            pattern = r'(?<![\[\(<\]])(?<![a-zA-Z0-9_\-/:])' + re.escape(short_u) + r'/?(?![a-zA-Z0-9_\-/])(?![\]\)>])'
+            text = re.sub(pattern, f'[{short_u}]({long_u})', text)
+
+        return text
+
+    @classmethod
+    def _sanitize_response_text(
+        cls,
+        text: str,
+        evidence: Optional[List[Any]] = None,
+        question: Optional[str] = None
+    ) -> str:
         """
         Strip robotic retrieval opener phrases from the start of a response,
         and deterministically correct generic podcast hyperlink labels to exact verified episode titles.
@@ -6525,6 +6801,16 @@ class ConversationQAOrchestrator:
             return text
         cleaned = cls._ROBOTIC_OPENER_PATTERN.sub("", text).strip()
         cleaned = cls._UNSUPPORTED_ATTRIBUTION_PATTERN.sub("", cleaned).strip()
+
+        # Deterministically strip link hub (go.navthethi.com) from "who is nav" / persona introduction responses
+        if question and re.search(
+            r"\b(?:who\s+is\s+nav|who\s+is\s+the\s+nav|who\s+nav\s+is|about\s+nav|who's\s+nav|nav(?:'s)?\s+background|nav(?:'s)?\s+bio|explore\s+nav|whose\s+digital\s+twin)\b",
+            question,
+            re.IGNORECASE
+        ):
+            lines = [line for line in cleaned.split("\n") if "go.navthethi.com" not in line.lower()]
+            cleaned = "\n".join(lines)
+            cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
         # Terminology normalization: replace "live audit session(s)" with "webinar session(s)"
         def _replace_live_audit(match: re.Match) -> str:

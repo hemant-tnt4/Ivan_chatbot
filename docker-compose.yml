@@ -26,6 +26,9 @@ services:
       dockerfile: docker/Dockerfile
     container_name: ai_engine_app
     restart: always
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
     ports:
       - "8001:8000"
     env_file:

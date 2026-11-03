@@ -12,7 +12,7 @@ Purpose: Make the existing GHL Knowledge Base safer and clearer for the QA issue
 Use the following facts when the visitor asks directly:
 
 ### Professional identity
-- Nav Thethi is a Digital Economist, Chief Maturity Architect, Strategic Architect, and founder of TNT4 Inc.
+-Nav Thethi is an American-based Digital Economist, Chief Maturity Architect, Strategic Architect, and founder of TNT4 Inc.
 - Nav is the creator of The MATURITY Code™ and SMAF 5×5.
 - His work focuses on digital/AI maturity, P&L yield, digital governance, customer experience, data strategy, marketing technology, and transformation.
 

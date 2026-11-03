@@ -247,7 +247,7 @@ async def test_direct_youtube_link_generation(mock_session, mock_embedding_servi
         evidence = await retriever._lookup_latest_episode("Give me the direct link to the latest podcast.")
         assert evidence is not None
         assert evidence.metadata["canonical_url"] == "https://www.youtube.com/watch?v=FrhkVtVsGK0"
-        assert "[Watch on YouTube](https://www.youtube.com/watch?v=FrhkVtVsGK0)" in evidence.content
+        assert "[Why AI Model Collapse Is the Ultimate Enterprise GTM Risk](https://www.youtube.com/watch?v=FrhkVtVsGK0)" in evidence.content
 
 
 @pytest.mark.asyncio
@@ -406,3 +406,90 @@ def test_multiturn_episode_coreference_expansion():
     ep_match = re.search(r'\b(?:episode|ep|e|number)\s*[:#]?\s*(\d+)\b', q_date, re.IGNORECASE)
     assert ep_match is not None
     assert int(ep_match.group(1)) == 27
+
+
+@pytest.mark.asyncio
+async def test_guest_latest_episode_retrieval_priority(mock_session, mock_embedding_service):
+    """Verify that a guest-specific latest episode query retrieves the guest's newest episode (E31 > E29)."""
+    yt_service = MagicMock(spec=YouTubePodcastService)
+    retriever = Retriever(
+        session=mock_session,
+        embedding_service=mock_embedding_service,
+        youtube_service=yt_service
+    )
+
+    # 1. _lookup_latest_episode should bypass when guest is detected
+    query_guest = "provide me the latest episode of the zack hamilton"
+    res_latest = await retriever._lookup_latest_episode(query_guest)
+    assert res_latest is None, "Should bypass general channel latest episode lookup when query specifies a guest"
+
+    # 2. Setup mock DB chunks: Episode 29 and Episode 31 for Zack Hamilton
+    c_ep29 = create_mock_chunk(
+        chunk_id="chunk-ep29",
+        content="Episode 29 with Zack Hamilton on customer experience infrastructure.",
+        metadata={
+            "content_kind": "podcast_episode",
+            "episode_number": 29,
+            "guest_name": "Zack Hamilton",
+            "publication_date": "2026-06-09",
+            "direct_watch_url": "https://www.youtube.com/watch?v=zBmRK5epd2k",
+            "channel_id": "UCAXegx7fGly_3S-urgpg3vQ"
+        }
+    )
+    c_ep31 = create_mock_chunk(
+        chunk_id="chunk-ep31",
+        content="Episode 31 with Zack Hamilton on operational friction and bottom line impact.",
+        metadata={
+            "content_kind": "podcast_episode",
+            "episode_number": 31,
+            "guest_name": "Zack Hamilton",
+            "publication_date": "2026-06-22",
+            "direct_watch_url": "https://www.youtube.com/watch?v=oTXYsN1w9Oc",
+            "channel_id": "UCAXegx7fGly_3S-urgpg3vQ"
+        }
+    )
+
+    mock_db_res = MagicMock()
+    # Return ep29 first in DB results, testing that retriever sorts ep31 ahead based on priority
+    mock_db_res.scalars.return_value.all.return_value = [c_ep29, c_ep31]
+    mock_session.execute.return_value = mock_db_res
+
+    # Mock youtube_service.search_videos returning both videos
+    from app.retrieval.youtube_service import YouTubeVideoMetadata
+    yt_v29 = YouTubeVideoMetadata(
+        video_id="zBmRK5epd2k",
+        title="The Real Reason Customers Leave Your Brand | Zack Hamilton | E29",
+        description="Episode 29",
+        published_at="2026-06-09T12:00:00Z",
+        published_date="2026-06-09",
+        canonical_url="https://www.youtube.com/watch?v=zBmRK5epd2k",
+        channel_id="UCAXegx7fGly_3S-urgpg3vQ",
+        channel_title="Cracking the Maturity Code",
+        episode_number=29,
+        guest_name="Zack Hamilton",
+        is_episode=True
+    )
+    yt_v31 = YouTubeVideoMetadata(
+        video_id="oTXYsN1w9Oc",
+        title="The Hard Cuts Needed for Real Bottom Line Impact | Zack Hamilton | E31",
+        description="Episode 31",
+        published_at="2026-06-22T12:00:00Z",
+        published_date="2026-06-22",
+        canonical_url="https://www.youtube.com/watch?v=oTXYsN1w9Oc",
+        channel_id="UCAXegx7fGly_3S-urgpg3vQ",
+        channel_title="Cracking the Maturity Code",
+        episode_number=31,
+        guest_name="Zack Hamilton",
+        is_episode=True
+    )
+    yt_service.search_videos = AsyncMock(return_value=[yt_v31, yt_v29])
+
+    guest_evidence = await retriever._lookup_guest_or_person(query_guest)
+    assert len(guest_evidence) >= 2
+    # Episode 31 must be rank 0 with oTXYsN1w9Oc
+    assert guest_evidence[0].metadata.get("episode_number") == 31
+    assert "oTXYsN1w9Oc" in (guest_evidence[0].metadata.get("canonical_url") or "")
+    # Episode 29 must be rank 1 with zBmRK5epd2k
+    assert guest_evidence[1].metadata.get("episode_number") == 29
+    assert "zBmRK5epd2k" in (guest_evidence[1].metadata.get("canonical_url") or "")
+

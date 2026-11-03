@@ -407,3 +407,24 @@ def test_prompt_builder_includes_first_user_question_anchor(prompt_builder):
     assert "CONVERSATION OPENING (FIRST USER QUESTION):" in user_content
     assert "is nav has doing work on ai agents and automations" in user_content
 
+
+
+def test_assessment_recommendation_requires_strong_semantic_relevance(prompt_builder):
+    request=ResponseGenerationRequest(current_user_message="We've been exploring AI adoption across our business, but our maturity is unclear.", intent_result=IntentResult(intent_type=IntentType.CONVERSATIONAL, query="contextual need", assessment_relevance="strong"))
+    prompt_text="\n".join(message.content for message in prompt_builder.build(request))
+    assert "ASSESSMENT RECOMMENDATION GUIDANCE (RELEVANT BUSINESS NEED DETECTED)" in prompt_text
+    assert "https://nav.ac/dma7t" in prompt_text
+
+
+def test_potential_assessment_relevance_prompts_discovery_without_link(prompt_builder):
+    request=ResponseGenerationRequest(current_user_message="We are experimenting with AI in a few teams.", intent_result=IntentResult(intent_type=IntentType.CONVERSATIONAL, query="AI experiments", assessment_relevance="potential"))
+    prompt_text="\n".join(message.content for message in prompt_builder.build(request))
+    assert "ASSESSMENT DISCOVERY GUIDANCE (POTENTIAL RELEVANCE)" in prompt_text
+    assert "Do not recommend or link the assessment yet." in prompt_text
+
+
+def test_no_assessment_relevance_does_not_create_recommendation(prompt_builder):
+    request=ResponseGenerationRequest(current_user_message="How does transformer attention work?", intent_result=IntentResult(intent_type=IntentType.INFORMATIONAL, query="transformer attention", assessment_relevance="none"))
+    prompt_text="\n".join(message.content for message in prompt_builder.build(request))
+    assert "ASSESSMENT RECOMMENDATION GUIDANCE (RELEVANT BUSINESS NEED DETECTED)" not in prompt_text
+    assert "ASSESSMENT DISCOVERY GUIDANCE (POTENTIAL RELEVANCE)" not in prompt_text

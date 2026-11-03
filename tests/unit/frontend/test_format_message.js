@@ -153,5 +153,24 @@ console.log("Test 18 output:", out18);
 assert(out18.includes('<a href="https://www.youtube.com/watch?v=6R_FW2mAfW4" target="_blank" rel="noopener noreferrer">Watch on YouTube</a>'),
     "Expected raw YouTube URL anchor text to be replaced with human-readable 'Watch on YouTube'");
 
+// Test 19: Video title as anchor text renders the title inside the hyperlink
+const input19 = "Here is the latest podcast episode: [Why AI Model Collapse Is the Ultimate Enterprise GTM Risk](https://www.youtube.com/watch?v=FrhkVtVsGK0).";
+const out19 = formatMessage(input19);
+console.log("Test 19 output:", out19);
+// Test 20: nav.ac short link as anchor text preserves full shortlink URL
+const input20 = "You can take the assessment here: [https://nav.ac/dma7t](https://nav.ac/dma7t).";
+const out20 = formatMessage(input20);
+console.log("Test 20 output:", out20);
+assert(out20.includes('<a href="https://nav.ac/dma7t" target="_blank" rel="noopener noreferrer">https://nav.ac/dma7t</a>'),
+    "Expected nav.ac shortlink to be preserved intact as link display text");
+
+// Test 21: nav.ac short link as anchor text pointing to old destination URL preserves shortlink as display text
+const input21 = "Take the assessment: [https://nav.ac/dma7t](https://go.navthethi.com/digital-maturity-assessment).";
+const out21 = formatMessage(input21);
+console.log("Test 21 output:", out21);
+assert(out21.includes('<a href="https://go.navthethi.com/digital-maturity-assessment" target="_blank" rel="noopener noreferrer">https://nav.ac/dma7t</a>'),
+    "Expected nav.ac anchor text to be preserved when pointing to older canonical URL");
+
 console.log("ALL FRONTEND JAVASCRIPT FORMATTING TESTS PASSED SUCCESSFULLY!");
+
 
