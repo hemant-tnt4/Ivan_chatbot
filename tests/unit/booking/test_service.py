@@ -1012,3 +1012,45 @@ class TestExtractIssueFromIntroductoryMessage:
         long_reason = "I'm the CTO of Techwell Pvt Ltd. Our budget is limited, and I want to integrate AI into our CX department."
         ctx = AppointmentBookingService._format_meeting_context(long_reason)
         assert ctx == ""
+
+
+class TestMeetingReasonClauseBoundaries:
+    """Regression: a captured reason must not absorb a following intent clause,
+    and composed sentences must stay grammatical."""
+
+    COMPOUND = (
+        "I am facing problem in integrating ai in my existing business, "
+        "I need to talk directly to Nav regarding this"
+    )
+
+    def test_compound_message_keeps_only_topic_clause(self):
+        assert AppointmentBookingService._extract_issue_from_user_message(self.COMPOUND) == (
+            "problem in integrating ai in my existing business"
+        )
+
+    def test_intro_adds_article_and_drops_intent_clause(self):
+        intro = AppointmentBookingService._format_meeting_intro(
+            "problem in integrating ai in my existing business"
+        )
+        assert "regarding the problem in integrating ai in my existing business" in intro
+        assert "I need to talk" not in intro
+        assert "regarding problem" not in intro
+
+    def test_context_adds_article_and_drops_intent_clause(self):
+        ctx = AppointmentBookingService._format_meeting_context(self.COMPOUND)
+        assert ctx == " regarding the problem in integrating ai in my existing business"
+
+    def test_conjunction_without_pronoun_is_preserved(self):
+        topic = "enterprise AI strategy and CX automation"
+        assert AppointmentBookingService.normalize_meeting_reason(topic) == topic
+
+    def test_deictic_reason_is_rejected(self):
+        assert AppointmentBookingService.normalize_meeting_reason("regarding this") is None
+        assert AppointmentBookingService.normalize_meeting_reason("this") is None
+
+    def test_full_clause_topic_falls_back_to_generic_intro(self):
+        intro = AppointmentBookingService._format_meeting_intro(
+            "I need to talk directly to Nav regarding this"
+        )
+        assert "regarding I need" not in intro
+        assert "I'll need a few details first" in intro

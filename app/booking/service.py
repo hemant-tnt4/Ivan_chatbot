@@ -463,6 +463,70 @@ class AppointmentBookingService:
 
         return False
 
+    # A topic clause ends where the user starts a new personal-intent clause
+    # (e.g. "... in my business, I need to talk to Nav"). A captured reason must
+    # never absorb that second clause.
+    _TOPIC_CLAUSE_BOUNDARY_PATTERN = re.compile(
+        r"(?:\s*[,;]\s*(?:(?:and|but|then|so|because|since|also)\s+)?"
+        r"|\s+(?:and|but|then|so|because|since|also)\s+)"
+        r"(?:i|we|he|she|they|you)\s+"
+        r"(?:'d|'m|'re|'ll|am|is|are|was|were|have|has|had|need|needs|"
+        r"want|wants|would|will|can|could|should|must|plan|plans|hope|"
+        r"hopes|like|wish|intend)\b",
+        re.IGNORECASE,
+    )
+
+    # Full personal clauses (subject + finite verb) are not valid meeting topics.
+    _TOPIC_CLAUSE_PATTERN = re.compile(
+        r"(?:^|[,;]\s*|\s+(?:and|but|then)\s+)"
+        r"(?:i|we|he|she|they|you)\s+"
+        r"(?:'d|'m|'re|'ll|am|is|are|was|were|have|has|had|need|needs|"
+        r"want|wants|would|will|can|could|should|must|plan|plans|hope|"
+        r"hopes|like|wish|intend)\b",
+        re.IGNORECASE,
+    )
+
+    # Deictic references carry no meeting topic on their own ("regarding this").
+    _DEICTIC_TOPIC_PATTERN = re.compile(
+        r"^(?:this|that|it|these|those|them|him|her|us|me|you|there)$",
+        re.IGNORECASE,
+    )
+
+    # Bare abstract nouns need a determiner when composed into "regarding ...".
+    _ARTICLE_NOUN_PATTERN = re.compile(
+        r"^(?:problem|issue|challenge|need|difficulty|trouble|question|concern|"
+        r"gap|opportunity|plan|strategy|idea|project|initiative|goal|request|"
+        r"topic|area|matter)\b",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def _trim_topic_clause(cls, text: str) -> str:
+        """Keep only the topic clause and drop a following personal-intent clause."""
+        boundary = cls._TOPIC_CLAUSE_BOUNDARY_PATTERN.search(text)
+        if boundary:
+            text = text[:boundary.start()]
+        return text.strip().rstrip(" ,;:-")
+
+    @classmethod
+    def _looks_like_clean_topic(cls, topic: str) -> bool:
+        """Reject topics that are full clauses or too long to compose naturally."""
+        if not topic or len(topic.split()) > 20:
+            return False
+        return not cls._TOPIC_CLAUSE_PATTERN.search(topic)
+
+    @classmethod
+    def _topic_display(cls, topic: str) -> str:
+        """Prepare a normalized topic for natural sentence composition."""
+        display = cls._as_gerund_phrase(topic)
+        if cls._ARTICLE_NOUN_PATTERN.match(display) and not re.match(
+            r"^(?:the|a|an|my|our|your|their|his|her|this|that)\b",
+            display,
+            re.IGNORECASE,
+        ):
+            display = f"the {display}"
+        return display
+
     @classmethod
     def normalize_meeting_reason(cls, text: Optional[str]) -> Optional[str]:
         """Normalize a meeting reason by stripping booking intent wrappers and conversational prefixes."""
@@ -491,7 +555,18 @@ class AppointmentBookingService:
         # Strip intent wrapper prefix (e.g. 'We want to discuss...')
         clean = cls.INTENT_WRAPPER_PATTERN.sub("", clean).strip()
         clean = clean.rstrip(".?! \t\n\r")
-        if not clean or cls.is_pure_contact_request(clean) or cls.is_factual_media_lookup(clean) or len(clean) < 3:
+        # Reject long introductory context before clause trimming; this is the
+        # existing fail-safe against storing a full self-introduction.
+        if len(clean) > 100:
+            return None
+        clean = cls._trim_topic_clause(clean)
+        if (
+            not clean
+            or cls.is_pure_contact_request(clean)
+            or cls.is_factual_media_lookup(clean)
+            or cls._DEICTIC_TOPIC_PATTERN.match(clean)
+            or len(clean) < 3
+        ):
             return None
         # Reject raw summary / informational commands at the start of string
         if re.search(
@@ -573,6 +648,8 @@ class AppointmentBookingService:
         if not norm:
             return f"Of course. To arrange a meeting with Nav, I'll need a few details first: {needed_str}. "
         clean = norm.strip().rstrip(".?!")
+        if not cls._looks_like_clean_topic(clean):
+            return f"Of course. To arrange a meeting with Nav, I'll need a few details first: {needed_str}. "
         if re.search(r"\bfollow[- ]up\s+(?:discussion|meeting|conversation|call)?\s*(?:with\s+nav)?\b", clean, re.IGNORECASE):
             return f"Of course. To arrange a follow-up meeting with Nav, I'll need a few details: {needed_str}. "
         elif re.match(r"^(?:to\s+discuss|discussing)\b", clean, re.IGNORECASE):
@@ -583,7 +660,7 @@ class AppointmentBookingService:
             body = re.sub(r"^discuss\s+", "", clean, flags=re.IGNORECASE)
             return f"Of course. To arrange a meeting with Nav to discuss {body}, I'll need a few details: {needed_str}. "
         else:
-            display = cls._as_gerund_phrase(clean)
+            display = cls._topic_display(clean)
             return f"Of course. To arrange a meeting with Nav regarding {display}, I'll need a few details: {needed_str}. "
 
     @classmethod
@@ -595,13 +672,15 @@ class AppointmentBookingService:
         if not norm:
             return ""
         clean = norm.strip().rstrip(".?!")
+        if not cls._looks_like_clean_topic(clean):
+            return ""
         if re.match(r"^(?:to\s+discuss|discussing)\b", clean, re.IGNORECASE):
             topic = re.sub(r'^(?:to\s+discuss|discussing)\s+', '', clean, flags=re.IGNORECASE)
             return f" to discuss {topic}"
         elif re.match(r"^discuss\b", clean, re.IGNORECASE):
             topic = re.sub(r'^discuss\s+', '', clean, flags=re.IGNORECASE)
             return f" to discuss {topic}"
-        display = cls._as_gerund_phrase(clean)
+        display = cls._topic_display(clean)
         return f" regarding {display}"
 
     @classmethod
