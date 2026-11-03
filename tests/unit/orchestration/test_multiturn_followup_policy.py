@@ -261,7 +261,7 @@ async def test_scenario_7_topic_change_follows_cleanly_without_dragging(db_sessi
 
 
 @pytest.mark.asyncio
-async def test_scenario_8_appointment_booking_collects_in_order(db_session):
+async def test_scenario_8_appointment_booking_collects_in_order(db_session, mock_brevo_delivery):
     """Scenario 8: Appointment booking collects required information in established order: Reason, Name, Email, Company, Phone."""
     orchestrator = ConversationQAOrchestrator(db_session)
     guest_session = await orchestrator.guest_session_service.resolve(None)
@@ -308,7 +308,14 @@ async def test_scenario_8_appointment_booking_collects_in_order(db_session):
     res4 = await orchestrator.answer(req4)
 
     assert res4.status == QAStatus.SUCCESS
-    assert "What is your company or organization called?" in res4.answer
+    assert "sent a 6-digit code" in res4.answer
+    res4_verified = await orchestrator.answer(QARequest(
+        question=mock_brevo_delivery.code_for("alice@example.com"),
+        conversation_id=res1.conversation_id,
+        session_id=guest_session.session_id,
+    ))
+    assert "Email verified" in res4_verified.answer
+    assert "What is your company or organization called?" in res4_verified.answer
 
     # Turn 5: Provide Company -> Progresses to Phone
     req5 = QARequest(

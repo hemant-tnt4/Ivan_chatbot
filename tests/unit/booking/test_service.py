@@ -173,7 +173,7 @@ async def test_invalid_email_is_rejected():
     booking = _booking()
 
     with pytest.raises(InvalidBookingRequest, match="email address"):
-        await service._collect_details(booking, "not-an-email@")
+        await service._collect_details(booking, "not-an-email@", asked_field="email")
 
 
 @pytest.mark.asyncio
@@ -186,7 +186,7 @@ async def test_invalid_phone_is_rejected_when_requested():
     booking.issue = "AI strategy"
 
     with pytest.raises(InvalidBookingRequest, match="phone number"):
-        await service._collect_details(booking, "123")
+        await service._collect_details(booking, "123", asked_field="phone")
 
 
 # Single-field extraction tests
@@ -195,7 +195,7 @@ async def test_name_extraction_single_field_plain_name():
     service = AppointmentBookingService(AsyncMock(), calendar_provider=FakeCalendar())
     booking = _booking()
 
-    await service._collect_details(booking, "Vijay Sharma")
+    await service._collect_details(booking, "Vijay Sharma", asked_field="name")
 
     assert booking.name == "Vijay Sharma"
 
@@ -266,7 +266,7 @@ async def test_company_name_extraction_single_field_plain_company():
     service = AppointmentBookingService(AsyncMock(), calendar_provider=FakeCalendar())
     booking = _booking()
 
-    await service._collect_details(booking, "ABC Technologies")
+    await service._collect_details(booking, "ABC Technologies", asked_field="company_name")
 
     assert booking.company_name == "ABC Technologies"
 
@@ -375,17 +375,17 @@ async def test_multi_field_extraction_all_fields():
 
 
 @pytest.mark.asyncio
-async def test_company_name_extraction_when_not_first_missing_field():
-    """Test that company_name is extracted even when it's not the first missing field."""
+async def test_bare_company_is_not_extracted_when_phone_is_the_asked_field():
+    """Bare text belongs to the prompted field; explicit company syntax remains field independent."""
     service = AppointmentBookingService(AsyncMock(), calendar_provider=FakeCalendar())
     booking = _booking()
     booking.name = "John Smith"
     booking.email = "john@example.com"
     # company_name is missing but not first (phone comes first in REQUIRED_FIELDS)
 
-    await service._collect_details(booking, "ABC Technologies")
+    await service._collect_details(booking, "ABC Technologies", asked_field="phone")
 
-    assert booking.company_name == "ABC Technologies"
+    assert booking.company_name is None
 
 
 @pytest.mark.asyncio
@@ -674,13 +674,25 @@ async def test_cancel_deletes_owned_booking_calendar_event_and_persists_status()
 @pytest.mark.asyncio
 async def test_chat_booking_persists_partial_details_and_asks_only_for_missing_field():
     conversation_id = uuid4()
-    results = [
-        _db_result(),
-        _db_result(conversation=SimpleNamespace(id=conversation_id)),
-        _db_result(),
-    ]
+    conversation = SimpleNamespace(
+        id=conversation_id, session_id="test-session", owner_session_hash=None,
+        user_id=None, conv_metadata={},
+    )
+
+    def execute(statement, *_args, **_kwargs):
+        result = MagicMock()
+        entity = statement.column_descriptions[0].get("entity")
+        if entity is ConversationModel:
+            result.scalar_one_or_none.return_value = conversation
+        else:
+            result.scalar_one_or_none.return_value = None
+            result.scalars.return_value.first.return_value = None
+            result.scalars.return_value.all.return_value = []
+        return result
+
     session = AsyncMock()
-    session.execute.side_effect = results
+    session.execute.side_effect = execute
+    session.get.side_effect = lambda model, _key: conversation if model is ConversationModel else None
     session.add = MagicMock()
     service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
 
@@ -691,8 +703,8 @@ async def test_chat_booking_persists_partial_details_and_asks_only_for_missing_f
         "Email: john@example.com. I want to discuss AI strategy."
     )
 
-    assert reply.endswith("What phone number can Nav use to reach you? Please include the country code.")
-    assert metadata["state"] == "collecting_details"
+    assert reply == "Verify the appointment email address before continuing."
+    assert metadata["state"] == "email_verification_required"
     assert metadata["missing_fields"] == ["phone"]
     saved_booking = session.add.call_args.args[0]
     assert saved_booking.name == "John Smith"

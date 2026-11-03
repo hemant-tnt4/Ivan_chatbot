@@ -33,7 +33,7 @@ def _chat_state(question, booking, *, metadata=None):
 
 
 @pytest.mark.asyncio
-async def test_chat_otp_success_persists_verification_and_asks_separate_availability_consent(monkeypatch):
+async def test_chat_otp_success_persists_verification_and_resumes_at_next_missing_field(monkeypatch):
     booking = SimpleNamespace(id=uuid.uuid4(), conversation_id=uuid.uuid4(), email="User@example.com", issue="AI strategy")
     orchestrator, request, context, guest = _chat_state(" 004281 ", booking, metadata={"email_verification_pending": True})
     service = MagicMock()
@@ -44,20 +44,32 @@ async def test_chat_otp_success_persists_verification_and_asks_separate_availabi
     monkeypatch.setattr("app.orchestration.qa_orchestrator.EmailOTPService", lambda _: service)
     calendar = AsyncMock()
     monkeypatch.setattr("app.booking.service.AppointmentBookingService.get_availability", calendar)
+    continue_after_verification = AsyncMock(return_value=(
+        "Email verified ✓ May I have your full name?",
+        {"state": "collecting_details", "missing_fields": ["name"]},
+    ))
+    monkeypatch.setattr(
+        AppointmentBookingService,
+        "continue_after_verification",
+        continue_after_verification,
+    )
 
     response = await orchestrator._handle_chat_email_otp(request, context, guest, QAPipelineMetadata())
 
-    assert "email is verified" in response.answer.lower()
-    assert "would you like" in response.answer.lower()
-    assert response.metadata["appointment_booking"]["state"] == "awaiting_availability_confirmation"
+    assert "email verified" in response.answer.lower()
+    assert "May I have your full name?" in response.answer
+    assert response.metadata["appointment_booking"]["state"] == "collecting_details"
     service.verify_for_appointment.assert_awaited_once_with("opaque-session", booking.id, booking.email, "004281")
     calendar.assert_not_awaited()
     orchestrator._persist_conversation.assert_awaited_once()
     persisted_user_message = orchestrator._persist_conversation.await_args.args[1]
     assert "004281" not in persisted_user_message
     persisted_metadata = orchestrator._persist_conversation.await_args.kwargs["metadata"]
-    assert persisted_metadata["booking_confirmation_state"] == "PENDING_AVAILABILITY_CONFIRMATION"
+    assert persisted_metadata["booking_confirmation_state"] is None
     assert persisted_metadata["email_verification_pending"] is None
+    continue_after_verification.assert_awaited_once_with(
+        booking.id, uuid.UUID(context.conversation_id)
+    )
 
 
 @pytest.mark.asyncio
@@ -97,6 +109,7 @@ async def test_stale_pending_marker_does_not_intercept_verified_availability_con
 @pytest.mark.parametrize(("code", "message"), [
     ("code_invalid", "incorrect"),
     ("code_expired", "expired"),
+    ("attempts_exceeded", "too many incorrect attempts"),
 ])
 async def test_chat_otp_errors_allow_safe_retry_or_resend(monkeypatch, code, message):
     booking = SimpleNamespace(id=uuid.uuid4(), conversation_id=uuid.uuid4(), email="user@example.com", issue="AI strategy")
@@ -158,7 +171,7 @@ async def test_resend_uses_same_session_appointment_and_email(monkeypatch):
 
     response = await orchestrator._handle_chat_email_otp(request, context, guest, QAPipelineMetadata())
 
-    assert "sent a new verification code" in response.answer.lower()
+    assert "sent a new 6-digit code" in response.answer.lower()
     service.send_for_appointment.assert_awaited_once_with(
         "opaque-session", booking.id, booking.email, resend=True
     )
@@ -188,7 +201,8 @@ async def test_bot_only_requests_code_after_email_provider_accepts_delivery(monk
         booking, request, context, guest, {}, QAPipelineMetadata()
     )
 
-    assert "send the six-digit code" in response.answer.lower()
+    assert "enter it here" in response.answer.lower()
+    assert "user@example.com" in response.answer.lower()
     service.send_for_appointment.assert_awaited_once_with(
         guest.session_id, booking.id, booking.email, resend=False
     )
@@ -196,7 +210,7 @@ async def test_bot_only_requests_code_after_email_provider_accepts_delivery(monk
 
 
 @pytest.mark.asyncio
-async def test_already_verified_email_returns_availability_confirmation_without_resending(monkeypatch):
+async def test_already_verified_email_resumes_booking_without_resending(monkeypatch):
     booking = SimpleNamespace(id=uuid.uuid4(), conversation_id=uuid.uuid4(), email="user@example.com", issue="AI strategy")
     orchestrator, request, context, guest = _chat_state("sure", booking)
     service = MagicMock()
@@ -205,13 +219,23 @@ async def test_already_verified_email_returns_availability_confirmation_without_
     ))
     service.send_for_appointment = AsyncMock()
     monkeypatch.setattr("app.orchestration.qa_orchestrator.EmailOTPService", lambda _: service)
+    continue_after_verification = AsyncMock(return_value=(
+        "currently available times are listed below",
+        {"state": "slots_shown", "missing_fields": []},
+    ))
+    monkeypatch.setattr(
+        AppointmentBookingService,
+        "continue_after_verification",
+        continue_after_verification,
+    )
 
     response = await orchestrator._begin_chat_email_verification(
         booking, request, context, guest, {}, QAPipelineMetadata()
     )
 
-    assert "email is verified" in response.answer.lower()
-    assert response.metadata["appointment_booking"]["state"] == "awaiting_availability_confirmation"
+    assert "currently available times" in response.answer.lower()
+    assert "would you like" not in response.answer.lower()
+    assert response.metadata["appointment_booking"]["state"] == "slots_shown"
     service.send_for_appointment.assert_not_awaited()
 
 
@@ -233,6 +257,33 @@ async def test_delivery_failure_does_not_ask_for_code_or_mark_verification_pendi
     saved_metadata = orchestrator._persist_conversation.await_args.kwargs["metadata"]
     assert saved_metadata["email_verification_pending"] is None
     assert response.metadata["appointment_booking"]["state"] == "email_verification_delivery_failed"
+
+
+@pytest.mark.asyncio
+async def test_changed_booking_email_sends_code_to_current_email(monkeypatch):
+    booking = SimpleNamespace(
+        id=uuid.uuid4(), conversation_id=uuid.uuid4(),
+        email="new-address@example.com", issue="AI strategy",
+    )
+    orchestrator, request, context, guest = _chat_state(
+        "new-address@example.com", booking
+    )
+    service = MagicMock()
+    service.get_verification_for_appointment = AsyncMock(return_value=None)
+    service.send_for_appointment = AsyncMock()
+    monkeypatch.setattr("app.orchestration.qa_orchestrator.EmailOTPService", lambda _: service)
+
+    response = await orchestrator._begin_chat_email_verification(
+        booking, request, context, guest, {}, QAPipelineMetadata()
+    )
+
+    assert "new-address@example.com" in response.answer
+    service.get_verification_for_appointment.assert_awaited_once_with(
+        guest.session_id, booking.id, "new-address@example.com"
+    )
+    service.send_for_appointment.assert_awaited_once_with(
+        guest.session_id, booking.id, "new-address@example.com", resend=False
+    )
 
 
 @pytest.mark.asyncio
@@ -312,7 +363,7 @@ async def test_streaming_affirmative_confirmation_sends_otp_for_exact_pending_ap
     )]
 
     assert events[0]["type"] == "token"
-    assert "sent a verification code" in events[0]["token"].lower()
+    assert "sent a 6-digit code" in events[0]["token"].lower()
     assert "Verify the appointment email address before continuing" not in events[0]["token"]
     assert events[-1]["type"] == "done"
     assert events[-1]["metadata"]["appointment_booking"]["booking_id"] == str(booking.id)
@@ -320,6 +371,97 @@ async def test_streaming_affirmative_confirmation_sends_otp_for_exact_pending_ap
         guest.session_id, booking.id, booking.email, resend=False
     )
     assert orchestrator.session.execute.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_explicit_booking_with_memory_hydrated_details_routes_gate_to_otp(monkeypatch, streaming):
+    conversation_id = uuid.uuid4()
+    booking = SimpleNamespace(
+        id=uuid.uuid4(), conversation_id=conversation_id, status="pending",
+        email="user@example.com", issue="AI strategy",
+    )
+    guest = GuestSession("opaque-session", "session-hash", False)
+    context = SimpleNamespace(
+        conversation_id=str(conversation_id), session_id=guest.session_id,
+        contact_id=None, user_id=None,
+        metadata={},
+        recent_messages=[],
+    )
+    orchestrator = ConversationQAOrchestrator(MagicMock())
+    orchestrator.guest_session_service.resolve = AsyncMock(return_value=guest)
+    orchestrator._load_conversation_context = AsyncMock(return_value=context)
+    orchestrator.context_manager.process_user_turn = AsyncMock(return_value=[])
+    orchestrator.fact_ledger_service.get_facts_for_conversation = AsyncMock(return_value=[])
+    hydrated_details = {"email": booking.email, "issue": booking.issue}
+    orchestrator.user_memory_service.remember_from_message = AsyncMock(return_value=hydrated_details)
+    orchestrator._persist_conversation = AsyncMock()
+
+    no_booking_result = MagicMock()
+    no_booking_result.scalars.return_value.first.return_value = None
+    pending_booking_result = MagicMock()
+    pending_booking_result.scalars.return_value.first.return_value = booking
+    orchestrator.session.execute = AsyncMock(
+        side_effect=[no_booking_result, pending_booking_result]
+    )
+    handle_turn = AsyncMock(return_value=(
+        "Verify the appointment email address before continuing.",
+        {"state": "email_verification_required", "booking_id": str(booking.id)},
+    ))
+    monkeypatch.setattr(AppointmentBookingService, "handle_chat_turn", handle_turn)
+
+    otp_service = MagicMock()
+    otp_service.get_verification_for_appointment = AsyncMock(return_value=None)
+    otp_service.send_for_appointment = AsyncMock()
+    monkeypatch.setattr("app.orchestration.qa_orchestrator.EmailOTPService", lambda _: otp_service)
+
+    request = QARequest(
+        question="I want to book an appointment with Nav",
+        conversation_id=str(conversation_id),
+        session_id=guest.session_id,
+    )
+    if streaming:
+        events = [event async for event in orchestrator.answer_stream(request)]
+        answer = events[-1]["answer"]
+        assert events[0] == {"type": "token", "token": answer}
+        assert events[-1]["type"] == "done"
+    else:
+        response = await orchestrator.answer(request)
+        answer = response.answer
+        assert response.metadata["appointment_booking"]["booking_id"] == str(booking.id)
+
+    assert "sent a 6-digit code" in answer.lower()
+    assert booking.email in answer
+    assert "Verify the appointment email address before continuing" not in answer
+    handle_turn.assert_awaited_once()
+    assert handle_turn.await_args.kwargs["initial_details"]["email"] == booking.email
+    otp_service.send_for_appointment.assert_awaited_once_with(
+        guest.session_id, booking.id, booking.email, resend=False
+    )
+
+
+@pytest.mark.asyncio
+async def test_bare_availability_affirmative_while_otp_pending_reminds_user_to_enter_code(monkeypatch):
+    booking = SimpleNamespace(
+        id=uuid.uuid4(), conversation_id=uuid.uuid4(),
+        email="user@example.com", issue="AI strategy",
+    )
+    orchestrator, request, context, guest = _chat_state(
+        "sure", booking, metadata={"email_verification_pending": True}
+    )
+    service = MagicMock()
+    service.get_verification_for_appointment = AsyncMock(return_value=SimpleNamespace(
+        verified_at=None,
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=3),
+    ))
+    monkeypatch.setattr("app.orchestration.qa_orchestrator.EmailOTPService", lambda _: service)
+
+    response = await orchestrator._handle_chat_email_otp(
+        request, context, guest, QAPipelineMetadata()
+    )
+
+    assert "enter the 6-digit code" in response.answer.lower()
+    service.verify_for_appointment.assert_not_called()
 
 
 @pytest.mark.asyncio

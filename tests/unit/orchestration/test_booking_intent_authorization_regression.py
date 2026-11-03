@@ -19,6 +19,7 @@ Tests cover all 15 scenarios specified in the requirements:
 """
 
 import uuid
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy import select
@@ -400,22 +401,28 @@ async def test_12_availability_not_fetched_before_all_prerequisites_satisfied(db
 
 
 @pytest.mark.asyncio
-async def test_13_all_details_collected_requires_availability_confirmation_with_verified_email(
-    db_session, verify_appointment_email
+async def test_13_email_is_verified_before_availability_and_then_slots_show_directly(
+    db_session, mock_brevo_delivery
 ):
-    """Availability waits for confirmation and a persisted, appointment-bound email verification."""
+    """The email OTP is persisted before availability and phone OTP is not required."""
     orchestrator = ConversationQAOrchestrator(db_session)
     guest_session = await orchestrator.guest_session_service.resolve(None)
 
     # Full details provided with consent (Case E)
     res1 = await orchestrator.answer(QARequest(
-        question="Yes, please book a meeting with Nav to discuss AI governance. My name is Bruce Wayne, email is bruce@wayne.com, company is Wayne Enterprises.",
+        question="Yes, please book a meeting with Nav to discuss AI governance. My name is Bruce Wayne, email is bruce@wayne.com, my company is Wayne Enterprises.",
         session_id=guest_session.session_id
     ))
-    # Asks for phone
-    assert "What phone number can Nav use to reach you?" in res1.answer
+    assert "sent a 6-digit code" in res1.answer
+    verified = await orchestrator.answer(QARequest(
+        question=mock_brevo_delivery.code_for("bruce@wayne.com"),
+        conversation_id=res1.conversation_id,
+        session_id=guest_session.session_id,
+    ))
+    assert "Email verified" in verified.answer
+    assert "What phone number can Nav use to reach you?" in verified.answer
 
-    # Provide phone -> explicit availability confirmation is requested.
+    # Provide phone -> live slots appear directly after persisted verification.
     with patch("app.booking.service.GoogleCalendarProvider.get_timezone", return_value="UTC"), \
          patch("app.booking.service.GoogleCalendarProvider.get_busy_periods", return_value=[]):
         res2 = await orchestrator.answer(QARequest(
@@ -423,27 +430,19 @@ async def test_13_all_details_collected_requires_availability_confirmation_with_
             conversation_id=res1.conversation_id,
             session_id=guest_session.session_id
         ))
-        assert res2.metadata["appointment_booking"]["state"] == "awaiting_availability_confirmation"
-        assert "Would you like me to check" in res2.answer
-
-        await verify_appointment_email(
-            res1.conversation_id, "bruce@wayne.com", guest_session.session_id
-        )
-
-        res3 = await orchestrator.answer(QARequest(
-            question="Okay",
-            conversation_id=res1.conversation_id,
-            session_id=guest_session.session_id
-        ))
-        assert res3.metadata["appointment_booking"]["state"] == "slots_shown"
-        assert "currently available times" in res3.answer.lower()
+        assert res2.metadata["appointment_booking"]["state"] == "slots_shown"
+        assert "Would you like me to check the currently available appointment times now" not in res2.answer
+        assert "currently available times" in res2.answer.lower()
 
 
 @pytest.mark.asyncio
-async def test_unrelated_question_invalidates_pending_availability_confirmation(db_session):
+async def test_unrelated_question_does_not_repeat_availability_after_otp_completion(
+    db_session, mock_brevo_delivery
+):
     orchestrator = ConversationQAOrchestrator(db_session)
     guest_session = await orchestrator.guest_session_service.resolve(None)
     lookup = AsyncMock()
+    lookup.return_value = SimpleNamespace(slots=[], timezone="UTC")
 
     with (
         patch.object(AppointmentBookingService, "get_availability", lookup),
@@ -469,7 +468,15 @@ async def test_unrelated_question_invalidates_pending_availability_confirmation(
             ),
             session_id=guest_session.session_id,
         ))
-        assert start.metadata["appointment_booking"]["state"] == "awaiting_availability_confirmation"
+        assert "sent a 6-digit code" in start.answer
+
+        verified = await orchestrator.answer(QARequest(
+            question=mock_brevo_delivery.code_for("alex@example.com"),
+            conversation_id=start.conversation_id,
+            session_id=guest_session.session_id,
+        ))
+        assert verified.metadata["appointment_booking"]["state"] == "slots_shown"
+        lookup.assert_awaited_once()
 
         unrelated = await orchestrator.answer(QARequest(
             question="What frameworks does Nav use?",
@@ -489,7 +496,7 @@ async def test_unrelated_question_invalidates_pending_availability_confirmation(
             session_id=guest_session.session_id,
         ))
         assert acknowledgement.status == QAStatus.SUCCESS
-        lookup.assert_not_awaited()
+        lookup.assert_awaited_once()
 
 
 

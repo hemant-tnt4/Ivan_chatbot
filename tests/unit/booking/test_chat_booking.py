@@ -111,7 +111,7 @@ def _configure_booking_session(
         id=uuid4(),
         booking_id=booking.id,
         session_hash=hash_session_token(session_id),
-        email=booking.email.lower(),
+        email=(booking.email or "").lower(),
         otp_hash="consumed",
         otp_salt="consumed",
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
@@ -126,7 +126,23 @@ def _configure_booking_session(
             result.scalar_one_or_none.return_value = booking
             result.scalars.return_value.first.return_value = booking
         elif entity is EmailOTPVerificationModel:
-            result.scalar_one_or_none.return_value = verification.id if email_verified else None
+            params = statement.compile().params
+            expected_email = next(
+                (value for key, value in params.items() if key.startswith("email")), None
+            )
+            expected_booking_id = next(
+                (value for key, value in params.items() if key.startswith("booking_id")), None
+            )
+            expected_session_hash = next(
+                (value for key, value in params.items() if key.startswith("session_hash")), None
+            )
+            matches = (
+                email_verified
+                and (expected_email is None or verification.email == expected_email)
+                and (expected_booking_id is None or verification.booking_id == expected_booking_id)
+                and (expected_session_hash is None or verification.session_hash == expected_session_hash)
+            )
+            result.scalar_one_or_none.return_value = verification if matches else None
         else:
             # Includes UserMemoryModel; return no memory row instead of an AppointmentModel.
             result.scalar_one_or_none.return_value = None
@@ -151,6 +167,7 @@ def _configure_booking_session(
     session.execute.side_effect = execute
     session.get.side_effect = get
     session.add = MagicMock()
+    return verification
 
 
 @pytest.mark.asyncio
@@ -458,6 +475,7 @@ async def test_scenario_a_booking_request_with_no_details_explains_requirements_
         _db_result(conversation=conv_obj),
         _db_result(booking=None),
     ]
+    session.get.side_effect = lambda model, _key: conv_obj if model is ConversationModel else None
     session.add = MagicMock()
     service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
 
@@ -507,11 +525,18 @@ async def test_scenario_b_multiple_details_in_one_message():
     conv_id = uuid4()
     session = AsyncMock()
     conv_obj = SimpleNamespace(id=conv_id, session_id="sess-1", owner_session_hash=None, user_id=None, conv_metadata={})
-    session.execute.side_effect = [
-        _db_result(booking=None),
-        _db_result(conversation=conv_obj),
-        _db_result(booking=None),
-    ]
+    def execute(statement, *_args, **_kwargs):
+        entity = statement.column_descriptions[0].get("entity")
+        result = MagicMock()
+        if entity is ConversationModel:
+            result.scalar_one_or_none.return_value = conv_obj
+        result.scalars.return_value.first.return_value = None
+        result.scalars.return_value.all.return_value = []
+        if entity is not ConversationModel:
+            result.scalar_one_or_none.return_value = None
+        return result
+
+    session.execute.side_effect = execute
     session.add = MagicMock()
     service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
 
@@ -521,8 +546,8 @@ async def test_scenario_b_multiple_details_in_one_message():
         "I want to book a meeting with Nav to discuss enterprise architecture. My name is Bruce Wayne, email: bruce@waynecorp.com."
     )
 
-    assert "What is your company or organization called?" in reply
-    assert metadata["state"] == "collecting_details"
+    assert reply == "Verify the appointment email address before continuing."
+    assert metadata["state"] == "email_verification_required"
     assert metadata["missing_fields"] == ["company_name", "phone"]
     saved_booking = session.add.call_args.args[0]
     assert saved_booking.issue == "enterprise architecture"
@@ -620,8 +645,7 @@ def _availability_confirmation_context():
 
 def _service_with_availability_mock(booking):
     session = AsyncMock()
-    session.execute.return_value = _db_result(booking=booking)
-    session.get.return_value = None
+    _configure_booking_session(session, booking)
     service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
     service.get_availability = AsyncMock(
         return_value=SimpleNamespace(slots=[], timezone="UTC")
@@ -665,24 +689,24 @@ async def test_handle_chat_turn_email_request_with_okay_does_not_check_availabil
 
 
 @pytest.mark.asyncio
-async def test_handle_chat_turn_general_explanation_okay_requires_explicit_confirmation():
+async def test_complete_verified_booking_with_affirmative_shows_slots_without_a_second_offer():
     booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
     _, service = _service_with_availability_mock(booking)
 
-    reply, metadata = await service.handle_chat_turn(
+    result = await service.handle_chat_turn(
         booking.conversation_id,
         None,
         "okay",
         confirmation_context={},
     )
 
-    assert metadata["state"] == "awaiting_availability_confirmation"
-    assert "Would you like me to check" in reply
-    service.get_availability.assert_not_awaited()
+    assert result[1]["state"] == "slots_shown"
+    assert "Would you like me to check the currently available appointment times now" not in result[0]
+    service.get_availability.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_ready_for_availability_without_confirmation_context_fails_safe():
+async def test_ready_for_availability_without_confirmation_context_can_show_slots_after_email_verification():
     booking = _booking(state=BookingState.READY_FOR_AVAILABILITY.value)
     _, service = _service_with_availability_mock(booking)
 
@@ -692,10 +716,10 @@ async def test_ready_for_availability_without_confirmation_context_fails_safe():
         "okay",
     )
 
-    assert metadata["state"] == "awaiting_availability_confirmation"
-    assert "Would you like me to check" in reply
-    assert booking.state == BookingState.COLLECTING_DETAILS.value
-    service.get_availability.assert_not_awaited()
+    assert metadata["state"] == "slots_shown"
+    assert "Would you like me to check the currently available appointment times now" not in reply
+    assert booking.state == BookingState.SLOTS_SHOWN.value
+    service.get_availability.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -711,8 +735,8 @@ async def test_handle_chat_turn_detail_correction_precedes_pending_confirmation(
     )
 
     assert booking.email == "new-address@example.com"
-    assert metadata["state"] == "awaiting_availability_confirmation"
-    assert "Would you like me to check" in reply
+    assert metadata["state"] == "email_verification_required"
+    assert "Verify the appointment email" in reply
     service.get_availability.assert_not_awaited()
 
 
@@ -729,7 +753,8 @@ async def test_handle_chat_turn_missing_required_fields_and_okay_does_not_check_
         confirmation_context=_availability_confirmation_context(),
     )
 
-    assert result is None
+    assert result[1]["state"] == "collecting_details"
+    assert "name" in result[0].lower()
     service.get_availability.assert_not_awaited()
 
 
@@ -738,15 +763,14 @@ async def test_handle_chat_turn_maybe_during_pending_confirmation_requests_clari
     booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
     _, service = _service_with_availability_mock(booking)
 
-    reply, metadata = await service.handle_chat_turn(
+    result = await service.handle_chat_turn(
         booking.conversation_id,
         None,
         "maybe",
         confirmation_context=_availability_confirmation_context(),
     )
 
-    assert metadata["state"] == "awaiting_availability_confirmation"
-    assert "Please confirm" in reply
+    assert result is None
     service.get_availability.assert_not_awaited()
 
 
@@ -755,15 +779,14 @@ async def test_handle_chat_turn_not_yet_during_pending_confirmation_does_not_che
     booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
     _, service = _service_with_availability_mock(booking)
 
-    reply, metadata = await service.handle_chat_turn(
+    result = await service.handle_chat_turn(
         booking.conversation_id,
         None,
         "not yet",
         confirmation_context=_availability_confirmation_context(),
     )
 
-    assert metadata["state"] == "awaiting_availability_confirmation"
-    assert "Please confirm" in reply
+    assert result is None
     service.get_availability.assert_not_awaited()
 
 
@@ -813,7 +836,7 @@ async def test_handle_chat_turn_confirmation_preserves_cancel_and_privacy_safegu
 
 
 @pytest.mark.asyncio
-async def test_scenario_e_phone_verification_gate_blocks_availability():
+async def test_scenario_e_verified_email_allows_availability_without_phone_verification():
     """A verified email is sufficient for availability; phone OTP is not implemented."""
     booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
     booking.name = "Diana Prince"
@@ -828,27 +851,18 @@ async def test_scenario_e_phone_verification_gate_blocks_availability():
     service = AppointmentBookingService(session, calendar_provider=calendar)
 
 
-    # Provide phone number -> asks permission to check availability.
+    # Provide phone number -> verified email permits direct availability lookup.
     reply, metadata = await service.handle_chat_turn(
         booking.conversation_id,
         None,
         "+14155552671"
     )
 
-    assert metadata["state"] == "awaiting_availability_confirmation"
-    assert "Would you like me to check" in reply
-    assert metadata.get("phone_verified") is not True
-    assert booking.state == BookingState.COLLECTING_DETAILS.value
-
-    # Only the subsequent affirmative response triggers lookup, without an OTP gate.
-    reply, metadata = await service.handle_chat_turn(
-        booking.conversation_id,
-        None,
-        "okay",
-        confirmation_context=_availability_confirmation_context(),
-    )
-
     assert metadata["state"] == "slots_shown"
+    assert "Would you like me to check the currently available appointment times now" not in reply
+    assert metadata.get("phone_verified") is not True
+    assert booking.state == BookingState.SLOTS_SHOWN.value
+
     assert metadata.get("phone_verified") is not True
     assert booking.state == BookingState.SLOTS_SHOWN.value
     assert "currently available times" in reply.lower()
@@ -882,12 +896,11 @@ async def test_scenario_e_ready_for_availability_fetches_and_shows_slots_without
     calendar = FakeCalendar()
     service = AppointmentBookingService(session, calendar_provider=calendar)
 
-    # Explicit confirmation triggers availability lookup; only persisted email verification is required.
+    # A legacy affirmative can continue the verified booking without phone OTP.
     reply, metadata = await service.handle_chat_turn(
         booking.conversation_id,
         None,
         "okay",
-        confirmation_context=_availability_confirmation_context(),
     )
 
     assert metadata["state"] == "slots_shown"
@@ -926,9 +939,107 @@ async def test_calendar_error_handled_without_misreporting_as_otp():
     )
 
     assert metadata["state"] == "calendar_unavailable"
-    assert "couldn’t check the live calendar" in reply
+    assert "couldn't check the live calendar" in reply
     assert "verification" not in reply.lower()
     assert "otp" not in reply.lower()
+
+
+@pytest.mark.asyncio
+async def test_email_is_verified_early_when_other_booking_fields_are_missing():
+    booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
+    booking.email = None
+    booking.company_name = None
+    booking.phone = None
+    session = AsyncMock()
+    _configure_booking_session(session, booking, email_verified=False)
+    service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
+    service.get_availability = AsyncMock()
+
+    reply, metadata = await service.handle_chat_turn(
+        booking.conversation_id, None, "new@example.com"
+    )
+
+    assert reply == "Verify the appointment email address before continuing."
+    assert booking.email == "new@example.com"
+    assert metadata["state"] == "email_verification_required"
+    assert metadata["missing_fields"] == ["company_name", "phone"]
+    service.get_availability.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_changed_email_invalidates_existing_persisted_verification():
+    booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
+    session = AsyncMock()
+    verification = _configure_booking_session(session, booking)
+    service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
+
+    await service._collect_details(
+        booking,
+        "new-address@example.com",
+        asked_field="company_name",
+    )
+
+    assert booking.email == "new-address@example.com"
+    assert verification.email == "john@example.com"
+    assert verification.verified_at is None
+    assert verification.otp_hash == ""
+    assert verification.expires_at <= datetime.now(timezone.utc)
+
+
+@pytest.mark.asyncio
+async def test_company_name_at_company_prompt_is_not_misread_as_phone():
+    booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
+    booking.company_name = None
+    booking.phone = None
+    session = AsyncMock()
+    _configure_booking_session(session, booking)
+    service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
+
+    reply, metadata = await service.handle_chat_turn(
+        booking.conversation_id, None, "TNT4 Inc"
+    )
+
+    assert booking.company_name == "TNT4 Inc"
+    assert metadata["state"] == "collecting_details"
+    assert "That phone number doesnâ€™t look valid" not in reply
+    assert "What phone number can Nav use" in reply
+
+
+@pytest.mark.asyncio
+async def test_company_like_text_at_email_prompt_gets_email_retry_and_is_not_saved_as_company():
+    booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
+    booking.email = None
+    booking.company_name = None
+    session = AsyncMock()
+    _configure_booking_session(session, booking)
+    service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
+
+    reply, metadata = await service.handle_chat_turn(
+        booking.conversation_id, None, "TNT4 inc"
+    )
+
+    assert booking.company_name is None
+    assert booking.email is None
+    assert reply == AppointmentBookingService.FIELD_RETRY["email"]
+    assert metadata["state"] == "collecting_details"
+
+
+@pytest.mark.asyncio
+async def test_company_like_text_at_phone_prompt_gets_phone_retry_and_is_not_saved_as_phone():
+    booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
+    booking.phone = None
+    session = AsyncMock()
+    _configure_booking_session(session, booking)
+    service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
+
+    reply, metadata = await service.handle_chat_turn(
+        booking.conversation_id, None, "TNT4 Inc"
+    )
+
+    assert booking.phone is None
+    assert booking.company_name == "ABC Corp"
+    assert "doesn't look like a phone number" in reply
+    assert metadata["state"] == "collecting_details"
 
 
 @pytest.mark.asyncio

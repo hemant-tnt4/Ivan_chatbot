@@ -109,7 +109,7 @@ async def test_relevant_unsupported_question_uses_missing_info_fallback_never_hu
 
 
 @pytest.mark.asyncio
-async def test_off_topic_message_during_booking_preserves_active_booking(db_session):
+async def test_off_topic_message_during_booking_preserves_active_booking(db_session, mock_brevo_delivery):
     """4. An off-topic message or joke request during active booking does not cancel or reset the workflow."""
     orchestrator = ConversationQAOrchestrator(db_session)
     guest_session = await orchestrator.guest_session_service.resolve(None)
@@ -155,7 +155,14 @@ async def test_off_topic_message_during_booking_preserves_active_booking(db_sess
         conversation_id=res1.conversation_id,
         session_id=guest_session.session_id
     ))
-    assert "What is your company or organization called?" in res5.answer
+    assert "sent a 6-digit code" in res5.answer
+    res5_verified = await orchestrator.answer(QARequest(
+        question=mock_brevo_delivery.code_for("alice@example.com"),
+        conversation_id=res1.conversation_id,
+        session_id=guest_session.session_id,
+    ))
+    assert "Email verified" in res5_verified.answer
+    assert "What is your company or organization called?" in res5_verified.answer
 
 
 @pytest.mark.asyncio

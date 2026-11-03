@@ -969,6 +969,31 @@ class ConversationQAOrchestrator:
         last_assistant = recent_assistant_texts[-1] if recent_assistant_texts else ""
         return bool(cls.ASSISTANT_BOOKING_PROMPT_PATTERN.search(last_assistant or ""))
 
+    async def _resume_after_email_verified(
+        self,
+        booking: AppointmentModel,
+        conversation_id: str,
+        metadata: dict,
+    ) -> Tuple[str, dict]:
+        """Resume appointment intake only after persisted OTP verification."""
+        metadata["email_verification_pending"] = None
+        metadata["booking_confirmation_state"] = None
+        metadata["pending_appointment_offer"] = None
+        reply, appointment_metadata = await AppointmentBookingService(
+            self.session
+        ).continue_after_verification(
+            booking.id,
+            uuid.UUID(str(conversation_id)),
+        )
+        missing = appointment_metadata.get("missing_fields") or []
+        if missing:
+            metadata["awaiting_booking_slot"] = missing[0]
+        elif appointment_metadata.get("state") == "slots_shown":
+            metadata["awaiting_booking_slot"] = "slot_selection"
+        else:
+            metadata["awaiting_booking_slot"] = None
+        return reply, appointment_metadata
+
     async def _begin_chat_email_verification(
         self,
         booking: AppointmentModel,
@@ -993,18 +1018,12 @@ class ConversationQAOrchestrator:
         metadata["pending_appointment_offer"] = None
         metadata["awaiting_booking_slot"] = "email_verification"
 
+        appointment_metadata = None
         if row is not None and row.verified_at is not None:
-            # Metadata never grants access; if persisted state says verified, ask
-            # for the separate availability consent instead of sending a new OTP.
-            metadata.pop("email_verification_pending", None)
-            metadata["booking_confirmation_state"] = "PENDING_AVAILABILITY_CONFIRMATION"
-            metadata["pending_appointment_offer"] = {
-                "topic": booking.issue or "",
-                "purpose": "availability_confirmation",
-            }
-            metadata["awaiting_booking_slot"] = "availability_confirmation"
-            reply = "Your email is verified. Would you like me to check the currently available appointment times now?"
-            state = "awaiting_availability_confirmation"
+            reply, appointment_metadata = await self._resume_after_email_verified(
+                booking, conversation_context.conversation_id, metadata
+            )
+            state = appointment_metadata.get("state", "email_verified")
         else:
             now = datetime.now(timezone.utc)
             if row is None or row.expires_at <= now:
@@ -1014,14 +1033,20 @@ class ConversationQAOrchestrator:
                     )
                 except EmailOTPError as exc:
                     reply = self._chat_otp_error_message(exc.code)
-                    metadata.pop("email_verification_pending", None)
+                    metadata["email_verification_pending"] = None
                     state = "email_verification_delivery_failed"
                 else:
-                    reply = "I've sent a verification code to the email address on this appointment. Send the six-digit code here when it arrives."
+                    reply = (
+                        f"I've sent a 6-digit code to {booking.email}. Enter it here, "
+                        "or send a different email address if that one is wrong."
+                    )
                     metadata["email_verification_pending"] = True
                     state = "email_verification_pending"
             else:
-                reply = "A verification code has already been sent to the email address on this appointment. Send the six-digit code here when it arrives."
+                reply = (
+                    f"A 6-digit code has already been sent to {booking.email}. Enter it here, "
+                    "or send a different email address if that one is wrong."
+                )
                 metadata["email_verification_pending"] = True
                 state = "email_verification_pending"
 
@@ -1034,6 +1059,7 @@ class ConversationQAOrchestrator:
             pipeline_metadata,
             state,
             booking_id=booking.id,
+            appointment_metadata=appointment_metadata,
         )
 
     async def _handle_chat_email_otp(
@@ -1091,6 +1117,7 @@ class ConversationQAOrchestrator:
         if availability_ack_while_verifying and verification is not None and verification.verified_at is not None:
             return None
 
+        appointment_metadata = None
         if not is_pending_verification:
             # An explicit OTP/resend command with no bound record is handled safely.
             # A bare six-digit message remains ordinary chat unless persisted state
@@ -1100,15 +1127,10 @@ class ConversationQAOrchestrator:
                 return None
 
             if verification is not None and verification.verified_at is not None and booking is not None:
-                reply = "Your appointment email is already verified. Would you like me to check the currently available appointment times now?"
-                metadata.pop("email_verification_pending", None)
-                metadata["booking_confirmation_state"] = "PENDING_AVAILABILITY_CONFIRMATION"
-                metadata["pending_appointment_offer"] = {
-                    "topic": booking.issue or "",
-                    "purpose": "availability_confirmation",
-                }
-                metadata["awaiting_booking_slot"] = "availability_confirmation"
-                state = "awaiting_availability_confirmation"
+                reply, appointment_metadata = await self._resume_after_email_verified(
+                    booking, conversation_id, metadata
+                )
+                state = appointment_metadata.get("state", "email_verified")
             elif resend_requested and booking is not None and booking.email:
                 try:
                     await EmailOTPService(self.session).send_for_appointment(
@@ -1117,7 +1139,10 @@ class ConversationQAOrchestrator:
                 except EmailOTPError as exc:
                     reply = self._chat_otp_error_message(exc.code)
                 else:
-                    reply = "I've sent a verification code to the email address on this appointment. Send the six-digit code here when it arrives."
+                    reply = (
+                        f"I've sent a new 6-digit code to {booking.email}. Enter it here, "
+                        "or send a different email address if that one is wrong."
+                    )
                     metadata["email_verification_pending"] = True
                 state = "email_verification_pending"
             else:
@@ -1129,13 +1154,19 @@ class ConversationQAOrchestrator:
             return await self._persist_chat_otp_reply(
                 conversation_id, "[email verification action redacted]", reply,
                 conversation_context, metadata, pipeline_metadata, state,
+                booking_id=booking.id if booking is not None else None,
+                appointment_metadata=appointment_metadata,
             )
 
         if code is None and not resend_requested:
-            reply = "Please enter the six-digit verification code sent to the email address on this appointment, or ask me to resend it."
+            reply = (
+                f"Please enter the 6-digit code sent to {booking.email}, or send a different "
+                "email address if that one is wrong. You can also ask me to resend the code."
+            )
             return await self._persist_chat_otp_reply(
                 conversation_id, "[email verification reminder]", reply,
                 conversation_context, metadata, pipeline_metadata, "email_verification_pending",
+                booking_id=booking.id,
             )
 
         if resend_requested:
@@ -1145,20 +1176,27 @@ class ConversationQAOrchestrator:
                 )
             except EmailOTPError as exc:
                 reply = self._chat_otp_error_message(exc.code)
-                metadata.pop("email_verification_pending", None)
             else:
-                reply = "I've sent a new verification code to the email address on this appointment. Send it here when it arrives."
+                reply = (
+                    f"I've sent a new 6-digit code to {booking.email}. Enter it here, "
+                    "or send a different email address if that one is wrong."
+                )
                 metadata["email_verification_pending"] = True
             return await self._persist_chat_otp_reply(
                 conversation_id, "[email verification resend requested]", reply,
                 conversation_context, metadata, pipeline_metadata, "email_verification_pending",
+                booking_id=booking.id,
             )
 
         if code is None:
-            reply = "Please send the six-digit verification code from your email, or ask me to resend it."
+            reply = (
+                f"Please enter the 6-digit code sent to {booking.email}, or send a different "
+                "email address if that one is wrong. You can also ask me to resend the code."
+            )
             return await self._persist_chat_otp_reply(
                 conversation_id, "[email verification prompt]", reply,
                 conversation_context, metadata, pipeline_metadata, "email_verification_pending",
+                booking_id=booking.id,
             )
 
         try:
@@ -1171,21 +1209,20 @@ class ConversationQAOrchestrator:
             return await self._persist_chat_otp_reply(
                 conversation_id, "[email verification code submitted]", reply,
                 conversation_context, metadata, pipeline_metadata, "email_verification_pending",
+                booking_id=booking.id,
             )
 
-        # The service persisted verification for this exact booking/session/email.
-        # Require a fresh, separate confirmation before any calendar lookup.
-        metadata.pop("email_verification_pending", None)
-        metadata["booking_confirmation_state"] = "PENDING_AVAILABILITY_CONFIRMATION"
-        metadata["pending_appointment_offer"] = {
-            "topic": booking.issue or "",
-            "purpose": "availability_confirmation",
-        }
-        metadata["awaiting_booking_slot"] = "availability_confirmation"
-        reply = "Your email is verified. Would you like me to check the currently available appointment times now?"
+        # Verification is persisted for the exact booking/session/email.
+        # Resume the next field, or show slots once all fields are complete.
+        reply, appointment_metadata = await self._resume_after_email_verified(
+            booking, conversation_id, metadata
+        )
         return await self._persist_chat_otp_reply(
             conversation_id, "[email verification code submitted]", reply,
-            conversation_context, metadata, pipeline_metadata, "awaiting_availability_confirmation",
+            conversation_context, metadata, pipeline_metadata,
+            appointment_metadata.get("state", "email_verified"),
+            booking_id=booking.id,
+            appointment_metadata=appointment_metadata,
         )
 
     @staticmethod
@@ -1306,6 +1343,33 @@ class ConversationQAOrchestrator:
             "email_verification_unavailable",
         )
 
+    async def _gate_response_if_needed(
+        self,
+        answer: str,
+        appointment_metadata: dict,
+        request: QARequest,
+        conversation_context,
+        guest_session: GuestSession,
+        conv_metadata: dict,
+        pipeline_metadata: QAPipelineMetadata,
+        request_id: str,
+        fallback_booking: Optional[AppointmentModel],
+    ) -> Optional[QAResponse]:
+        """Convert the service's email authorization gate into the chat OTP flow."""
+        if not self._is_email_verification_gate_result(answer, appointment_metadata):
+            return None
+        response = await self._begin_chat_email_verification_for_gate(
+            appointment_metadata,
+            request,
+            conversation_context,
+            guest_session,
+            conv_metadata,
+            pipeline_metadata,
+            fallback_booking=fallback_booking,
+        )
+        response.request_id = request_id
+        return response
+
     async def _persist_chat_otp_reply(
         self,
         conversation_id: Optional[str],
@@ -1316,10 +1380,15 @@ class ConversationQAOrchestrator:
         pipeline_metadata: QAPipelineMetadata,
         booking_state: str,
         booking_id: Optional[uuid.UUID] = None,
+        appointment_metadata: Optional[dict] = None,
     ) -> QAResponse:
         pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
         pipeline_metadata.routing_decision = {"workflow": "chat_email_otp", "deterministic": True}
         pipeline_metadata.evidence_count = 0
+        appointment_response = dict(appointment_metadata or {})
+        appointment_response.setdefault("state", booking_state)
+        if booking_id is not None:
+            appointment_response.setdefault("booking_id", str(booking_id))
         response = QAResponse(
             answer=reply,
             status=QAStatus.SUCCESS,
@@ -1327,10 +1396,7 @@ class ConversationQAOrchestrator:
             session_id=getattr(conversation_context, "session_id", None),
             metadata={
                 "pipeline_metadata": pipeline_metadata.model_dump(),
-                "appointment_booking": {
-                    "state": booking_state,
-                    **({"booking_id": str(booking_id)} if booking_id else {}),
-                },
+                "appointment_booking": appointment_response,
             },
         )
         if conversation_id:
@@ -2139,6 +2205,13 @@ class ConversationQAOrchestrator:
                     )
                     if booking_turn is not None:
                         answer, appointment_metadata = booking_turn
+                        otp_response = await self._gate_response_if_needed(
+                            answer, appointment_metadata, request, conversation_context,
+                            guest_session, conv_metadata, pipeline_metadata, request_id,
+                            fallback_booking=existing_booking,
+                        )
+                        if otp_response is not None:
+                            return otp_response
                         if appointment_metadata.get("phone_verified"):
                             conv_metadata["phone_verified"] = True
                         pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
@@ -2194,6 +2267,13 @@ class ConversationQAOrchestrator:
                 )
                 if booking_turn is not None:
                     answer, appointment_metadata = booking_turn
+                    otp_response = await self._gate_response_if_needed(
+                        answer, appointment_metadata, request, conversation_context,
+                        guest_session, conv_metadata, pipeline_metadata, request_id,
+                        fallback_booking=active_booking or existing_booking,
+                    )
+                    if otp_response is not None:
+                        return otp_response
                     conv_metadata.pop("booking_confirmation_state", None)
                     conv_metadata.pop("pending_appointment_offer", None)
                     if appointment_metadata.get("state") in ("cancelled", "cancelled_privacy_refusal"):
@@ -2277,6 +2357,13 @@ class ConversationQAOrchestrator:
                 )
                 if booking_turn is not None:
                     answer, appointment_metadata = booking_turn
+                    otp_response = await self._gate_response_if_needed(
+                        answer, appointment_metadata, request, conversation_context,
+                        guest_session, conv_metadata, pipeline_metadata, request_id,
+                        fallback_booking=active_booking or existing_booking,
+                    )
+                    if otp_response is not None:
+                        return otp_response
                     if appointment_metadata.get("normalized_meeting_reason"):
                         conv_metadata["normalized_meeting_reason"] = appointment_metadata["normalized_meeting_reason"]
                     if appointment_metadata.get("phone_verified"):
@@ -2631,6 +2718,18 @@ class ConversationQAOrchestrator:
                 ).strip()
 
                 if booking_turn is not None:
+                    booking_answer, booking_metadata = booking_turn
+                    otp_response = await self._gate_response_if_needed(
+                        booking_answer, booking_metadata, request, conversation_context,
+                        guest_session, conv_metadata, pipeline_metadata, request_id,
+                        fallback_booking=active_booking or existing_booking,
+                    )
+                    if otp_response is not None:
+                        if clean_info_answer:
+                            otp_response.answer = f"{clean_info_answer}\n\n{otp_response.answer}"
+                        return otp_response
+
+                if booking_turn is not None:
                     booking_answer, appointment_metadata = booking_turn
                     if appointment_metadata.get("phone_verified"):
                         conv_metadata["phone_verified"] = True
@@ -2770,6 +2869,13 @@ class ConversationQAOrchestrator:
                     )
                     if booking_turn is not None:
                         answer, appointment_metadata = booking_turn
+                        otp_response = await self._gate_response_if_needed(
+                            answer, appointment_metadata, request, conversation_context,
+                            guest_session, conv_metadata, pipeline_metadata, request_id,
+                            fallback_booking=active_booking,
+                        )
+                        if otp_response is not None:
+                            return otp_response
                         if appointment_metadata.get("phone_verified"):
                             conv_metadata["phone_verified"] = True
                         pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
@@ -4412,6 +4518,23 @@ class ConversationQAOrchestrator:
                     )
                     if booking_turn is not None:
                         answer, appointment_metadata = booking_turn
+                        otp_response = await self._gate_response_if_needed(
+                            answer, appointment_metadata, request, conversation_context,
+                            guest_session, conv_metadata, pipeline_metadata, request_id,
+                            fallback_booking=existing_booking,
+                        )
+                        if otp_response is not None:
+                            yield {"type": "token", "token": otp_response.answer}
+                            yield {
+                                "type": "done",
+                                "answer": otp_response.answer,
+                                "status": otp_response.status.value,
+                                "conversation_id": otp_response.conversation_id,
+                                "session_id": otp_response.session_id,
+                                "request_id": otp_response.request_id,
+                                "metadata": otp_response.metadata,
+                            }
+                            return
                         if appointment_metadata.get("phone_verified"):
                             conv_metadata["phone_verified"] = True
                         conv_metadata["unresolved_topic_state"] = {}
@@ -4463,6 +4586,23 @@ class ConversationQAOrchestrator:
                 )
                 if booking_turn is not None:
                     answer, appointment_metadata = booking_turn
+                    otp_response = await self._gate_response_if_needed(
+                        answer, appointment_metadata, request, conversation_context,
+                        guest_session, conv_metadata, pipeline_metadata, request_id,
+                        fallback_booking=active_booking or existing_booking,
+                    )
+                    if otp_response is not None:
+                        yield {"type": "token", "token": otp_response.answer}
+                        yield {
+                            "type": "done",
+                            "answer": otp_response.answer,
+                            "status": otp_response.status.value,
+                            "conversation_id": otp_response.conversation_id,
+                            "session_id": otp_response.session_id,
+                            "request_id": otp_response.request_id,
+                            "metadata": otp_response.metadata,
+                        }
+                        return
                     conv_metadata.pop("booking_confirmation_state", None)
                     conv_metadata.pop("pending_appointment_offer", None)
                     conv_metadata["booking_confirmation_state"] = None
@@ -4520,6 +4660,23 @@ class ConversationQAOrchestrator:
                 )
                 if booking_turn is not None:
                     answer, appointment_metadata = booking_turn
+                    otp_response = await self._gate_response_if_needed(
+                        answer, appointment_metadata, request, conversation_context,
+                        guest_session, conv_metadata, pipeline_metadata, request_id,
+                        fallback_booking=active_booking or existing_booking,
+                    )
+                    if otp_response is not None:
+                        yield {"type": "token", "token": otp_response.answer}
+                        yield {
+                            "type": "done",
+                            "answer": otp_response.answer,
+                            "status": otp_response.status.value,
+                            "conversation_id": otp_response.conversation_id,
+                            "session_id": otp_response.session_id,
+                            "request_id": otp_response.request_id,
+                            "metadata": otp_response.metadata,
+                        }
+                        return
                     if appointment_metadata.get("normalized_meeting_reason"):
                         conv_metadata["normalized_meeting_reason"] = appointment_metadata["normalized_meeting_reason"]
                     if appointment_metadata.get("phone_verified"):
@@ -4846,6 +5003,28 @@ class ConversationQAOrchestrator:
                 ).strip()
 
                 if booking_turn is not None:
+                    booking_answer, booking_metadata = booking_turn
+                    otp_response = await self._gate_response_if_needed(
+                        booking_answer, booking_metadata, request, conversation_context,
+                        guest_session, conv_metadata, pipeline_metadata, request_id,
+                        fallback_booking=active_booking or existing_booking,
+                    )
+                    if otp_response is not None:
+                        if clean_info_answer:
+                            otp_response.answer = f"{clean_info_answer}\n\n{otp_response.answer}"
+                        yield {"type": "token", "token": otp_response.answer}
+                        yield {
+                            "type": "done",
+                            "answer": otp_response.answer,
+                            "status": otp_response.status.value,
+                            "conversation_id": otp_response.conversation_id,
+                            "session_id": otp_response.session_id,
+                            "request_id": otp_response.request_id,
+                            "metadata": otp_response.metadata,
+                        }
+                        return
+
+                if booking_turn is not None:
                     booking_answer, appointment_metadata = booking_turn
                     if appointment_metadata.get("phone_verified"):
                         conv_metadata["phone_verified"] = True
@@ -4975,6 +5154,23 @@ class ConversationQAOrchestrator:
                     )
                     if booking_turn is not None:
                         answer, appointment_metadata = booking_turn
+                        otp_response = await self._gate_response_if_needed(
+                            answer, appointment_metadata, request, conversation_context,
+                            guest_session, conv_metadata, pipeline_metadata, request_id,
+                            fallback_booking=active_booking,
+                        )
+                        if otp_response is not None:
+                            yield {"type": "token", "token": otp_response.answer}
+                            yield {
+                                "type": "done",
+                                "answer": otp_response.answer,
+                                "status": otp_response.status.value,
+                                "conversation_id": otp_response.conversation_id,
+                                "session_id": otp_response.session_id,
+                                "request_id": otp_response.request_id,
+                                "metadata": otp_response.metadata,
+                            }
+                            return
                         if appointment_metadata.get("phone_verified"):
                             conv_metadata["phone_verified"] = True
                         conv_metadata["unresolved_topic_state"] = {}
@@ -5017,6 +5213,23 @@ class ConversationQAOrchestrator:
                         )
                         if booking_turn is not None:
                             answer, appointment_metadata = booking_turn
+                            otp_response = await self._gate_response_if_needed(
+                                answer, appointment_metadata, request, conversation_context,
+                                guest_session, conv_metadata, pipeline_metadata, request_id,
+                                fallback_booking=active_booking or existing_booking,
+                            )
+                            if otp_response is not None:
+                                yield {"type": "token", "token": otp_response.answer}
+                                yield {
+                                    "type": "done",
+                                    "answer": otp_response.answer,
+                                    "status": otp_response.status.value,
+                                    "conversation_id": otp_response.conversation_id,
+                                    "session_id": otp_response.session_id,
+                                    "request_id": otp_response.request_id,
+                                    "metadata": otp_response.metadata,
+                                }
+                                return
                             if appointment_metadata.get("phone_verified"):
                                 conv_metadata["phone_verified"] = True
                             conv_metadata["unresolved_topic_state"] = {}

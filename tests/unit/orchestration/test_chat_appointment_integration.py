@@ -375,7 +375,7 @@ async def test_slots_shown_cancel_and_invalid_slot(db_session):
 
 @pytest.mark.asyncio
 async def test_booking_detail_collection_does_not_skip_company_name_and_maps_issue_correctly(
-    db_session, verify_appointment_email
+    db_session, mock_brevo_delivery
 ):
     """Verify that initial meeting reason is stored in issue, company name is not skipped, and all 5 fields are collected."""
     from app.booking.calendar import GoogleCalendarProvider
@@ -405,11 +405,19 @@ async def test_booking_detail_collection_does_not_skip_company_name_and_maps_iss
     assert resp2.status == QAStatus.SUCCESS
     assert "email" in resp2.answer.lower()
 
-    # Turn 3: Provide Email -> Progresses to Company
+    # Turn 3: Provide Email -> OTP is sent before collecting the remaining fields
     req3 = QARequest(conversation_id=conv_id, session_id=sess_id, question="alice@acme.com")
     resp3 = await orchestrator.answer(req3)
     assert resp3.status == QAStatus.SUCCESS
-    assert "company" in resp3.answer.lower() or "organization" in resp3.answer.lower()
+    assert "sent a 6-digit code" in resp3.answer
+
+    resp3_verified = await orchestrator.answer(QARequest(
+        conversation_id=conv_id,
+        session_id=sess_id,
+        question=mock_brevo_delivery.code_for("alice@acme.com"),
+    ))
+    assert "Email verified" in resp3_verified.answer
+    assert "company" in resp3_verified.answer.lower() or "organization" in resp3_verified.answer.lower()
 
     # Turn 4: Provide Company Name -> Progresses to Phone
     req4 = QARequest(conversation_id=conv_id, session_id=sess_id, question="Acme Corporation")
@@ -417,23 +425,14 @@ async def test_booking_detail_collection_does_not_skip_company_name_and_maps_iss
     assert resp4.status == QAStatus.SUCCESS
     assert "phone" in resp4.answer.lower()
 
-    # Turn 5: Provide Phone -> request explicit permission to check availability.
+    # Turn 5: Provide Phone -> slots are fetched directly.
     with patch("app.booking.service.GoogleCalendarProvider.get_timezone", return_value="UTC"), \
          patch("app.booking.service.GoogleCalendarProvider.get_busy_periods", return_value=[]):
         req5 = QARequest(conversation_id=conv_id, session_id=sess_id, question="+12025550199")
         resp5 = await orchestrator.answer(req5)
         assert resp5.status == QAStatus.SUCCESS
-        assert resp5.metadata["appointment_booking"]["state"] == "awaiting_availability_confirmation"
-
-        await verify_appointment_email(conv_id, "alice@acme.com", sess_id)
-
-        resp6 = await orchestrator.answer(QARequest(
-            conversation_id=conv_id,
-            session_id=sess_id,
-            question="Okay",
-        ))
-        assert resp6.metadata["appointment_booking"]["state"] == "slots_shown"
-
+        assert resp5.metadata["appointment_booking"]["state"] == "slots_shown"
+        assert "currently available times" in resp5.answer.lower()
 
     # Verify final booking state in database
     await db_session.refresh(booking)
@@ -533,9 +532,9 @@ async def test_booking_intake_privacy_refusal_cancels_and_provides_direct_email(
     """User starts booking flow and refuses personal details -> cancelled gracefully with direct email."""
     orchestrator = ConversationQAOrchestrator(db_session)
 
-    # Turn 1: User wants to connect with nav (new conversation)
+    # Turn 1: User wants to connect with Nav and gives a clear meeting reason.
     resp1 = await orchestrator.answer(QARequest(
-        question="I want to connect with nav"
+        question="I want to connect with nav to discuss AI adoption in my organization"
     ))
     assert resp1.status == QAStatus.SUCCESS
     assert "book an appointment" in resp1.answer.lower()
@@ -582,7 +581,7 @@ async def test_booking_intake_privacy_refusal_cancels_and_provides_direct_email(
 
 
 @pytest.mark.asyncio
-async def test_call_nav_collects_context_before_personal_details(db_session, verify_appointment_email):
+async def test_call_nav_collects_context_before_personal_details(db_session, mock_brevo_delivery):
     """When a user asks to call nav with no prior context, the bot confirms booking,
 
     then collects the context/reason ('What would you like to discuss with Nav?') first
@@ -638,7 +637,15 @@ async def test_call_nav_collects_context_before_personal_details(db_session, ver
         question="hsah5116@gmail.com"
     ))
     assert resp5.status == QAStatus.SUCCESS
-    assert "What is your company or organization called?" in resp5.answer
+    assert "sent a 6-digit code" in resp5.answer
+
+    resp5_verified = await orchestrator.answer(QARequest(
+        conversation_id=conv_id,
+        session_id=sess_id,
+        question=mock_brevo_delivery.code_for("hsah5116@gmail.com"),
+    ))
+    assert "Email verified" in resp5_verified.answer
+    assert "What is your company or organization called?" in resp5_verified.answer
 
     # Turn 6: User provides company
     resp6 = await orchestrator.answer(QARequest(
@@ -649,7 +656,7 @@ async def test_call_nav_collects_context_before_personal_details(db_session, ver
     assert resp6.status == QAStatus.SUCCESS
     assert "What phone number can Nav use to reach you?" in resp6.answer
 
-    # Turn 7: User provides phone -> asks before checking availability.
+    # Turn 7: User provides phone -> slots are shown directly.
     with patch("app.booking.service.GoogleCalendarProvider.get_timezone", return_value="UTC"), \
          patch("app.booking.service.GoogleCalendarProvider.get_busy_periods", return_value=[]):
         resp7 = await orchestrator.answer(QARequest(
@@ -658,20 +665,13 @@ async def test_call_nav_collects_context_before_personal_details(db_session, ver
             question="+916294031626"
         ))
         assert resp7.status == QAStatus.SUCCESS
-        assert resp7.metadata["appointment_booking"]["state"] == "awaiting_availability_confirmation"
-        await verify_appointment_email(conv_id, "hsah5116@gmail.com", sess_id)
-        resp8 = await orchestrator.answer(QARequest(
-            conversation_id=conv_id,
-            session_id=sess_id,
-            question="Okay",
-        ))
-        assert resp8.metadata["appointment_booking"]["state"] == "slots_shown"
+        assert resp7.metadata["appointment_booking"]["state"] == "slots_shown"
         assert "verify your mobile number" not in resp7.answer.lower()
-        assert "currently available times" in resp8.answer.lower()
+        assert "currently available times" in resp7.answer.lower()
 
 
 @pytest.mark.asyncio
-async def test_natural_contact_phrasings_and_answer_retention(db_session, verify_appointment_email):
+async def test_natural_contact_phrasings_and_answer_retention(db_session, mock_brevo_delivery):
     """Test natural language contact requests (call the nav, speak to him, get on a call),
 
     capturing the user's answer across turns as the meeting topic, and advancing without repeating questions.
@@ -712,14 +712,22 @@ async def test_natural_contact_phrasings_and_answer_retention(db_session, verify
     assert resp3.status == QAStatus.SUCCESS
     assert "What email address should I use for the calendar invitation?" in resp3.answer
 
-    # 4. User provides Email -> advances to Company
+    # 4. User provides Email -> verifies it before continuing intake
     resp4 = await orchestrator.answer(QARequest(
         conversation_id=conv_id,
         session_id=sess_id,
         question="vijay@example.com"
     ))
     assert resp4.status == QAStatus.SUCCESS
-    assert "What is your company or organization called?" in resp4.answer
+    assert "sent a 6-digit code" in resp4.answer
+
+    resp4_verified = await orchestrator.answer(QARequest(
+        conversation_id=conv_id,
+        session_id=sess_id,
+        question=mock_brevo_delivery.code_for("vijay@example.com"),
+    ))
+    assert "Email verified" in resp4_verified.answer
+    assert "What is your company or organization called?" in resp4_verified.answer
 
     # 5. User provides Company -> advances to Phone
     resp5 = await orchestrator.answer(QARequest(
@@ -730,7 +738,7 @@ async def test_natural_contact_phrasings_and_answer_retention(db_session, verify
     assert resp5.status == QAStatus.SUCCESS
     assert "What phone number can Nav use to reach you?" in resp5.answer
 
-    # 6. User provides Phone -> asks before checking availability.
+    # 6. User provides Phone -> slots appear without another availability prompt.
     with patch("app.booking.service.GoogleCalendarProvider.get_timezone", return_value="UTC"), \
          patch("app.booking.service.GoogleCalendarProvider.get_busy_periods", return_value=[]):
         resp6 = await orchestrator.answer(QARequest(
@@ -739,15 +747,9 @@ async def test_natural_contact_phrasings_and_answer_retention(db_session, verify
             question="+14155552671"
         ))
         assert resp6.status == QAStatus.SUCCESS
-        assert resp6.metadata["appointment_booking"]["state"] == "awaiting_availability_confirmation"
-        await verify_appointment_email(conv_id, "vijay@example.com", sess_id)
-        resp7 = await orchestrator.answer(QARequest(
-            conversation_id=conv_id,
-            session_id=sess_id,
-            question="Okay",
-        ))
-        assert resp7.metadata["appointment_booking"]["state"] == "slots_shown"
-        assert "currently available times" in resp7.answer.lower()
+        assert resp6.metadata["appointment_booking"]["state"] == "slots_shown"
+        assert "currently available times" in resp6.answer.lower()
+        assert "Would you like me to check the currently available appointment times now" not in resp6.answer
         assert "verify your mobile number" not in resp6.answer.lower()
 
 

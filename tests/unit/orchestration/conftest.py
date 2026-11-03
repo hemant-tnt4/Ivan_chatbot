@@ -12,18 +12,26 @@ are strictly excluded and continue to use the real PostgreSQL engine and session
 """
 
 from datetime import datetime, timedelta, timezone
+import re
 import uuid
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.conversation.guest_sessions import GuestSession, GuestSessionService
+from app.conversation.guest_sessions import (
+    GuestSession,
+    GuestSessionService,
+    hash_session_token,
+)
 from app.conversation.schemas import ConversationContext, Message, MessageRole
 from app.conversation.service import ConversationContextService
 from app.conversation.user_memory import UserMemoryService
 from app.db.models import AppointmentModel, ConversationModel, EmailOTPVerificationModel
+from app.db.models import GuestSessionModel
+from app.booking.email_provider import BrevoEmailProvider
 from app.orchestration.qa_orchestrator import ConversationQAOrchestrator
 
 
@@ -116,7 +124,7 @@ class InMemoryGuestSessionService:
 
     async def resolve(self, session_id=None, **kwargs):
         sid = session_id or str(uuid.uuid4())
-        thash = self.sessions.setdefault(sid, "a" * 64)
+        thash = self.sessions.setdefault(sid, hash_session_token(sid))
         return GuestSession(session_id=sid, token_hash=thash, was_reissued=False)
 
 
@@ -176,7 +184,19 @@ class MockDatabaseSession:
 
     async def get(self, entity_cls, ident, **kwargs):
         if entity_cls is ConversationModel or getattr(entity_cls, "__name__", "") == "ConversationModel":
-            return MagicMock(id=ident, session_id="test_sess")
+            conversation = self.conv_svc.conversations.get(str(ident), {})
+            return SimpleNamespace(
+                id=ident,
+                session_id=conversation.get("session_id", "test_sess"),
+                owner_session_hash=conversation.get("owner_session_hash"),
+                user_id=conversation.get("user_id"),
+                metadata=dict(conversation.get("metadata") or {}),
+            )
+        if entity_cls is GuestSessionModel or getattr(entity_cls, "__name__", "") == "GuestSessionModel":
+            return SimpleNamespace(
+                token_hash=ident,
+                expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+            )
         if entity_cls is AppointmentModel or getattr(entity_cls, "__name__", "") == "AppointmentModel":
             for b_list in self.appointments.values():
                 for b in b_list:
@@ -194,16 +214,19 @@ class MockDatabaseSession:
             params = statement.compile().params
             booking_id = next((v for k, v in params.items() if k.startswith("booking_id")), None)
             email = next((v for k, v in params.items() if k.startswith("email")), None)
+            session_hash = next((v for k, v in params.items() if k.startswith("session_hash")), None)
             matches = [
                 row for row in self.email_verifications
-                if row.booking_id == booking_id
-                and row.email == email
-                and row.verified_at is not None
+                if (booking_id is None or row.booking_id == booking_id)
+                and (email is None or row.email == email)
+                and (session_hash is None or row.session_hash == session_hash)
+                and ("verified_at is not null" not in stmt_str or row.verified_at is not None)
             ]
-            res.scalar_one_or_none.return_value = matches[0].id if matches else None
+            res.scalar_one_or_none.return_value = matches[0] if matches else None
             return res
 
         if "appointments" in stmt_str:
+            params = statement.compile().params
             all_b = []
             for b_list in self.appointments.values():
                 all_b.extend(b_list)
@@ -215,6 +238,23 @@ class MockDatabaseSession:
                 filtered = [b for b in all_b if getattr(b, "status", None) in ("pending", "confirmed")]
             else:
                 filtered = all_b
+            booking_id = next((v for k, v in params.items() if k.startswith("id")), None)
+            conversation_id = next((v for k, v in params.items() if k.startswith("conversation_id")), None)
+            email = next((v for k, v in params.items() if k.startswith("email")), None)
+            if booking_id is not None and "appointments.id !=" in stmt_str:
+                filtered = [b for b in filtered if b.id != booking_id]
+            elif booking_id is not None and "appointments.id =" in stmt_str:
+                filtered = [b for b in filtered if b.id == booking_id]
+            if conversation_id is not None:
+                filtered = [b for b in filtered if b.conversation_id == conversation_id]
+            if email is not None:
+                filtered = [b for b in filtered if (b.email or "").lower() == email.lower()]
+            session_hash = next((v for k, v in params.items() if k.startswith("owner_session_hash")), None)
+            if session_hash is not None:
+                filtered = [
+                    b for b in filtered
+                    if self.conv_svc.conversations.get(str(b.conversation_id), {}).get("owner_session_hash") == session_hash
+                ]
             res.scalars.return_value.first.return_value = filtered[-1] if filtered else None
             res.scalars.return_value.all.return_value = filtered
             res.scalar_one_or_none.return_value = filtered[-1] if filtered else None
@@ -313,6 +353,31 @@ async def db_session(request, real_database_engine, monkeypatch):
     monkeypatch.setattr(UserMemoryService, "__init__", patched_mem_init)
 
     yield session
+
+
+@pytest.fixture
+def mock_brevo_delivery(monkeypatch):
+    """Accept OTP mail without network access and retain codes for chat-flow tests."""
+    deliveries = []
+
+    async def send_transactional_email(_provider, recipient_email, subject, html_content):
+        codes = re.findall(r"<p[^>]*>\s*(\d{6})\s*</p>", html_content)
+        assert len(codes) == 1, "Expected the template to contain one six-digit OTP"
+        deliveries.append({"email": recipient_email, "subject": subject, "otp": codes[0]})
+        return True
+
+    monkeypatch.setattr(
+        BrevoEmailProvider,
+        "send_transactional_email",
+        send_transactional_email,
+    )
+
+    def code_for(email):
+        matching = [item["otp"] for item in deliveries if item["email"] == email]
+        assert matching, f"No mocked OTP email was sent to {email}"
+        return matching[-1]
+
+    return SimpleNamespace(deliveries=deliveries, code_for=code_for)
 
 
 @pytest.fixture

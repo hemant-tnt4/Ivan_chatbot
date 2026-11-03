@@ -196,7 +196,7 @@ async def test_new_business_question_after_cancellation_does_not_restart_booking
 
 
 @pytest.mark.asyncio
-async def test_privacy_refusal_at_phone_stage_does_not_reactivate(db_session):
+async def test_privacy_refusal_at_phone_stage_does_not_reactivate(db_session, mock_brevo_delivery):
     """Scenario 4: Privacy refusal at phone stage cancels and does not reactivate on business query."""
     orchestrator = ConversationQAOrchestrator(db_session)
     session_res = await orchestrator.guest_session_service.resolve(None)
@@ -215,6 +215,13 @@ async def test_privacy_refusal_at_phone_stage_does_not_reactivate(db_session):
     r3 = await orchestrator.answer(QARequest(conversation_id=conv_id, session_id=sess_id, question="Alice Smith"))
     # 4. Email
     r4 = await orchestrator.answer(QARequest(conversation_id=conv_id, session_id=sess_id, question="alice@example.com"))
+    assert "sent a 6-digit code" in r4.answer
+    r4_verified = await orchestrator.answer(QARequest(
+        conversation_id=conv_id,
+        session_id=sess_id,
+        question=mock_brevo_delivery.code_for("alice@example.com"),
+    ))
+    assert "Email verified" in r4_verified.answer
     # 5. Company
     r5 = await orchestrator.answer(QARequest(conversation_id=conv_id, session_id=sess_id, question="Acme Inc"))
     assert "phone" in r5.answer.lower()
