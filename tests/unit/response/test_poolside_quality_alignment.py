@@ -381,7 +381,7 @@ def test_who_is_nav_suppresses_linkhub():
         "- Website: [navthethi.com](https://www.navthethi.com/)\n"
         "- YouTube: [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow)\n"
         "- Link Hub: [go.navthethi.com](https://go.navthethi.com/)\n"
-        "- LinkedIn: [Nav Thethi on LinkedIn](https://www.linkedin.com/in/navthethi/)"
+        "- LinkedIn: [ LinkedIn](https://www.linkedin.com/in/navthethi/)"
     )
 
     # When question is "who is nav"

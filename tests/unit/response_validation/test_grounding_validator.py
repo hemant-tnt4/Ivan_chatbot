@@ -705,6 +705,200 @@ def test_grounding_validator_trailer_url_5scflmpbbpq_rejected(
     assert len(valid_result.violations) == 0
 
 
+def _build_gary_lyng_evidence():
+    return [
+        RetrievedEvidence(
+            chunk_id="chunk_e27",
+            document_id="doc_podcasts",
+            document_name="Podcasts.md",
+            content=(
+                "# Why AI Model Collapse Is the Ultimate Enterprise GTM Risk | Gary Lyng | E27\n"
+                "Channel: The Nav Thethi Show\n"
+                "Guest: Gary Lyng\n"
+                "Direct Watch URL: https://www.youtube.com/watch?v=FrhkVtVsGK0"
+            ),
+            source_type="FACTUAL",
+            scope_type="shared",
+            token_count=80,
+            similarity_score=0.95,
+            metadata={"episode_number": 27, "watch_url": "https://www.youtube.com/watch?v=FrhkVtVsGK0", "recording_url": "https://www.youtube.com/watch?v=FrhkVtVsGK0"}
+        ),
+        RetrievedEvidence(
+            chunk_id="chunk_e26",
+            document_id="doc_podcasts",
+            document_name="Podcasts.md",
+            content=(
+                "# The Hidden Budget Drain Destroying Your Pipeline | Gary Lyng | E26\n"
+                "Channel: The Nav Thethi Show\n"
+                "Guest: Gary Lyng\n"
+                "Direct Watch URL: https://www.youtube.com/watch?v=UkSgGhiPec4"
+            ),
+            source_type="FACTUAL",
+            scope_type="shared",
+            token_count=80,
+            similarity_score=0.95,
+            metadata={"episode_number": 26, "watch_url": "https://www.youtube.com/watch?v=UkSgGhiPec4", "recording_url": "https://www.youtube.com/watch?v=UkSgGhiPec4"}
+        ),
+        RetrievedEvidence(
+            chunk_id="chunk_e25",
+            document_id="doc_podcasts",
+            document_name="Podcasts.md",
+            content=(
+                "# Why Modern GTM Fails Without a Content Mesh Integration | Gary Lyng | E25\n"
+                "Channel: The Nav Thethi Show\n"
+                "Guest: Gary Lyng\n"
+                "Direct Watch URL: https://www.youtube.com/watch?v=UU8BNp3UYak"
+            ),
+            source_type="FACTUAL",
+            scope_type="shared",
+            token_count=80,
+            similarity_score=0.95,
+            metadata={"episode_number": 25, "watch_url": "https://www.youtube.com/watch?v=UU8BNp3UYak", "recording_url": "https://www.youtube.com/watch?v=UU8BNp3UYak"}
+        )
+    ]
+
+
+def test_grounding_validator_markdown_bullet_episodes_without_periods_pass(
+    grounding_validator,
+    validation_request_factory
+):
+    """
+    Verify that multiple markdown bullet items without trailing periods
+    (the Gary Lyng production bug) pass structured attribution validation
+    without false positive DUPLICATE_RECORDING_URL_ACROSS_EPISODES.
+    """
+    evidence = _build_gary_lyng_evidence()
+    response = (
+        "Gary Lyng has appeared as a guest on several episodes of The Nav Thethi Show:\n\n"
+        "*   **Episode 27 (July 15, 2026):** [Why AI Model Collapse Is the Ultimate Enterprise GTM Risk](https://www.youtube.com/watch?v=FrhkVtVsGK0)\n"
+        "*   **Episode 26 (July 13, 2026):** [The Hidden Budget Drain Destroying Your Pipeline (How to Fix the Broken CMO-CFO Relationship for GTM Growth)](https://www.youtube.com/watch?v=UkSgGhiPec4)\n"
+        "*   **Episode 25 (July 8, 2026):** [Why Modern GTM Fails Without a \"Content Mesh\" Integration](https://www.youtube.com/watch?v=UU8BNp3UYak)"
+    )
+    request = validation_request_factory(response, evidence=evidence)
+    request.current_user_message = "Who is Gary Lyng?"
+    result = grounding_validator.validate(request)
+    assert result.status == ValidationStatus.PASS
+    assert len(result.violations) == 0
+
+
+def test_grounding_validator_numbered_list_episodes_pass(
+    grounding_validator,
+    validation_request_factory
+):
+    """Verify that numbered list formatting correctly maps episode numbers to URLs."""
+    evidence = _build_gary_lyng_evidence()
+    response = (
+        "Here are the episodes featuring Gary Lyng:\n\n"
+        "1. Episode 27: https://www.youtube.com/watch?v=FrhkVtVsGK0\n"
+        "2. Episode 26: https://www.youtube.com/watch?v=UkSgGhiPec4\n"
+        "3. Episode 25: https://www.youtube.com/watch?v=UU8BNp3UYak"
+    )
+    request = validation_request_factory(response, evidence=evidence)
+    request.current_user_message = "Which episodes feature Gary Lyng?"
+    result = grounding_validator.validate(request)
+    assert result.status == ValidationStatus.PASS
+    assert len(result.violations) == 0
+
+
+def test_grounding_validator_multiline_bullet_episodes_pass(
+    grounding_validator,
+    validation_request_factory
+):
+    """Verify that multi-line indented list items correctly associate URLs with episodes."""
+    evidence = _build_gary_lyng_evidence()
+    response = (
+        "Here are the episodes:\n\n"
+        "* **Episode 27:** Why AI Model Collapse Is the Ultimate Enterprise GTM Risk\n"
+        "  Recorded on July 15, 2026 with Gary Lyng.\n"
+        "  Watch the video on YouTube: [Link](https://www.youtube.com/watch?v=FrhkVtVsGK0)\n"
+        "* **Episode 26:** The Hidden Budget Drain\n"
+        "  Recorded on July 13, 2026.\n"
+        "  Watch here: [Link](https://www.youtube.com/watch?v=UkSgGhiPec4)"
+    )
+    request = validation_request_factory(response, evidence=evidence)
+    result = grounding_validator.validate(request)
+    assert result.status == ValidationStatus.PASS
+    assert len(result.violations) == 0
+
+
+def test_grounding_validator_heading_section_episodes_pass(
+    grounding_validator,
+    validation_request_factory
+):
+    """Verify that heading sections correctly scope URLs to their governing episode."""
+    evidence = _build_gary_lyng_evidence()
+    response = (
+        "### Episode 27: Why AI Model Collapse\n"
+        "Nav and Gary discuss GTM risk.\n\n"
+        "You can watch here: https://www.youtube.com/watch?v=FrhkVtVsGK0\n\n"
+        "### Episode 26: The Hidden Budget Drain\n"
+        "Nav and Gary discuss budget drain.\n\n"
+        "You can watch here: https://www.youtube.com/watch?v=UkSgGhiPec4"
+    )
+    request = validation_request_factory(response, evidence=evidence)
+    result = grounding_validator.validate(request)
+    assert result.status == ValidationStatus.PASS
+    assert len(result.violations) == 0
+
+
+def test_grounding_validator_table_row_episodes_pass(
+    grounding_validator,
+    validation_request_factory
+):
+    """Verify that table rows correctly scope URLs to their respective episodes."""
+    evidence = _build_gary_lyng_evidence()
+    response = (
+        "| Episode | Title | Link |\n"
+        "|---|---|---|\n"
+        "| Episode 27 | Model Collapse | [Watch](https://www.youtube.com/watch?v=FrhkVtVsGK0) |\n"
+        "| Episode 26 | Budget Drain | [Watch](https://www.youtube.com/watch?v=UkSgGhiPec4) |"
+    )
+    request = validation_request_factory(response, evidence=evidence)
+    result = grounding_validator.validate(request)
+    assert result.status == ValidationStatus.PASS
+    assert len(result.violations) == 0
+
+
+def test_grounding_validator_duplicate_url_in_markdown_bullets_rejected(
+    grounding_validator,
+    validation_request_factory
+):
+    """
+    Verify that reusing the same recording URL for multiple distinct episodes
+    in markdown bullets is strictly caught by structured attribution.
+    """
+    evidence = _build_gary_lyng_evidence()
+    hallucinated_response = (
+        "* **Episode 27:** [Watch](https://www.youtube.com/watch?v=FrhkVtVsGK0)\n"
+        "* **Episode 26:** [Watch](https://www.youtube.com/watch?v=FrhkVtVsGK0)"
+    )
+    request = validation_request_factory(hallucinated_response, evidence=evidence)
+    result = grounding_validator.validate(request)
+    assert result.status == ValidationStatus.FAIL
+    violation_codes = [v.code for v in result.violations]
+    assert "DUPLICATE_RECORDING_URL_ACROSS_EPISODES" in violation_codes
+
+
+def test_grounding_validator_misattributed_recording_url_rejected(
+    grounding_validator,
+    validation_request_factory
+):
+    """
+    Verify that attributing a verified URL to the wrong episode is caught.
+    """
+    evidence = _build_gary_lyng_evidence()
+    # FrhkVtVsGK0 belongs to Episode 27, but here cited for Episode 26
+    misattributed_response = (
+        "* **Episode 26:** [Watch](https://www.youtube.com/watch?v=FrhkVtVsGK0)"
+    )
+    request = validation_request_factory(misattributed_response, evidence=evidence)
+    result = grounding_validator.validate(request)
+    assert result.status == ValidationStatus.FAIL
+    violation_codes = [v.code for v in result.violations]
+    assert "MISATTRIBUTED_RECORDING_URL" in violation_codes
+
+
+
 
 
 

@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 import re
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 from app.conversation.schemas import MessageRole
 from app.core.logging import logger
@@ -1544,6 +1544,201 @@ class GroundingValidator(BaseValidator):
 
         return violations
 
+    def _extract_structured_recording_attributions(
+        self,
+        response: str,
+        ep_num_pattern: re.Pattern,
+        vid_pattern: re.Pattern,
+    ) -> Tuple[Dict[str, Set[int]], Set[int]]:
+        """
+        Extract cited episodes and associate them with YouTube recording URLs
+        using document structure (link anchors, Markdown list items, numbered lists,
+        table rows, heading sections, and local proximity) rather than naive sentence splitting.
+        """
+        all_cited_eps: Set[int] = set()
+        video_to_cited_eps: Dict[str, Set[int]] = {}
+
+        # 1. Collect all episode mentions with character spans
+        ep_spans: List[Tuple[int, int, int]] = []
+        for m in ep_num_pattern.finditer(response):
+            ep_val_str = m.group(1) or m.group(2)
+            if ep_val_str:
+                try:
+                    ep_val = int(ep_val_str)
+                    all_cited_eps.add(ep_val)
+                    ep_spans.append((m.start(), m.end(), ep_val))
+                except (ValueError, TypeError):
+                    pass
+
+        # 2. Collect all video URL occurrences with character spans
+        url_spans: List[Tuple[int, int, str]] = []
+        for m in vid_pattern.finditer(response):
+            vid = m.group(1)
+            url_spans.append((m.start(), m.end(), vid))
+            if vid not in video_to_cited_eps:
+                video_to_cited_eps[vid] = set()
+
+        if not url_spans:
+            return video_to_cited_eps, all_cited_eps
+
+        # 3. Precompute line spans and identify headings & list items
+        lines = response.splitlines(keepends=True)
+        line_spans = []
+        curr_pos = 0
+        for l in lines:
+            line_spans.append((curr_pos, curr_pos + len(l), l))
+            curr_pos += len(l)
+
+        list_marker_pattern = re.compile(r'^\s*(?:[*+-]|\d+[.)])\s+')
+        heading_pattern = re.compile(r'^\s*(#{1,6})\s+(.*)$')
+        table_pattern = re.compile(r'^\s*\|.*\|\s*$')
+
+        # Build heading sections: list of (line_idx, start_pos, heading_eps)
+        heading_sections = []
+        for i, (l_start, l_end, l_text) in enumerate(line_spans):
+            h_match = heading_pattern.match(l_text)
+            if h_match:
+                h_text = h_match.group(2)
+                h_eps = []
+                for em in ep_num_pattern.finditer(h_text):
+                    ev_str = em.group(1) or em.group(2)
+                    if ev_str:
+                        try:
+                            h_eps.append(int(ev_str))
+                        except (ValueError, TypeError):
+                            pass
+                heading_sections.append((i, l_start, h_eps))
+
+        # 4. Attribute each URL to its governing episode
+        for u_start, u_end, vid in url_spans:
+            # Step A: Anchor text inspection
+            # Markdown link: [anchor](...url...)
+            prefix = response[max(0, u_start - 300):u_start]
+            md_link_match = re.search(r'\[([^\]]+)\]\([^)]*$', prefix)
+            anchor_ep = None
+            if md_link_match:
+                anchor_text = md_link_match.group(1)
+                for m in ep_num_pattern.finditer(anchor_text):
+                    v_str = m.group(1) or m.group(2)
+                    if v_str:
+                        try:
+                            anchor_ep = int(v_str)
+                            break
+                        except (ValueError, TypeError):
+                            pass
+
+            # HTML link: <a href="...url...">anchor</a>
+            if anchor_ep is None:
+                html_window = response[max(0, u_start - 250):min(len(response), u_end + 350)]
+                html_match = re.search(
+                    r'<a\s+[^>]*href=["\'][^"\']*' + re.escape(vid) + r'[^"\']*["\'][^>]*>(.*?)</a>',
+                    html_window,
+                    re.IGNORECASE | re.DOTALL
+                )
+                if html_match:
+                    html_anchor = html_match.group(1)
+                    for m in ep_num_pattern.finditer(html_anchor):
+                        v_str = m.group(1) or m.group(2)
+                        if v_str:
+                            try:
+                                anchor_ep = int(v_str)
+                                break
+                            except (ValueError, TypeError):
+                                pass
+
+            if anchor_ep is not None:
+                video_to_cited_eps[vid].add(anchor_ep)
+                continue
+
+            # Step B: Find enclosing line index
+            curr_line_idx = 0
+            for i, (l_start, l_end, l_text) in enumerate(line_spans):
+                if l_start <= u_start < l_end:
+                    curr_line_idx = i
+                    break
+
+            curr_line_text = line_spans[curr_line_idx][2]
+
+            # Case B1: Table row
+            if table_pattern.match(curr_line_text):
+                block_start_pos = line_spans[curr_line_idx][0]
+                block_end_pos = line_spans[curr_line_idx][1]
+            else:
+                # Case B2: List item or paragraph block
+                block_start_idx = curr_line_idx
+                # Walk backward to find the start of the block
+                while block_start_idx > 0:
+                    curr_l = line_spans[block_start_idx][2]
+                    prev_l = line_spans[block_start_idx - 1][2]
+                    if list_marker_pattern.match(curr_l):
+                        break
+                    if not prev_l.strip() or heading_pattern.match(prev_l):
+                        break
+                    if list_marker_pattern.match(prev_l):
+                        block_start_idx -= 1
+                        break
+                    block_start_idx -= 1
+
+                # Walk forward to find the end of the block
+                block_end_idx = curr_line_idx
+                while block_end_idx < len(line_spans) - 1:
+                    next_l = line_spans[block_end_idx + 1][2]
+                    if list_marker_pattern.match(next_l):
+                        break
+                    if not next_l.strip():
+                        break
+                    if heading_pattern.match(next_l):
+                        break
+                    block_end_idx += 1
+
+                block_start_pos = line_spans[block_start_idx][0]
+                block_end_pos = line_spans[block_end_idx][1]
+
+            # Find episode mentions inside this immediate structural block
+            block_eps = [
+                (ep_s, ep_e, val) for (ep_s, ep_e, val) in ep_spans
+                if block_start_pos <= ep_s and ep_e <= block_end_pos
+            ]
+
+            if len(block_eps) == 1:
+                video_to_cited_eps[vid].add(block_eps[0][2])
+                continue
+            elif len(block_eps) > 1:
+                # Disambiguate by proximity within the block
+                preceding = [ep for ep in block_eps if ep[1] <= u_start]
+                if preceding:
+                    closest_ep = max(preceding, key=lambda x: x[1])
+                    video_to_cited_eps[vid].add(closest_ep[2])
+                else:
+                    closest_ep = min(block_eps, key=lambda x: x[0])
+                    video_to_cited_eps[vid].add(closest_ep[2])
+                continue
+
+            # Step C: Heading section check
+            # Check if the block falls under a heading that explicitly names an episode
+            governing_heading_eps = None
+            for (h_line_idx, h_pos, h_eps) in reversed(heading_sections):
+                if h_pos < u_start:
+                    if h_eps:
+                        governing_heading_eps = h_eps
+                    break
+
+            if governing_heading_eps:
+                video_to_cited_eps[vid].add(governing_heading_eps[0])
+                continue
+
+            # Step D: Clause/proximity check within 150 chars backward in document
+            # without crossing paragraph boundary
+            window_start = max(0, u_start - 150)
+            local_text = response[window_start:u_start]
+            if "\n\n" not in local_text and "\r\n\r\n" not in local_text:
+                local_eps = [ep for ep in ep_spans if window_start <= ep[0] and ep[1] <= u_start]
+                if local_eps:
+                    closest_ep = max(local_eps, key=lambda x: x[1])
+                    video_to_cited_eps[vid].add(closest_ep[2])
+
+        return video_to_cited_eps, all_cited_eps
+
     def _validate_episode_link_attributions(
         self,
         response: str,
@@ -1616,47 +1811,10 @@ class GroundingValidator(BaseValidator):
                             url_to_verified_eps[vid] = set()
                         url_to_verified_eps[vid].update(chunk_eps)
 
-        # 2. Extract cited episodes and video URLs from response
-        video_to_cited_eps: Dict[str, Set[int]] = {}
-        all_cited_eps: Set[int] = set()
-
-        resp_segments = re.split(r'[\n\r]+', response)
-        for seg in resp_segments:
-            seg_eps: Set[int] = set()
-            for m in ep_num_pattern.finditer(seg):
-                ep_val_str = m.group(1) or m.group(2)
-                if ep_val_str:
-                    try:
-                        ep_val = int(ep_val_str)
-                        seg_eps.add(ep_val)
-                        all_cited_eps.add(ep_val)
-                    except (ValueError, TypeError):
-                        pass
-
-            for m in vid_pattern.finditer(seg):
-                vid = m.group(1)
-                if vid not in video_to_cited_eps:
-                    video_to_cited_eps[vid] = set()
-                video_to_cited_eps[vid].update(seg_eps)
-
-        # Sentence-level check
-        for sent in re.split(r'(?<=[.!?])\s+', response):
-            sent_eps: Set[int] = set()
-            for m in ep_num_pattern.finditer(sent):
-                ep_val_str = m.group(1) or m.group(2)
-                if ep_val_str:
-                    try:
-                        ep_val = int(ep_val_str)
-                        sent_eps.add(ep_val)
-                        all_cited_eps.add(ep_val)
-                    except (ValueError, TypeError):
-                        pass
-
-            for m in vid_pattern.finditer(sent):
-                vid = m.group(1)
-                if vid not in video_to_cited_eps:
-                    video_to_cited_eps[vid] = set()
-                video_to_cited_eps[vid].update(sent_eps)
+        # 2. Extract cited episodes and video URLs from response using structured attribution
+        video_to_cited_eps, all_cited_eps = self._extract_structured_recording_attributions(
+            response, ep_num_pattern, vid_pattern
+        )
 
         # A. Strictly prohibit teaser/trailer URL for any episode or webinar
         for vid in video_to_cited_eps.keys():

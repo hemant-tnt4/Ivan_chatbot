@@ -37,25 +37,25 @@ def test_canonical_prompt_contains_personal_and_company_linkedin_mappings():
         (
             "What is Nav's LinkedIn URL?",
             "https://www.linkedin.com/in/navthethi/",
-            "Nav Thethi on LinkedIn",
+            " LinkedIn",
             "https://www.linkedin.com/company/TheNavThethi"
         ),
         (
             "Nav's LinkedIn",
             "https://www.linkedin.com/in/navthethi/",
-            "Nav Thethi on LinkedIn",
+            " LinkedIn",
             "https://www.linkedin.com/company/TheNavThethi"
         ),
         (
             "Nav Thethi LinkedIn profile",
             "https://www.linkedin.com/in/navthethi/",
-            "Nav Thethi on LinkedIn",
+            " LinkedIn",
             "https://www.linkedin.com/company/TheNavThethi"
         ),
         (
             "Where can I find Nav on LinkedIn?",
             "https://www.linkedin.com/in/navthethi/",
-            "Nav Thethi on LinkedIn",
+            " LinkedIn",
             "https://www.linkedin.com/company/TheNavThethi"
         ),
         (
