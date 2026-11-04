@@ -519,9 +519,14 @@ class ResponsePromptBuilder:
                 "- Purpose: Used by Nav to evaluate an organization's maturity, establish an operational baseline, and identify structural gaps and priority areas.\n"
                 "- Official Assessment Tool URL: https://nav.ac/dma7t\n"
                 "- Sample Report URL: https://nav.ac/dmars (available upon request).\n"
-                "- Scoring: Strategic Maturity Score (0-100 across 5 pillars) and Veto Protocol Readiness Score (0-100 across 4 oversight factors). Plain language only; never reveal raw formulas or arithmetic.\n"
+                "- Assessment Metrics & Report Structure (Three Core Metrics):\n"
+                "  1. Overall Strategic Maturity Score (0–100): Overarching organizational maturity across five capability pillars, mapped across the five evolutionary stages (Awareness 0–20, Experimentation 21–40, Integration 41–60, Optimization 61–80, Transformation 81–100). Movement between stages requires structural operating change, not tool adoption alone.\n"
+                "  2. Pillar-Wise Scores (1–5 scale): Individual diagnostic scores across Technology & Infrastructure (1–5), Data & Analytics (1–5), Customer Experience (1–5), Talent & Culture (1–5), and Leadership & Strategy (1–5).\n"
+                "  3. Veto Readiness Score (AI Governance & Oversight): A designed governance-oriented assessment concept addressing human oversight during AI transformation, including what operational tasks can be delegated to AI, what decisions must remain under human ownership, where HITL (Human-in-the-Loop) oversight is required, where HOTL (Human-on-the-Loop) oversight is required, and where decision authority, accountability, and human veto protocols must remain.\n"
+                "  * CRITICAL ACCURACY & GROUNDING RULES: Veto Readiness is a designed governance metric; in individual reports, check the active veto_protocol field before making claims about an individual's report. Never claim that an individual report currently contains a calculated score if veto_protocol is absent. Proprietary mathematical formulas, algorithmic weights, and calculation arithmetic are confidential and must NEVER be fabricated or exposed.\n"
                 "- Access note: The general assessment tool is live and available at https://nav.ac/dma7t. Absence of a user's personal completed report does NOT mean the general tool is unavailable.\n"
                 "- Response Policy by Intent:\n"
+                "  * Metrics / Scoring inquiry ('Explain assessment metrics', 'What metrics are in the report?'): Clearly explain the Overall Strategic Maturity Score (0–100 across 5 stages), Pillar-Wise scores (1–5 scale), and Veto Readiness Score (AI governance, HITL/HOTL oversight, delegation boundaries, and human veto authority) without inventing formulas or claiming unimplemented features.\n"
                 "  * Framework inquiry ('What is the Strategic Maturity Framework?'): Explain the methodology, structure, and purpose without providing unprompted assessment links or pushing the user to take an assessment.\n"
                 "  * Assessment access ('Where can I fill the Strategic Maturity Assessment?'): Refer to the formal name 'Strategic Maturity Assessment' and provide https://nav.ac/dma7t.\n"
                 "  * Assessment scope ('What does the assessment evaluate?'): Detail the 5 pillars and 5 stages evaluated by the Strategic Maturity Assessment.\n"
@@ -634,6 +639,58 @@ class ResponsePromptBuilder:
                 "- Do NOT simply stop after answering.\n"
                 "- Seamlessly tie the concepts, frameworks, or podcasts discussed back to real-world application, and warmly lead the conversation by asking what problem or challenge they are trying to solve today.\n"
                 "- Keep the transition natural, conversational, and contextually varied—avoid reciting a rigid, canned formula."
+            )
+
+        orig_problem = conv_meta.get("original_problem_statement")
+        warm_lead = conv_meta.get("warm_lead_active", False)
+        problem_turn_cnt = int(conv_meta.get("problem_turn_counter", 1))
+        intent_stage = conv_meta.get("user_intent_stage")
+        topic_engagement_cnt = int(conv_meta.get("topic_engagement_count", 0))
+
+        is_user_topic_change = bool(
+            conv_meta.get("is_explicit_topic_change")
+            or re.search(
+                r"\b(?:leave|moving\s+on\s+from|move\s+on\s+from|stop\s+talking\s+about|instead\s+of|switch\s+(?:to|from))\s+(?:leadership|this|that|the\s+topic|the\s+issue|our\s+problem)\b|"
+                r"\b(?:discuss|talk\s+about)\s+(?:the\s+)?(?:human-ai|human\s+ai|human\s+and\s+ai|podcast|expertise|background|something\s+else)\b|"
+                r"\b(?:tell\s+me\s+about\s+(?:nav(?:'s)?\s+podcast|the\s+podcast|youtube|who\s+nav\s+is|nav(?:'s)?\s+(?:expertise|background|experience)))\b|"
+                r"\b(?:who\s+is\s+nav|what\s+is\s+nav(?:'s)?\s+(?:expertise|background|experience)|does\s+nav\s+(?:have|do)\s+a\s+podcast|nav(?:'s)?\s+recent\s+podcast)\b|"
+                r"^\s*(?:let's\s+talk\s+about\s+something\s+else|change\s+the\s+subject|different\s+topic|new\s+topic)\b",
+                request.current_user_message,
+                re.IGNORECASE
+            )
+        )
+
+        if is_user_topic_change:
+            parts.append(
+                "USER-DIRECTED TOPIC CHANGE DIRECTIVE:\n"
+                "The user has explicitly changed conversational direction (e.g., stating they want to leave their previous topic or problem like leadership to discuss another aspect such as human-AI collaboration, asking about Nav's podcast, or asking about Nav's expertise).\n"
+                "- Respect and follow the user's new direction immediately and cleanly.\n"
+                "- Answer the new inquiry directly, thoroughly, and helpfully.\n"
+                "- STRICT PROHIBITION: Do NOT drag the previous topic into this response, and do NOT force subsequent questions back to the earlier problem.\n"
+                "- If the user specifically transitioned to discussing the human-AI aspect, focus on human oversight, HITL/HOTL boundaries, and decision authority."
+            )
+        elif orig_problem and warm_lead:
+            parts.append(
+                f"CONTEXT PRESERVATION DIRECTIVE (DO NOT CHANGE CONTEXT WITHOUT USER DIRECTION - TURN {problem_turn_cnt}):\n"
+                f"The user is an active warm lead who previously shared their core organizational objective/problem: \"{orig_problem}\".\n"
+                "- DO NOT CHANGE CONTEXT WITHOUT USER DIRECTION: Keep subsequent questions, diagnostic insights, and dialogue strictly connected to \"{orig_problem}\".\n"
+                "- Do NOT pivot to unprompted new topics, unrequested pillars, or generic subjects on your own.\n"
+                "- Directly answer the user's current question with accuracy and diagnostic depth first.\n"
+                f"- Keep subsequent questions connected to \"{orig_problem}\": explore symptoms, underlying friction, or organizational implications behind it.\n"
+                "- If the current question is an unrelated technical question or definition, answer that question independently without forcing an unnatural connection to the problem.\n"
+                "- When relevant, connect the conversation back to the Strategic Maturity Assessment (https://nav.ac/dma7t) as the baseline diagnostic to address this objective, unless an assessment objection is active."
+            )
+
+        if intent_stage == "ENGAGED_QUALIFICATION" and not is_assessment_objection:
+            parts.append(
+                f"PROGRESSIVE QUALIFICATION DIRECTIVE (ENGAGED LEAD - LEVEL {topic_engagement_cnt}):\n"
+                "The user has demonstrated meaningful, sustained engagement with an organizational challenge.\n"
+                "- Answer the user's immediate question first with substantive diagnostic insight.\n"
+                "- Contextually guide the user toward the relevant next step / conversion based on their expressed needs:\n"
+                "  1. Strategic Maturity Assessment: Recommend https://nav.ac/dma7t when the user is diagnosing organizational maturity, AI readiness, capability gaps, or strategic roadmaps.\n"
+                "  2. Strategic Consultation: Suggest scheduling a strategy session with Nav when the user seeks personalized executive counsel or bespoke transformation guidance.\n"
+                "  3. Contact Information Capture: Offer to connect them with Nav's team by collecting their email (primary) and phone number (secondary).\n"
+                "- STRICT ANTI-PUSHINESS RULES: Do NOT hard-sell. Do not paste the assessment link if it was already shared in the last two assistant turns. Never force conversion if the user declined or changed topics."
             )
 
         # Check if user mentioned a prior topic or if there is a known meeting reason
@@ -997,6 +1054,9 @@ class ResponsePromptBuilder:
                     parts.append(f"Recording URL: {ev.metadata.get('recording_url')}")
                 if ev.metadata.get("pricing_status"):
                     parts.append(f"Pricing: {ev.metadata.get('pricing_status')}")
+                watch_url = ev.metadata.get("watch_url")
+                if watch_url:
+                    parts.append(f"Watch URL: {watch_url}")
                 url = ev.metadata.get("canonical_url") or ev.metadata.get("watch_url") or ev.metadata.get("source_url")
                 if url:
                     parts.append(f"Canonical URL: {url}")

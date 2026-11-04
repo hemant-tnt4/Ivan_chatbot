@@ -3183,11 +3183,16 @@ class ConversationQAOrchestrator:
                             "Formal Assessment Tool: Strategic Maturity Assessment (URL: https://nav.ac/dma7t)\n"
                             "Sample Report URL: https://nav.ac/dmars\n"
                             "Five Pillars: Technology & Infrastructure, Data & Analytics, Customer Experience, Talent & Culture, Leadership & Strategy.\n"
-                            "Five Maturity Stages: Awareness, Experimentation, Integration, Optimization, Transformation.\n"
+                            "Five Maturity Stages: Awareness (0–20), Experimentation (21–40), Integration (41–60), Optimization (61–80), Transformation (81–100).\n\n"
+                            "Assessment Metrics & Report Structure:\n"
+                            "1. Overall Strategic Maturity Score (0–100): An overall organizational maturity indicator across five capability pillars, mapped across the 5 maturity stages.\n"
+                            "2. Pillar-Wise Scores (1–5 scale): Individual diagnostic scores across each of the five pillars: Technology & Infrastructure (1–5), Data & Analytics (1–5), Customer Experience (1–5), Talent & Culture (1–5), and Leadership & Strategy (1–5).\n"
+                            "3. Veto Readiness Score (AI Governance & Oversight): A designed governance-oriented assessment concept addressing human oversight during AI transformation, including what tasks can be delegated to AI, what decisions remain under human ownership, where HITL (Human-in-the-Loop) and HOTL (Human-on-the-Loop) oversight are required, and where decision authority, accountability, and human veto protocols must remain.\n"
+                            "*Note: Veto Readiness is a designed governance metric; in individual reports, check the active veto_protocol field before making claims. Never claim an individual report contains a calculated score if absent. Proprietary mathematical formulas, weights, and arithmetic must never be fabricated or disclosed.*\n\n"
                             "Purpose: The Strategic Maturity Assessment applies the framework to evaluate an organization's maturity, establish an operational baseline, and determine priority areas to reliably scale business outcomes."
                         ),
                         similarity_score=1.0,
-                        token_count=100,
+                        token_count=220,
                         source_type="PUBLISHED_CONTENT",
                         scope_type="shared",
                         section="Assessment Framework & Access",
@@ -5517,11 +5522,16 @@ class ConversationQAOrchestrator:
                             "Formal Assessment Tool: Strategic Maturity Assessment (URL: https://nav.ac/dma7t)\n"
                             "Sample Report URL: https://nav.ac/dmars\n"
                             "Five Pillars: Technology & Infrastructure, Data & Analytics, Customer Experience, Talent & Culture, Leadership & Strategy.\n"
-                            "Five Maturity Stages: Awareness, Experimentation, Integration, Optimization, Transformation.\n"
+                            "Five Maturity Stages: Awareness (0–20), Experimentation (21–40), Integration (41–60), Optimization (61–80), Transformation (81–100).\n\n"
+                            "Assessment Metrics & Report Structure:\n"
+                            "1. Overall Strategic Maturity Score (0–100): An overall organizational maturity indicator across five capability pillars, mapped across the 5 maturity stages.\n"
+                            "2. Pillar-Wise Scores (1–5 scale): Individual diagnostic scores across each of the five pillars: Technology & Infrastructure (1–5), Data & Analytics (1–5), Customer Experience (1–5), Talent & Culture (1–5), and Leadership & Strategy (1–5).\n"
+                            "3. Veto Readiness Score (AI Governance & Oversight): A designed governance-oriented assessment concept addressing human oversight during AI transformation, including what tasks can be delegated to AI, what decisions remain under human ownership, where HITL (Human-in-the-Loop) and HOTL (Human-on-the-Loop) oversight are required, and where decision authority, accountability, and human veto protocols must remain.\n"
+                            "*Note: Veto Readiness is a designed governance metric; in individual reports, check the active veto_protocol field before making claims. Never claim an individual report contains a calculated score if absent. Proprietary mathematical formulas, weights, and arithmetic must never be fabricated or disclosed.*\n\n"
                             "Purpose: The Strategic Maturity Assessment applies the framework to evaluate an organization's maturity, establish an operational baseline, and determine priority areas to reliably scale business outcomes."
                         ),
                         similarity_score=1.0,
-                        token_count=100,
+                        token_count=220,
                         source_type="PUBLISHED_CONTENT",
                         scope_type="shared",
                         section="Assessment Framework & Access",
@@ -5916,10 +5926,12 @@ class ConversationQAOrchestrator:
         conv_metadata: dict,
     ) -> tuple[bool, bool, bool]:
         """
-        Evaluate assessment access, assessment objection, and organizational problem continuity.
+        Evaluate assessment access, assessment objection, problem context preservation,
+        and progressive lead qualification.
         Returns:
             (is_general_access_query, has_assessment_objection, is_org_business_problem)
         """
+        # 1. Assessment general access / evaluation scope query
         is_general_access_query = (
             AppointmentBookingService.is_assessment_access_request(question)
             or bool(re.search(
@@ -5927,14 +5939,17 @@ class ConversationQAOrchestrator:
                 r"\b(?:where|how)\s+(?:is|to\s+find|to\s+get)\s+(?:the\s+)?(?:assessment|smaf|strategic maturity)\b|"
                 r"\b(?:link|url)\s+(?:to|for)\s+(?:the\s+)?(?:assessment|smaf|strategic maturity)\b|"
                 r"\b(?:take|fill|complete|start|access|do)\s+(?:the\s+)?(?:assessment|smaf)\b|"
-                r"\b(?:what\s+does\s+the\s+assessment\s+evaluate|assessment\s+pillars|assessment\s+stages|maturity\s+stages|sample\s+report)\b",
+                r"\b(?:what\s+does\s+the\s+assessment\s+evaluate|assessment\s+pillars|assessment\s+stages|maturity\s+stages|sample\s+report)\b|"
+                r"\b(?:assessment\s+metrics|assessment\s+scores?|explain\s+(?:the\s+)?assessment\s+metrics|scoring\s+system|report\s+structure|what\s+does\s+the\s+report\s+contain|veto\s+readiness(?:\s+score)?)\b",
                 question,
                 re.IGNORECASE
             ))
         )
 
+        # 2. Assessment objection detection & handling
         is_current_assessment_objection = bool(re.search(
-            r"\b(?:don't|do not|doubt|not sure|won't|will not|no need for|against|skip)\s+.*(?:assessment|smaf|evaluat)\b|\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment)\b",
+            r"\b(?:don't|do not|doubt|not sure|won't|will not|no need for|against|skip)\s+.*(?:assessment|smaf|evaluat)\b|"
+            r"\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment|don't want an assessment|no assessment)\b",
             question,
             re.IGNORECASE
         ))
@@ -5950,7 +5965,8 @@ class ConversationQAOrchestrator:
                 for m in conversation_context.recent_messages:
                     if getattr(m, "role", None) in (MessageRole.USER, "user", "USER"):
                         if re.search(
-                            r"\b(?:don't|do not|doubt|not sure|won't|will not|no need for|against|skip)\s+.*(?:assessment|smaf|evaluat)\b|\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment)\b",
+                            r"\b(?:don't|do not|doubt|not sure|won't|will not|no need for|against|skip)\s+.*(?:assessment|smaf|evaluat)\b|"
+                            r"\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment|don't want an assessment|no assessment)\b",
                             getattr(m, "content", ""),
                             re.IGNORECASE
                         ):
@@ -5958,43 +5974,123 @@ class ConversationQAOrchestrator:
                             conv_metadata["assessment_objection_active"] = True
                             break
 
+        # 3. Direct Organizational Problem & Objective detection
         is_direct_org_problem = bool(re.search(
-            r"\b(?:silos?|teams?.*silos?|working in silos|data.*(?:struggl|fail|poor).*decisions?|data.*not.*decisions?|inconsistent.*(?:customer\s+experience|cx)|invested in technology.*(?:not seeing|expected|results|outcomes)|doing most things manually|processes? cannot keep up|digital transformation.*going wrong)\b",
+            r"\b(?:we\s+want\s+to\s+assess\s+(?:our\s+)?(?:leadership\s+strength|leadership|culture|readiness|maturity|talent|strategy)|"
+            r"assess(?:ing)?\s+(?:our\s+)?(?:leadership\s+strength|leadership|culture|readiness|maturity)|"
+            r"(?:our|my)\s+(?:customer\s+service|support)\s+escalations?|escalation\s+cycles?|escalations?\s+take\s+too\s+long|"
+            r"(?:our|my)\s+(?:company|team|organization|business)\s+has\s+(?:siloed\s+data|data\s+silos|silos)|"
+            r"silos?|teams?.*silos?|working in silos|data.*(?:struggl|fail|poor|inaccurate).*decisions?|data.*not.*decisions?|"
+            r"inconsistent.*(?:customer\s+experience|cx)|cx\s+(?:is\s+)?inconsistent|"
+            r"(?:invest(?:ed|ing)?\s+in\s+technology|technology\s+investments?|struggle\s+to\s+turn).*(?:not seeing|expected|results|outcomes|yield)|ai.*no.*yield|ai\s+yield\s+crisis|"
+            r"doing most things manually|processes? cannot keep up|digital transformation.*(?:going wrong|stalled)|"
+            r"leadership\s+is\s+pushing.*middle\s+managers?|alignment\s+gap|misalignment|team\s+friction|causing\s+friction|friction\s+and\s+misalignment)\b",
             question,
             re.IGNORECASE
         ))
 
-        has_prior_org_problem = bool(conv_metadata.get("org_problem_active"))
-        if not has_prior_org_problem and conversation_context and conversation_context.recent_messages:
+        # Check for historical problem in context if not yet in conv_metadata
+        if not conv_metadata.get("original_problem_statement") and conversation_context and conversation_context.recent_messages:
             for m in conversation_context.recent_messages:
                 if getattr(m, "role", None) in (MessageRole.USER, "user", "USER"):
+                    m_text = getattr(m, "content", "") or ""
                     if re.search(
-                        r"\b(?:silos?|working in silos|data.*(?:struggl|fail|poor).*decisions?|data.*not.*decisions?|inconsistent.*(?:customer\s+experience|cx)|invested in technology.*(?:not seeing|expected|results|outcomes)|doing most things manually|processes? cannot keep up|digital transformation.*(?:going wrong|stalled))\b",
-                        getattr(m, "content", ""),
+                        r"\b(?:we\s+want\s+to\s+assess\s+(?:our\s+)?(?:leadership\s+strength|leadership|culture|readiness|maturity|talent|strategy)|"
+                        r"assess(?:ing)?\s+(?:our\s+)?(?:leadership\s+strength|leadership|culture|readiness|maturity)|"
+                        r"(?:our|my)\s+(?:customer\s+service|support)\s+escalations?|escalation\s+cycles?|escalations?\s+take\s+too\s+long|"
+                        r"(?:our|my)\s+(?:company|team|organization|business)\s+has\s+(?:siloed\s+data|data\s+silos|silos)|"
+                        r"silos?|teams?.*silos?|working in silos|data.*(?:struggl|fail|poor|inaccurate).*decisions?|data.*not.*decisions?|"
+                        r"inconsistent.*(?:customer\s+experience|cx)|cx\s+(?:is\s+)?inconsistent|"
+                        r"(?:invest(?:ed|ing)?\s+in\s+technology|technology\s+investments?|struggle\s+to\s+turn).*(?:not seeing|expected|results|outcomes|yield)|ai.*no.*yield|ai\s+yield\s+crisis|"
+                        r"doing most things manually|processes? cannot keep up|digital transformation.*(?:going wrong|stalled)|"
+                        r"leadership\s+is\s+pushing.*middle\s+managers?|alignment\s+gap|misalignment|team\s+friction|causing\s+friction|friction\s+and\s+misalignment)\b",
+                        m_text,
                         re.IGNORECASE
                     ):
-                        has_prior_org_problem = True
+                        conv_metadata["original_problem_statement"] = m_text.strip()
+                        conv_metadata["warm_lead_active"] = True
+                        if "problem_turn_counter" not in conv_metadata:
+                            conv_metadata["problem_turn_counter"] = 1
                         break
 
-        is_unrelated_definition = bool(re.search(
-            r"^\s*(?:what\s+(?:is|are)\s+(?:the\s+)?(?:difference\s+between|definition\s+of|meaning\s+of)|define\b)",
+        # 4. Check for explicit topic change or unrelated technical definition
+        is_explicit_topic_change = bool(re.search(
+            r"^\s*(?:let's\s+talk\s+about\s+something\s+else|change\s+the\s+subject|different\s+topic|new\s+topic)\b|"
+            r"\b(?:leave|moving\s+on\s+from|move\s+on\s+from|stop\s+talking\s+about|instead\s+of|switch\s+(?:to|from))\s+(?:leadership|this|that|the\s+topic|the\s+issue|our\s+problem)\b|"
+            r"\b(?:discuss|talk\s+about)\s+(?:the\s+)?(?:human-ai|human\s+ai|human\s+and\s+ai|podcast|expertise|background|something\s+else)\b|"
+            r"\b(?:tell\s+me\s+about\s+(?:nav(?:'s)?\s+podcast|the\s+podcast|youtube|who\s+nav\s+is|nav(?:'s)?\s+(?:expertise|background|experience)))\b|"
+            r"\b(?:who\s+is\s+nav|what\s+is\s+nav(?:'s)?\s+(?:expertise|background|experience)|does\s+nav\s+(?:have|do)\s+a\s+podcast|nav(?:'s)?\s+recent\s+podcast)\b",
             question,
             re.IGNORECASE
-        )) and not any(re.search(rf"\b{kw}\b", question, re.IGNORECASE) for kw in ("our", "we", "my", "us", "this", "that", "the problem", "the issue"))
+        ))
+        conv_metadata["is_explicit_topic_change"] = is_explicit_topic_change
 
-        is_followup_org_problem = False
-        if has_prior_org_problem and not is_unrelated_definition and not is_general_access_query:
+        is_unrelated_definition = bool(re.search(
+            r"^\s*(?:what\s+(?:is|are)\s+(?:the\s+)?(?:difference\s+between|definition\s+of|meaning\s+of)|define\b|how\s+does\s+(?:transformer|attention|neural|rag)\b)",
+            question,
+            re.IGNORECASE
+        )) and not any(re.search(rf"\b{kw}\b", question, re.IGNORECASE) for kw in (
+            "our", "we", "my", "us", "this", "that", "the problem", "the issue",
+            "leadership", "escalation", "silo", "service", "customer"
+        ))
+
+        # 5. Determine problem state, engagement level, and qualification stage
+        is_org_business_problem = False
+
+        if is_direct_org_problem:
+            is_org_business_problem = True
+            conv_metadata["org_problem_active"] = True
+            if not conv_metadata.get("original_problem_statement"):
+                conv_metadata["original_problem_statement"] = question.strip()
+                conv_metadata["warm_lead_active"] = True
+                conv_metadata["problem_turn_counter"] = 1
+                conv_metadata["topic_engagement_count"] = 1
+                conv_metadata["user_intent_stage"] = "EXPLORATION"
+                conv_metadata["last_discussed_topic"] = question.strip()
+            else:
+                # Continuing / elaborating problem
+                conv_metadata["problem_turn_counter"] = int(conv_metadata.get("problem_turn_counter", 1)) + 1
+                conv_metadata["topic_engagement_count"] = int(conv_metadata.get("topic_engagement_count", 1)) + 1
+                conv_metadata["last_discussed_topic"] = question.strip()
+                if conv_metadata["topic_engagement_count"] >= 2:
+                    conv_metadata["user_intent_stage"] = "ENGAGED_QUALIFICATION"
+        elif is_explicit_topic_change or is_unrelated_definition:
+            # User changed topic or asked an unrelated technical lookup
+            # Condition 3: Reset active engagement tracking when user changes topics, but preserve original_problem_statement
+            conv_metadata["org_problem_active"] = False
+            conv_metadata["topic_engagement_count"] = 0
+            conv_metadata["user_intent_stage"] = "EXPLORATION"
+            if conv_metadata.get("original_problem_statement"):
+                conv_metadata["problem_turn_counter"] = int(conv_metadata.get("problem_turn_counter", 1)) + 1
+            is_org_business_problem = False
+        elif conv_metadata.get("original_problem_statement"):
+            # Original problem exists in conversation history
+            # Increment problem turn counter (never expires or erases original_problem_statement)
+            conv_metadata["problem_turn_counter"] = int(conv_metadata.get("problem_turn_counter", 1)) + 1
+
+            # Check if this is a follow-up inquiry exploring the problem, causes, symptoms, metrics, or solutions
             is_followup_org_problem = bool(re.search(
-                r"\b(?:of\s+this|about\s+this|of\s+that|about\s+that|the\s+problem|the\s+issue|that\s+issue|these\s+issues|the\s+gap|this\s+gap|where\s+(?:is\s+)?the\s+problem|where\s+to\s+start|how\s+to\s+fix|what\s+to\s+improve|leadership|strategy|talent|culture|teams?|governance|process(?:es)?|readiness|alignment|operational|customer\s+experience|data)\b",
+                r"\b(?:of\s+this|about\s+this|of\s+that|about\s+that|the\s+problem|the\s+issue|that\s+issue|these\s+issues|"
+                r"the\s+gap|this\s+gap|where\s+(?:is\s+)?the\s+problem|where\s+to\s+start|where\s+should\s+we\s+begin|"
+                r"how\s+to\s+fix|what\s+to\s+improve|metrics?|symptoms?|resolve|causes?|leadership|strategy|talent|culture|"
+                r"teams?|governance|process(?:es)?|readiness|alignment|operational|customer\s+experience|data|decisions?|"
+                r"how\s+do\s+organizations\s+usually\s+resolve|who\s+has\s+(?:the\s+)?final\s+say)\b",
                 question,
                 re.IGNORECASE
             ))
-
-        is_org_business_problem = is_direct_org_problem or is_followup_org_problem
-        if is_org_business_problem:
-            conv_metadata["org_problem_active"] = True
-        elif is_unrelated_definition:
+            if is_followup_org_problem:
+                is_org_business_problem = True
+                conv_metadata["org_problem_active"] = True
+                conv_metadata["topic_engagement_count"] = int(conv_metadata.get("topic_engagement_count", 1)) + 1
+                conv_metadata["last_discussed_topic"] = question.strip()
+                if conv_metadata["topic_engagement_count"] >= 2:
+                    conv_metadata["user_intent_stage"] = "ENGAGED_QUALIFICATION"
+            else:
+                conv_metadata["org_problem_active"] = False
+                is_org_business_problem = False
+        else:
             conv_metadata["org_problem_active"] = False
+            is_org_business_problem = False
 
         return is_general_access_query, has_assessment_objection, is_org_business_problem
 

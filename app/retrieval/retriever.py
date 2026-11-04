@@ -1896,6 +1896,7 @@ class Retriever:
                 r"\b(?:link|url)\s+(?:to|for)\s+(?:the\s+)?(?:strategic\s+maturity\s+)?(?:assessment|smaf)\b|"
                 r"\b(?:take|fill|complete|start|access|do)\s+(?:the\s+)?(?:strategic\s+maturity\s+)?(?:assessment|smaf)\b|"
                 r"\b(?:what\s+does\s+the\s+(?:strategic\s+maturity\s+)?assessment\s+evaluate|assessment\s+pillars|assessment\s+stages|maturity\s+stages|sample\s+report)\b|"
+                r"\b(?:(?:assessment|report)\s+(?:metrics|scores?)|(?:what\s+)?metrics\s+(?:does\s+)?(?:the\s+)?(?:assessment|report)|explain\s+(?:the\s+)?(?:assessment|report)?\s*(?:metrics|scores?)|scoring\s+system|report\s+structure|what\s+does\s+the\s+report\s+contain|veto\s+readiness(?:\s+score)?)\b|"
                 r"\b(?:silos?|teams?.*silos?|working in silos|data.*(?:struggl|fail|poor).*decisions?|data.*not.*decisions?|inconsistent.*(?:customer\s+experience|cx)|invested in technology.*not seeing.*(?:results|outcomes)|doing most things manually|processes? cannot keep up|digital transformation.*going wrong)\b",
                 q_lower
             ))
@@ -1919,15 +1920,19 @@ class Retriever:
             "4. Talent & Culture: Digital fluency, cross-functional behavior, change resilience. Isolated innovation pockets do not indicate cultural maturity.\n"
             "5. Leadership & Strategy: Decision clarity, accountability, execution alignment. Vision without operational follow-through creates false confidence.\n\n"
             "**Five Maturity Stages:**\n"
-            "1. Awareness\n"
-            "2. Experimentation\n"
-            "3. Integration\n"
-            "4. Optimization\n"
-            "5. Transformation\n\n"
+            "1. Awareness (0–20)\n"
+            "2. Experimentation (21–40)\n"
+            "3. Integration (41–60)\n"
+            "4. Optimization (61–80)\n"
+            "5. Transformation (81–100)\n\n"
+            "**Assessment Metrics & Report Structure:**\n"
+            "1. Overall Strategic Maturity Score (0–100): An overall organizational maturity indicator across five capability pillars. The maturity stages are Awareness (0–20), Experimentation (21–40), Integration (41–60), Optimization (61–80), and Transformation (81–100). Movement between stages requires structural operating change, not tool adoption alone.\n"
+            "2. Pillar-Wise Scores (1–5 scale): Individual diagnostic scores across each of the five pillars: Technology & Infrastructure (1–5), Data & Analytics (1–5), Customer Experience (1–5), Talent & Culture (1–5), and Leadership & Strategy (1–5).\n"
+            "3. Veto Readiness Score (AI Governance & Oversight): A designed governance-oriented assessment concept addressing human oversight during AI transformation, including: what operational tasks can be delegated to AI; what decisions must remain under human ownership; where HITL (Human-in-the-Loop) oversight is required; where HOTL (Human-on-the-Loop) oversight is required; and where decision authority, accountability, and human veto protocols must be maintained.\n"
+            "*Note on Individual Reports: Veto Readiness is a designed governance metric; in individual reports, check the active veto_protocol field before making claims about a specific report. Never claim an individual report currently contains a calculated score if veto_protocol is absent. Proprietary mathematical formulas, algorithmic weights, and step-by-step arithmetic are confidential and must never be exposed or fabricated.*\n\n"
             "**Diagnostic Role & Philosophy:**\n"
             "- Strategic maturity is the ability to reliably scale business outcomes, not technology adoption.\n"
-            "- The Strategic Maturity Assessment applies the SMAF 5×5 framework to evaluate an organization's maturity, establish an operational baseline, and determine priority areas that warrant attention.\n"
-            "- Scoring distinction: Strategic Maturity Score (0-100 across 5 pillars) and Veto Protocol Readiness Score (0-100 across 4 oversight factors). Do not expose formulas or scoring arithmetic."
+            "- The Strategic Maturity Assessment applies the SMAF 5×5 framework to evaluate an organization's maturity, establish an operational baseline, and determine priority areas that warrant attention."
         )
 
         return RetrievedEvidence(
