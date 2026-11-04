@@ -26,21 +26,21 @@
     ]
   },
   "Where can I find Nav on LinkedIn?": {
-    "text": "Here is the Nav Thethi company page on LinkedIn.",
-    "html": "<p>Here is the <a href=\"https://www.linkedin.com/company/TheNavThethi\" target=\"_blank\" rel=\"noopener noreferrer\">Nav Thethi company page on LinkedIn</a>.</p>",
+    "text": "Here is the  TNT4.",
+    "html": "<p>Here is the <a href=\"https://www.linkedin.com/company/TheNavThethi\" target=\"_blank\" rel=\"noopener noreferrer\"> TNT4</a>.</p>",
     "anchors": [
       {
-        "text": "Nav Thethi company page on LinkedIn",
+        "text": " TNT4",
         "href": "https://www.linkedin.com/company/TheNavThethi",
         "target": "_blank",
         "rel": "noopener noreferrer",
-        "outerHTML": "<a href=\"https://www.linkedin.com/company/TheNavThethi\" target=\"_blank\" rel=\"noopener noreferrer\">Nav Thethi company page on LinkedIn</a>"
+        "outerHTML": "<a href=\"https://www.linkedin.com/company/TheNavThethi\" target=\"_blank\" rel=\"noopener noreferrer\"> TNT4</a>"
       }
     ]
   },
   "Give me all Nav's social links.": {
-    "text": "Here are Nav Thethi's official links and social profiles:YouTube: The Nav Thethi ShowWebsite: navthethi.comLink Hub: go.navthethi.comLinkedIn: Nav Thethi company page on LinkedInX: TheNavThethi on XInstagram: TheNavThethi on InstagramFacebook: TheNavThethi on Facebook",
-    "html": "<p>Here are Nav Thethi's official links and social profiles:</p><ul><li>YouTube: <a href=\"https://www.youtube.com/@TheNavThethiShow\" target=\"_blank\" rel=\"noopener noreferrer\">The Nav Thethi Show</a></li><li>Website: <a href=\"https://www.navthethi.com/\" target=\"_blank\" rel=\"noopener noreferrer\">navthethi.com</a></li><li>Link Hub: <a href=\"https://go.navthethi.com/\" target=\"_blank\" rel=\"noopener noreferrer\">go.navthethi.com</a></li><li>LinkedIn: <a href=\"https://www.linkedin.com/company/TheNavThethi\" target=\"_blank\" rel=\"noopener noreferrer\">Nav Thethi company page on LinkedIn</a></li><li>X: <a href=\"https://www.x.com/TheNavThethi\" target=\"_blank\" rel=\"noopener noreferrer\">TheNavThethi on X</a></li><li>Instagram: <a href=\"https://www.instagram.com/TheNavThethi\" target=\"_blank\" rel=\"noopener noreferrer\">TheNavThethi on Instagram</a></li><li>Facebook: <a href=\"https://www.facebook.com/TheNavThethi\" target=\"_blank\" rel=\"noopener noreferrer\">TheNavThethi on Facebook</a></li></ul>",
+    "text": "Here are Nav Thethi's official links and social profiles:YouTube: The Nav Thethi ShowWebsite: navthethi.comLink Hub: go.navthethi.comLinkedIn:  TNT4X: XInstagram: InstagramFacebook:  Facebook",
+    "html": "<p>Here are Nav Thethi's official links and social profiles:</p><ul><li>YouTube: <a href=\"https://www.youtube.com/@TheNavThethiShow\" target=\"_blank\" rel=\"noopener noreferrer\">The Nav Thethi Show</a></li><li>Website: <a href=\"https://www.navthethi.com/\" target=\"_blank\" rel=\"noopener noreferrer\">navthethi.com</a></li><li>Link Hub: <a href=\"https://go.navthethi.com/\" target=\"_blank\" rel=\"noopener noreferrer\">go.navthethi.com</a></li><li>LinkedIn: <a href=\"https://www.linkedin.com/company/TheNavThethi\" target=\"_blank\" rel=\"noopener noreferrer\"> TNT4</a></li><li>X: <a href=\"https://www.x.com/TheNavThethi\" target=\"_blank\" rel=\"noopener noreferrer\">X</a></li><li>Instagram: <a href=\"https://www.instagram.com/TheNavThethi\" target=\"_blank\" rel=\"noopener noreferrer\">Instagram</a></li><li>Facebook: <a href=\"https://www.facebook.com/TheNavThethi\" target=\"_blank\" rel=\"noopener noreferrer\"> Facebook</a></li></ul>",
     "anchors": [
       {
         "text": "The Nav Thethi Show",
@@ -64,32 +64,32 @@
         "outerHTML": "<a href=\"https://go.navthethi.com/\" target=\"_blank\" rel=\"noopener noreferrer\">go.navthethi.com</a>"
       },
       {
-        "text": "Nav Thethi company page on LinkedIn",
+        "text": " TNT4",
         "href": "https://www.linkedin.com/company/TheNavThethi",
         "target": "_blank",
         "rel": "noopener noreferrer",
-        "outerHTML": "<a href=\"https://www.linkedin.com/company/TheNavThethi\" target=\"_blank\" rel=\"noopener noreferrer\">Nav Thethi company page on LinkedIn</a>"
+        "outerHTML": "<a href=\"https://www.linkedin.com/company/TheNavThethi\" target=\"_blank\" rel=\"noopener noreferrer\"> TNT4</a>"
       },
       {
-        "text": "TheNavThethi on X",
+        "text": "X",
         "href": "https://www.x.com/TheNavThethi",
         "target": "_blank",
         "rel": "noopener noreferrer",
-        "outerHTML": "<a href=\"https://www.x.com/TheNavThethi\" target=\"_blank\" rel=\"noopener noreferrer\">TheNavThethi on X</a>"
+        "outerHTML": "<a href=\"https://www.x.com/TheNavThethi\" target=\"_blank\" rel=\"noopener noreferrer\">X</a>"
       },
       {
-        "text": "TheNavThethi on Instagram",
+        "text": "Instagram",
         "href": "https://www.instagram.com/TheNavThethi",
         "target": "_blank",
         "rel": "noopener noreferrer",
-        "outerHTML": "<a href=\"https://www.instagram.com/TheNavThethi\" target=\"_blank\" rel=\"noopener noreferrer\">TheNavThethi on Instagram</a>"
+        "outerHTML": "<a href=\"https://www.instagram.com/TheNavThethi\" target=\"_blank\" rel=\"noopener noreferrer\">Instagram</a>"
       },
       {
-        "text": "TheNavThethi on Facebook",
+        "text": " Facebook",
         "href": "https://www.facebook.com/TheNavThethi",
         "target": "_blank",
         "rel": "noopener noreferrer",
-        "outerHTML": "<a href=\"https://www.facebook.com/TheNavThethi\" target=\"_blank\" rel=\"noopener noreferrer\">TheNavThethi on Facebook</a>"
+        "outerHTML": "<a href=\"https://www.facebook.com/TheNavThethi\" target=\"_blank\" rel=\"noopener noreferrer\"> Facebook</a>"
       }
     ]
   },

@@ -17,7 +17,7 @@ You can explore his work and official online presence through the following veri
 * **Website:** [navthethi.com](https://www.navthethi.com/)
 * **YouTube:** [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow)
 * **Personal LinkedIn:** [LinkedIn](https://www.linkedin.com/in/navthethi/)
-* **Company LinkedIn:** [Nav Thethi company page on LinkedIn](https://www.linkedin.com/company/TheNavThethi)`;
+* **Company LinkedIn:** [ TNT4](https://www.linkedin.com/company/TheNavThethi)`;
 
 console.log("=== RENDERED HTML ===");
 console.log(formatMessage(sampleText));

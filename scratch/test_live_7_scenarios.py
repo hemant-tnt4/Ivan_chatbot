@@ -38,7 +38,7 @@ async def test_live():
             "- Host of [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow) podcast / executive interview channel on YouTube.\n"
             "- Primary Advisory Website: [navthethi.com](https://www.navthethi.com/)\n"
             "- Personal LinkedIn: [LinkedIn](https://www.linkedin.com/in/navthethi/)\n"
-            "- Company LinkedIn: [Nav Thethi company page on LinkedIn](https://www.linkedin.com/company/TheNavThethi)\n\n"
+            "- Company LinkedIn: [ TNT4](https://www.linkedin.com/company/TheNavThethi)\n\n"
             "Professional Background & Education:\n"
             "- Master's degree in business economics.\n"
             "- Executive advisory and leadership roles with global enterprises including Hitachi, FIS, and Quark.\n"
