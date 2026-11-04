@@ -1,6 +1,7 @@
 """Response generation module for Phase 8."""
 
 from app.response.generator import ResponseGenerator
+from app.response.punctuation_sanitizer import sanitize_em_dashes
 from app.response.schemas import (
     ResponseGenerationRequest,
     ResponseGenerationResult,
@@ -15,5 +16,6 @@ __all__ = [
     "ResponseGenerationResult",
     "ActionState",
     "BookingState",
-    "AssessmentState"
+    "AssessmentState",
+    "sanitize_em_dashes"
 ]

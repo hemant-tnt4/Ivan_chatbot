@@ -104,7 +104,9 @@ def extract_stable_user_facts(message: str) -> Dict[str, Any]:
             cand = cand.rstrip(",")
             words = [w.lower() for w in cand.split()]
             if len(cand) >= 2 and not all(w in ("a", "an", "the", "and", "or", "in", "on", "at", "for", "to", "of", "with") for w in words):
-                facts["company"] = cand
+                from app.booking.service import AppointmentBookingService
+                if AppointmentBookingService.is_valid_company_name(cand):
+                    facts["company"] = cand
 
     budget_m = _BUDGET_PATTERN.search(message)
     if budget_m:

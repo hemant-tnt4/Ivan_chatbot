@@ -8,6 +8,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field, field_validator
 
 from app.response_validation.schemas import ValidationStatus
+from app.response.punctuation_sanitizer import sanitize_em_dashes
 
 
 class QAStatus(str, Enum):
@@ -74,6 +75,14 @@ class QAResponse(BaseModel):
     validation_status: Optional[ValidationStatus] = None
     request_id: Optional[str] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("answer", mode="before")
+    @classmethod
+    def sanitize_answer_em_dashes(cls, v: Any) -> Any:
+        """Ensure no Unicode em dash (\\u2014) is ever present in user-facing answers."""
+        if isinstance(v, str):
+            return sanitize_em_dashes(v)
+        return v
 
     @property
     def is_successful(self) -> bool:

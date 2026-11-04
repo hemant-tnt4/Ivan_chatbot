@@ -131,6 +131,14 @@ class Settings(BaseSettings):
     # assessment, informational) still take precedence over this signal.
     APPOINTMENT_ROUTING_LLM_FALLBACK: bool = True
 
+    # Atomic slot reservations (double-booking protection). A reservation is
+    # created the moment a user selects a slot and is held while email
+    # verification runs; it is finalized on success and released on failure,
+    # expiry, or abandonment. Postgres enforces exclusivity via an EXCLUDE
+    # constraint on slot_reservations — application checks are advisory.
+    APPOINTMENT_SLOT_RESERVATION_ENABLED: bool = True
+    APPOINTMENT_RESERVATION_EXPIRY_SECONDS: int = Field(default=300, ge=30, le=3600)
+
     # Transactional email and appointment email verification.
     EMAIL_PROVIDER: str = "brevo"
     BREVO_API_KEY: SecretStr = SecretStr("")

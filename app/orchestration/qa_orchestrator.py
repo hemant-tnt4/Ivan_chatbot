@@ -1,3 +1,4 @@
+
 import re
 import uuid
 from datetime import datetime, timezone
@@ -42,6 +43,7 @@ from app.intelligence.task_policy import TaskExecutionPolicy
 from app.retrieval.entity_matching import resolve_coreference
 from app.orchestration.schemas import QAPipelineMetadata, QARequest, QAResponse, QAStatus
 from app.response.generator import ResponseGenerator
+from app.response.punctuation_sanitizer import sanitize_em_dashes
 from app.response.schemas import (
     ActionState,
     AssessmentState,
@@ -158,7 +160,7 @@ class ConversationQAOrchestrator:
         re.IGNORECASE
     )
     CONFIRMATION_AFFIRMATIVE_PATTERN = re.compile(
-        r"^(?:yes|sure|please|yes\s+please|yep|yeah|definitely|that\s+would\s+be\s+great|i\s+would|sounds\s+good|ok|okay|certainly)\b|"
+        r"^(?:yes|yed|yess|ues|tes|yea|ya|yup|yep|sure|please|yes\s+please|yeah|definitely|that\s+would\s+be\s+great|i\s+would|sounds\s+good|ok|okay|certainly)\b|"
         r"\b(?:yes\s+please|book\s+it|let's\s+do\s+it|please\s+book)\b",
         re.IGNORECASE
     )
@@ -186,7 +188,19 @@ class ConversationQAOrchestrator:
         re.IGNORECASE
     )
     _BARE_AFFIRMATIVE_PATTERN = re.compile(
-        r"^\s*(?:yes|yeah|yep|sure|please|yes[,\s]+please|definitely|certainly|sounds\s+good|ok|okay|i\s+would|that\s+would\s+be\s+great|please\s+do)[.?!]?\s*$",
+        r"^\s*(?:yes|yed|yess|ues|tes|yea|ya|yup|yeah|yep|sure|please|yes[,\s]+please|definitely|certainly|sounds\s+good|ok|okay|i\s+would|that\s+would\s+be\s+great|please\s+do)[.?!]?\s*$",
+        re.IGNORECASE
+    )
+
+    _BOOKING_INTAKE_PROMPT_PATTERN = re.compile(
+        r"\b(?:"
+        r"what\s+would\s+you\s+like\s+to\s+discuss(?:\s+with\s+(?:the\s+)?(?:nav|him))?|"
+        r"reason\s+for\s+(?:your|the)\s+meeting|"
+        r"schedule\s+an?\s+appointment\s+with\s+nav.*?(?:need|few\s+details|details)|"
+        r"book\s+an?\s+appointment\s+with\s+nav.*?(?:need|few\s+details|details)|"
+        r"what\s+should\s+nav\s+know\s+before\s+(?:the\s+)?meeting|"
+        r"start\s+with\s+the\s+reason\s+for\s+your\s+meeting"
+        r")\b",
         re.IGNORECASE
     )
 
@@ -257,7 +271,7 @@ class ConversationQAOrchestrator:
     _META_QUERY_RESPONSE = (
         "I'm Ivan, Nav Thethi's digital twin. "
         "I'm here to help you learn about Nav's work in enterprise AI strategy, digital transformation, "
-        "and the frameworks he's developed — like The MATURITY Code\u2122, SMAF 5\u00d75, and Veto Protocol. "
+        "and the frameworks he's developed, like The MATURITY Code\u2122, SMAF 5\u00d75, and Veto Protocol. "
         "What would you like to explore?"
     )
 
@@ -315,7 +329,7 @@ class ConversationQAOrchestrator:
             )
         return (
             "I keep Nav's personal life, private residence, and personal finances confidential. "
-            "I'm here to discuss his enterprise AI strategy, digital transformation work, and advisory services—what business topic can I help you with?"
+            "I'm here to discuss his enterprise AI strategy, digital transformation work, and advisory services. What business topic can I help you with?"
         )
 
     @staticmethod
@@ -425,6 +439,28 @@ class ConversationQAOrchestrator:
             opt2_clean = re.sub(r"^(?:me\s+to\s+|to\s+|you\s+to\s+)", "", opt2, flags=re.IGNORECASE).strip()
             return (opt1_clean, opt2_clean)
         return None
+
+    @classmethod
+    def _is_affirmative_confirmation(cls, text: Optional[str]) -> bool:
+        """Detect affirmative confirmation with tolerance for single-word typos (e.g. 'yed', 'yess', 'ues')."""
+        if not text:
+            return False
+        clean = text.strip().lower()
+        if cls.CONFIRMATION_AFFIRMATIVE_PATTERN.search(clean):
+            return True
+        tokens = clean.rstrip(".!?, ").split()
+        if len(tokens) == 1:
+            tok = tokens[0]
+            if tok in {"yes", "yed", "ues", "tes", "yis", "yea", "ya", "yep", "yup", "yess", "yesss", "yas", "sure", "ok", "okay"}:
+                return True
+        return False
+
+    @classmethod
+    def _is_booking_intake_prompt(cls, text: Optional[str]) -> bool:
+        """Detect whether an assistant message prompted for appointment intake details/topic."""
+        if not text:
+            return False
+        return bool(cls._BOOKING_INTAKE_PROMPT_PATTERN.search(text))
 
     @classmethod
     def _detect_single_offer(cls, text: str) -> Optional[str]:
@@ -1542,8 +1578,9 @@ class ConversationQAOrchestrator:
                 if existing_booking.phone and (not user_memory or not user_memory.get("phone")):
                     booking_facts["phone"] = existing_booking.phone
                 if existing_booking.company_name and (not user_memory or not user_memory.get("company_name")):
-                    booking_facts["company"] = existing_booking.company_name
-                    booking_facts["company_name"] = existing_booking.company_name
+                    if AppointmentBookingService.is_valid_company_name(existing_booking.company_name, issue=existing_booking.issue):
+                        booking_facts["company"] = existing_booking.company_name
+                        booking_facts["company_name"] = existing_booking.company_name
                 if existing_booking.status != BookingStatus.CONFIRMED.value and existing_booking.issue and (not user_memory or not user_memory.get("issue")):
                     norm_issue = AppointmentBookingService.normalize_meeting_reason(existing_booking.issue)
                     if norm_issue:
@@ -1676,7 +1713,7 @@ class ConversationQAOrchestrator:
                     )
                     is_ambiguous = bool(self.CONFIRMATION_AMBIGUOUS_PATTERN.search(q_clean)) and not is_declination
                     is_affirmative = (
-                        bool(self.CONFIRMATION_AFFIRMATIVE_PATTERN.search(q_clean))
+                        self._is_affirmative_confirmation(q_clean)
                         and not has_inquiry
                         and not is_privacy_refusal
                         and not is_cancel_or_mind_change
@@ -1824,8 +1861,10 @@ class ConversationQAOrchestrator:
                             if user_memory.get(k) and k not in initial_details:
                                 initial_details[k] = user_memory[k]
                         company = user_memory.get("company_name") or user_memory.get("company")
-                        if company and "company_name" not in initial_details:
-                            initial_details["company_name"] = company
+                        if company and AppointmentBookingService.is_valid_company_name(company, issue=initial_details.get("issue")):
+                            if "company_name" not in initial_details:
+                                initial_details["company_name"] = company
+
                     booking_turn = await AppointmentBookingService(
                         self.session
                     ).handle_chat_turn(
@@ -2130,8 +2169,173 @@ class ConversationQAOrchestrator:
                     if user_memory.get(k) and k not in initial_details:
                         initial_details[k] = user_memory[k]
                 company = user_memory.get("company_name") or user_memory.get("company")
-                if company and "company_name" not in initial_details:
-                    initial_details["company_name"] = company
+                if company and AppointmentBookingService.is_valid_company_name(company, issue=initial_details.get("issue")):
+                    if "company_name" not in initial_details:
+                        initial_details["company_name"] = company
+
+            # Direct structured query handler for user details when active_booking is None
+            if (
+                active_booking is None
+                and not is_early_objection
+                and not is_current_declination_or_cancel
+            ):
+                q_text = request.question.strip()
+                if AppointmentBookingService.FIELD_QUERY_COMPANY_PATTERN.search(q_text):
+                    known_comp = None
+                    if user_memory:
+                        known_comp = user_memory.get("company_name") or user_memory.get("company")
+                    if not known_comp and existing_booking and existing_booking.company_name:
+                        known_comp = existing_booking.company_name
+                    if known_comp and AppointmentBookingService.is_valid_company_name(known_comp):
+                        ans = f"Your company name is {known_comp}."
+                    else:
+                        ans = "You haven't shared your company or organization name yet."
+                    qa_response = QAResponse(
+                        answer=ans,
+                        status=QAStatus.SUCCESS,
+                        conversation_id=conversation_id,
+                        session_id=guest_session.session_id,
+                        request_id=request_id,
+                        confidence=1.0,
+                    )
+                    await self._persist_conversation(
+                        conversation_id,
+                        request.question,
+                        qa_response.answer,
+                        metadata=conv_metadata
+                    )
+                    return qa_response
+                elif AppointmentBookingService.FIELD_QUERY_NAME_PATTERN.search(q_text):
+                    known_name = (user_memory.get("name") if user_memory else None) or (existing_booking.name if existing_booking else None)
+                    ans = f"Your name is {known_name}." if known_name else "You haven't shared your name yet."
+                    qa_response = QAResponse(
+                        answer=ans,
+                        status=QAStatus.SUCCESS,
+                        conversation_id=conversation_id,
+                        session_id=guest_session.session_id,
+                        request_id=request_id,
+                        confidence=1.0,
+                    )
+                    await self._persist_conversation(
+                        conversation_id,
+                        request.question,
+                        qa_response.answer,
+                        metadata=conv_metadata
+                    )
+                    return qa_response
+                elif AppointmentBookingService.FIELD_QUERY_EMAIL_PATTERN.search(q_text):
+                    known_email = (user_memory.get("email") if user_memory else None) or (existing_booking.email if existing_booking else None)
+                    ans = f"Your email address is {known_email}." if known_email else "You haven't shared your email address yet."
+                    qa_response = QAResponse(
+                        answer=ans,
+                        status=QAStatus.SUCCESS,
+                        conversation_id=conversation_id,
+                        session_id=guest_session.session_id,
+                        request_id=request_id,
+                        confidence=1.0,
+                    )
+                    await self._persist_conversation(
+                        conversation_id,
+                        request.question,
+                        qa_response.answer,
+                        metadata=conv_metadata
+                    )
+                    return qa_response
+                elif AppointmentBookingService.FIELD_QUERY_PHONE_PATTERN.search(q_text):
+                    known_phone = (user_memory.get("phone") if user_memory else None) or (existing_booking.phone if existing_booking else None)
+                    ans = f"Your phone number is {known_phone}." if known_phone else "You haven't shared your phone number yet."
+                    qa_response = QAResponse(
+                        answer=ans,
+                        status=QAStatus.SUCCESS,
+                        conversation_id=conversation_id,
+                        session_id=guest_session.session_id,
+                        request_id=request_id,
+                        confidence=1.0,
+                    )
+                    await self._persist_conversation(
+                        conversation_id,
+                        request.question,
+                        qa_response.answer,
+                        metadata=conv_metadata
+                    )
+                    return qa_response
+                elif AppointmentBookingService.FIELD_QUERY_ISSUE_PATTERN.search(q_text):
+                    known_topic = (conv_metadata.get("normalized_meeting_reason") or (user_memory.get("issue") if user_memory else None) or (existing_booking.issue if existing_booking else None))
+                    ans = f"The reason for your meeting with Nav is {known_topic}." if known_topic else "You haven't specified the topic for your meeting yet."
+                    qa_response = QAResponse(
+                        answer=ans,
+                        status=QAStatus.SUCCESS,
+                        conversation_id=conversation_id,
+                        session_id=guest_session.session_id,
+                        request_id=request_id,
+                        confidence=1.0,
+                    )
+                    await self._persist_conversation(
+                        conversation_id,
+                        request.question,
+                        qa_response.answer,
+                        metadata=conv_metadata
+                    )
+                    return qa_response
+
+            # Contextual Recovery: If active_booking is None, but the last assistant turn prompted
+            # for the meeting reason/topic (e.g. 'What would you like to discuss with Nav?'),
+            # treat a substantive user issue/topic response as the meeting reason and initialize booking.
+            if (
+                active_booking is None
+                and not is_early_objection
+                and not is_current_declination_or_cancel
+                and not is_assessment_access
+            ):
+                last_asst_text = self._get_last_assistant_message(conversation_context)
+                if self._is_booking_intake_prompt(last_asst_text):
+                    cand_topic = (
+                        AppointmentBookingService.extract_issue_from_user_message(request.question)
+                        or AppointmentBookingService.normalize_meeting_reason(request.question)
+                    )
+                    if cand_topic and not AppointmentBookingService.is_pure_contact_request(cand_topic):
+                        initial_details["issue"] = cand_topic
+                        booking_turn = await AppointmentBookingService(
+                            self.session
+                        ).handle_chat_turn(
+                            uuid.UUID(conversation_context.conversation_id),
+                            conversation_context.contact_id,
+                            request.question,
+                            initial_details=initial_details,
+                            force_booking_intent=True,
+                            phone_verified=conv_metadata.get("phone_verified", False),
+                            confirmation_context=conv_metadata
+                        )
+                        if booking_turn is not None:
+                            answer, appointment_metadata = booking_turn
+                            if appointment_metadata.get("phone_verified"):
+                                conv_metadata["phone_verified"] = True
+                            if appointment_metadata.get("missing_fields"):
+                                conv_metadata["awaiting_booking_slot"] = appointment_metadata["missing_fields"][0]
+                            pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
+                            pipeline_metadata.routing_decision = {
+                                "workflow": "appointment_booking",
+                                "deterministic": True
+                            }
+                            conv_metadata["unresolved_topic_state"] = {}
+                            await self._persist_conversation(
+                                conversation_id,
+                                request.question,
+                                answer,
+                                metadata=conv_metadata
+                            )
+                            qa_response = QAResponse(
+                                answer=answer,
+                                status=QAStatus.SUCCESS,
+                                conversation_id=conversation_id,
+                                session_id=guest_session.session_id,
+                                request_id=request_id,
+                                metadata={
+                                    "pipeline_metadata": pipeline_metadata.model_dump(),
+                                    "appointment_booking": appointment_metadata
+                                }
+                            )
+                            return qa_response
 
             # If currently in BOOKING_INTAKE:
             if active_booking is not None and not is_early_objection:
@@ -2652,8 +2856,9 @@ class ConversationQAOrchestrator:
                         if user_memory.get(k) and k not in mixed_initial_details:
                             mixed_initial_details[k] = user_memory[k]
                     company = user_memory.get("company_name") or user_memory.get("company")
-                    if company and "company_name" not in mixed_initial_details:
-                        mixed_initial_details["company_name"] = company
+                    if company and AppointmentBookingService.is_valid_company_name(company, issue=mixed_initial_details.get("issue")):
+                        if "company_name" not in mixed_initial_details:
+                            mixed_initial_details["company_name"] = company
 
                 conv_metadata.pop("booking_confirmation_state", None)
                 conv_metadata.pop("pending_appointment_offer", None)
@@ -2946,8 +3151,10 @@ class ConversationQAOrchestrator:
                                 if user_memory.get(k) and k not in initial_details:
                                     initial_details[k] = user_memory[k]
                             company = user_memory.get("company_name") or user_memory.get("company")
-                            if company and "company_name" not in initial_details:
-                                initial_details["company_name"] = company
+                            if company and AppointmentBookingService.is_valid_company_name(company, issue=initial_details.get("issue")):
+                                if "company_name" not in initial_details:
+                                    initial_details["company_name"] = company
+
 
                         conv_metadata.pop("booking_confirmation_state", None)
                         conv_metadata.pop("pending_appointment_offer", None)
@@ -2985,6 +3192,13 @@ class ConversationQAOrchestrator:
                                 "workflow": "appointment_booking",
                                 "deterministic": False
                             }
+                            conv_metadata["unresolved_topic_state"] = {}
+                            await self._persist_conversation(
+                                conversation_id,
+                                request.question,
+                                answer,
+                                metadata=conv_metadata
+                            )
                             qa_response = QAResponse(
                                 answer=answer,
                                 status=QAStatus.SUCCESS,
@@ -2995,13 +3209,6 @@ class ConversationQAOrchestrator:
                                     "pipeline_metadata": pipeline_metadata.model_dump(),
                                     "appointment_booking": appointment_metadata
                                 }
-                            )
-                            conv_metadata["unresolved_topic_state"] = {}
-                            await self._persist_conversation(
-                                conversation_id,
-                                request.question,
-                                qa_response.answer,
-                                metadata=conv_metadata
                             )
                             return qa_response
                     else:
@@ -3936,8 +4143,9 @@ class ConversationQAOrchestrator:
                 if existing_booking.phone and (not user_memory or not user_memory.get("phone")):
                     booking_facts["phone"] = existing_booking.phone
                 if existing_booking.company_name and (not user_memory or not user_memory.get("company_name")):
-                    booking_facts["company"] = existing_booking.company_name
-                    booking_facts["company_name"] = existing_booking.company_name
+                    if AppointmentBookingService.is_valid_company_name(existing_booking.company_name, issue=existing_booking.issue):
+                        booking_facts["company"] = existing_booking.company_name
+                        booking_facts["company_name"] = existing_booking.company_name
                 if existing_booking.status != BookingStatus.CONFIRMED.value and existing_booking.issue and (not user_memory or not user_memory.get("issue")):
                     norm_issue = AppointmentBookingService.normalize_meeting_reason(existing_booking.issue)
                     if norm_issue:
@@ -4068,7 +4276,7 @@ class ConversationQAOrchestrator:
                     )
                     is_ambiguous = bool(self.CONFIRMATION_AMBIGUOUS_PATTERN.search(q_clean)) and not is_declination
                     is_affirmative = (
-                        bool(self.CONFIRMATION_AFFIRMATIVE_PATTERN.search(q_clean))
+                        self._is_affirmative_confirmation(q_clean)
                         and not has_inquiry
                         and not is_privacy_refusal
                         and not is_cancel_or_mind_change
@@ -4212,8 +4420,10 @@ class ConversationQAOrchestrator:
                                 if user_memory.get(k) and k not in initial_details:
                                     initial_details[k] = user_memory[k]
                             company = user_memory.get("company_name") or user_memory.get("company")
-                            if company and "company_name" not in initial_details:
-                                initial_details["company_name"] = company
+                            if company and AppointmentBookingService.is_valid_company_name(company, issue=initial_details.get("issue")):
+                                if "company_name" not in initial_details:
+                                    initial_details["company_name"] = company
+
                         booking_turn = await AppointmentBookingService(
                             self.session
                         ).handle_chat_turn(
@@ -4516,8 +4726,122 @@ class ConversationQAOrchestrator:
                     if user_memory.get(k) and k not in initial_details:
                         initial_details[k] = user_memory[k]
                 company = user_memory.get("company_name") or user_memory.get("company")
-                if company and "company_name" not in initial_details:
-                    initial_details["company_name"] = company
+                if company and AppointmentBookingService.is_valid_company_name(company, issue=initial_details.get("issue")):
+                    if "company_name" not in initial_details:
+                        initial_details["company_name"] = company
+
+            # Direct structured query handler for user details when active_booking is None
+            if (
+                active_booking is None
+                and not is_early_objection
+                and not is_current_declination_or_cancel
+            ):
+                q_text = request.question.strip()
+                direct_ans = None
+                if AppointmentBookingService.FIELD_QUERY_COMPANY_PATTERN.search(q_text):
+                    known_comp = None
+                    if user_memory:
+                        known_comp = user_memory.get("company_name") or user_memory.get("company")
+                    if not known_comp and existing_booking and existing_booking.company_name:
+                        known_comp = existing_booking.company_name
+                    if known_comp and AppointmentBookingService.is_valid_company_name(known_comp):
+                        direct_ans = f"Your company name is {known_comp}."
+                    else:
+                        direct_ans = "You haven't shared your company or organization name yet."
+                elif AppointmentBookingService.FIELD_QUERY_NAME_PATTERN.search(q_text):
+                    known_name = (user_memory.get("name") if user_memory else None) or (existing_booking.name if existing_booking else None)
+                    direct_ans = f"Your name is {known_name}." if known_name else "You haven't shared your name yet."
+                elif AppointmentBookingService.FIELD_QUERY_EMAIL_PATTERN.search(q_text):
+                    known_email = (user_memory.get("email") if user_memory else None) or (existing_booking.email if existing_booking else None)
+                    direct_ans = f"Your email address is {known_email}." if known_email else "You haven't shared your email address yet."
+                elif AppointmentBookingService.FIELD_QUERY_PHONE_PATTERN.search(q_text):
+                    known_phone = (user_memory.get("phone") if user_memory else None) or (existing_booking.phone if existing_booking else None)
+                    direct_ans = f"Your phone number is {known_phone}." if known_phone else "You haven't shared your phone number yet."
+                elif AppointmentBookingService.FIELD_QUERY_ISSUE_PATTERN.search(q_text):
+                    known_topic = (conv_metadata.get("normalized_meeting_reason") or (user_memory.get("issue") if user_memory else None) or (existing_booking.issue if existing_booking else None))
+                    direct_ans = f"The reason for your meeting with Nav is {known_topic}." if known_topic else "You haven't specified the topic for your meeting yet."
+
+                if direct_ans is not None:
+                    await self._persist_conversation(
+                        conversation_id,
+                        request.question,
+                        direct_ans,
+                        metadata=conv_metadata
+                    )
+                    yield {"type": "token", "token": direct_ans}
+                    yield {
+                        "type": "done",
+                        "answer": direct_ans,
+                        "status": QAStatus.SUCCESS.value,
+                        "conversation_id": conversation_id,
+                        "session_id": guest_session.session_id,
+                        "request_id": request_id,
+                        "metadata": {
+                            "pipeline_metadata": pipeline_metadata.model_dump(),
+                        }
+                    }
+                    return
+
+            # Contextual Recovery: If active_booking is None, but the last assistant turn prompted
+            # for the meeting reason/topic (e.g. 'What would you like to discuss with Nav?'),
+            # treat a substantive user issue/topic response as the meeting reason and initialize booking.
+            if (
+                active_booking is None
+                and not is_early_objection
+                and not is_current_declination_or_cancel
+                and not is_assessment_access
+            ):
+                last_asst_text = self._get_last_assistant_message(conversation_context)
+                if self._is_booking_intake_prompt(last_asst_text):
+                    cand_topic = (
+                        AppointmentBookingService.extract_issue_from_user_message(request.question)
+                        or AppointmentBookingService.normalize_meeting_reason(request.question)
+                    )
+                    if cand_topic and not AppointmentBookingService.is_pure_contact_request(cand_topic):
+                        initial_details["issue"] = cand_topic
+                        booking_turn = await AppointmentBookingService(
+                            self.session
+                        ).handle_chat_turn(
+                            uuid.UUID(conversation_context.conversation_id),
+                            conversation_context.contact_id,
+                            request.question,
+                            initial_details=initial_details,
+                            force_booking_intent=True,
+                            phone_verified=conv_metadata.get("phone_verified", False),
+                            confirmation_context=conv_metadata
+                        )
+                        if booking_turn is not None:
+                            answer, appointment_metadata = booking_turn
+                            if appointment_metadata.get("phone_verified"):
+                                conv_metadata["phone_verified"] = True
+                            if appointment_metadata.get("missing_fields"):
+                                conv_metadata["awaiting_booking_slot"] = appointment_metadata["missing_fields"][0]
+                            pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
+                            pipeline_metadata.routing_decision = {
+                                "workflow": "appointment_booking",
+                                "deterministic": True
+                            }
+                            conv_metadata["unresolved_topic_state"] = {}
+                            await self._persist_conversation(
+                                conversation_id,
+                                request.question,
+                                answer,
+                                metadata=conv_metadata
+                            )
+                            yield {"type": "token", "token": answer}
+                            yield {
+                                "type": "done",
+                                "answer": answer,
+                                "status": QAStatus.SUCCESS.value,
+                                "conversation_id": conversation_id,
+                                "session_id": guest_session.session_id,
+                                "request_id": request_id,
+                                "metadata": {
+                                    "pipeline_metadata": pipeline_metadata.model_dump(),
+                                    "appointment_booking": appointment_metadata
+                                }
+                            }
+                            return
 
             # If currently in BOOKING_INTAKE:
             if active_booking is not None and not is_early_objection:
@@ -5017,8 +5341,9 @@ class ConversationQAOrchestrator:
                         if user_memory.get(k) and k not in mixed_initial_details:
                             mixed_initial_details[k] = user_memory[k]
                     company = user_memory.get("company_name") or user_memory.get("company")
-                    if company and "company_name" not in mixed_initial_details:
-                        mixed_initial_details["company_name"] = company
+                    if company and AppointmentBookingService.is_valid_company_name(company, issue=mixed_initial_details.get("issue")):
+                        if "company_name" not in mixed_initial_details:
+                            mixed_initial_details["company_name"] = company
 
                 conv_metadata.pop("booking_confirmation_state", None)
                 conv_metadata.pop("pending_appointment_offer", None)
@@ -6801,7 +7126,7 @@ class ConversationQAOrchestrator:
                     final_answer = (
                         "I understand your frustration and apologize if my previous answer was too theoretical. "
                         "Automating repetitive queries and reducing response times in customer support requires concrete, practical steps rather than general advice. "
-                        "To better address this, where is the primary bottleneck in your current support workflow—handling initial triage, knowledge base retrieval, or integrating with your existing ticketing tools?"
+                        "To better address this, where is the primary bottleneck in your current support workflow: handling initial triage, knowledge base retrieval, or integrating with your existing ticketing tools?"
                     )
                 else:
                     final_answer = (
@@ -7273,6 +7598,7 @@ class ConversationQAOrchestrator:
         # Capitalise first letter if the substitution left a lower-case start
         if cleaned and not cleaned[0].isupper() and (text[0].isupper() or len(text) > 0):
             cleaned = cleaned[0].upper() + cleaned[1:]
+        cleaned = sanitize_em_dashes(cleaned)
         return cleaned if cleaned else text
 
     @classmethod

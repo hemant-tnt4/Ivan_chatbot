@@ -428,7 +428,7 @@ def test_test_6_booking_and_privacy_responses():
     )
     assert personal_resp == (
         "I keep Nav's personal life, private residence, and personal finances confidential. "
-        "I'm here to discuss his enterprise AI strategy, digital transformation work, and advisory services—what business topic can I help you with?"
+        "I'm here to discuss his enterprise AI strategy, digital transformation work, and advisory services. What business topic can I help you with?"
     )
 
     # 2. Privacy responses remain natural without forced headings or bolding

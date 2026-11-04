@@ -544,8 +544,8 @@ class TaskExecutionPolicy:
         elif cat == "code":
             if "rag" in topic.lower():
                 return (
-                    "I can help you reason through the architecture, retrieval design, and trade-offs of a RAG system—such as "
-                    "chunking strategies, vector search trade-offs, and evaluation—rather than writing implementation code. "
+                    "I can help you reason through the architecture, retrieval design, and trade-offs of a RAG system (such as "
+                    "chunking strategies, vector search trade-offs, and evaluation), rather than writing implementation code. "
                     "What specific business workflow or knowledge retrieval challenge are you looking to support?"
                 )
             else:
@@ -557,8 +557,8 @@ class TaskExecutionPolicy:
 
         elif cat == "proposal":
             return (
-                f"I can help you evaluate what to consider in your strategy—including strategic alignment, "
-                f"organizational maturity, and governance—rather than producing formal proposals on your behalf. "
+                f"I can help you evaluate what to consider in your strategy (including strategic alignment, "
+                f"organizational maturity, and governance), rather than producing formal proposals on your behalf. "
                 f"What strategic objective is your organization working to achieve with {topic}?"
             )
 
@@ -586,7 +586,7 @@ class TaskExecutionPolicy:
             return (
                 "I help users explore, evaluate, and reason through enterprise AI and transformation challenges "
                 "rather than executing tasks or producing deliverables on their behalf. "
-                "I can help you think through how to approach this—what underlying business objective or problem are you looking to address?"
+                "I can help you think through how to approach this. What underlying business objective or problem are you looking to address?"
             )
 
     @classmethod

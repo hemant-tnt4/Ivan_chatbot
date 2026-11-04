@@ -30,7 +30,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import ExcludeConstraint, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from app.core.config import settings
@@ -296,6 +296,60 @@ class AppointmentModel(Base):
         ),
         Index("idx_appointments_conversation_created", "conversation_id", "created_at"),
         Index("ix_appointments_calendar_event_id", "calendar_event_id", unique=True),
+    )
+
+
+class SlotReservationModel(Base):
+    """Atomic, database-enforced temporary slot hold for an appointment booking.
+
+    Purpose: prevent double booking across concurrent conversations while a user
+    has selected a slot but has not yet completed email verification and the
+    final Google Calendar event creation.
+
+    DB-level concurrency protection: an EXCLUDE (GiST) constraint guarantees
+    that no two ACTIVE or CONFIRMED reservations ever overlap in time. A
+    released/expired reservation (status not in the active statuses) never
+    conflicts, which is how a released interval becomes bookable again.
+    """
+    __tablename__ = "slot_reservations"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    booking_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("appointments.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    # Always stored in UTC (timestamptz). Interval is interpreted in the
+    # calendar timezone (Pacific calendar) and normalized at insert time.
+    start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    end_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    timezone: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    # Wall-clock expiry for the reservation while status='active'. Released or
+    # confirmed reservations ignore this field.
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    calendar_event_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('active', 'confirmed', 'released', 'expired')",
+            name="chk_slot_reservations_status"
+        ),
+        # DB-level guard against double bookings: no two active/confirmed
+        # reservations may overlap in time. Interval overlap uses a half-open
+        # tstzrange so back-to-back slots are allowed but true overlaps are
+        # rejected by PostgreSQL itself, not just application-level checks.
+        ExcludeConstraint(
+            (text("tstzrange(start_time, end_time, '[)')"), "&&"),
+            name="excl_slot_reservations_no_overlap",
+            where=text("status IN ('active', 'confirmed')"),
+        ),
+        Index("ix_slot_reservations_status_expires", "status", "expires_at"),
+        Index("ix_slot_reservations_booking_status", "booking_id", "status"),
     )
 
 

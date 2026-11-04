@@ -187,12 +187,14 @@ class MockDatabaseSession:
             conversation = self.conv_svc.conversations.get(str(ident), {})
             # ConversationModel stores its JSONB column under the Python
             # attribute `conv_metadata` (models.py) — the mock must match it.
+            meta_val = dict(conversation.get("metadata") or {})
             return SimpleNamespace(
                 id=ident,
                 session_id=conversation.get("session_id", "test_sess"),
                 owner_session_hash=conversation.get("owner_session_hash"),
                 user_id=conversation.get("user_id"),
-                conv_metadata=dict(conversation.get("metadata") or {}),
+                conv_metadata=meta_val,
+                metadata=meta_val,
             )
         if entity_cls is GuestSessionModel or getattr(entity_cls, "__name__", "") == "GuestSessionModel":
             return SimpleNamespace(

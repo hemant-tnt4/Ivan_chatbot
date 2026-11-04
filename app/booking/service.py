@@ -44,6 +44,17 @@ from app.booking.schemas import (
     BookingStatus,
 )
 from app.conversation.guest_sessions import hash_session_token
+from app.booking.reservations import (
+    SlotReservationConflict,
+    activate_reservation,
+    confirm_reservation,
+    get_consumable_reservation,
+    release_reservations,
+    reserve_slot,
+    reserved_ranges,
+    intervals_overlap,
+    sweep_expired_reservations,
+)
 from app.booking.topic_normalizer import LLMTopicNormalizer
 from app.core.config import Settings, settings
 from app.core.logging import logger
@@ -86,7 +97,54 @@ class AppointmentBookingService:
         "email": "That doesn't look like an email address. Please send one like contact@navthethi.com.",
         "phone": "I couldn't read a valid phone number there. Please include the number with its country/ISD code (e.g. +1 415 555 2671).",
         "name": "I didn't catch a name. Please send your full name, e.g. Priya Sharma.",
+        "company_name": "I didn't catch your company or organization name. What is your company or organization called?",
     }
+    FIELD_QUERY_COMPANY_PATTERN = re.compile(
+        r"\b(?:"
+        r"what(?:'s|\s+is)\s+(?:the\s+)?(?:name\s+of\s+my|my)\s+(?:company|organization|organisation|firm|workplace)|"
+        r"what\s+(?:company|organization|organisation)\s+(?:do\s+you\s+have|did\s+i\s+(?:say|give|tell)|am\s+i\s+from|do\s+i\s+work\s+(?:for|at))|"
+        r"which\s+company\s+(?:do\s+i\s+work\s+for|did\s+i\s+give|is\s+mine)|"
+        r"(?:do\s+you\s+know|tell\s+me)\s+(?:the\s+name\s+of\s+my|my)\s+(?:company|organization|organisation)|"
+        r"who\s+do\s+i\s+work\s+for|"
+        r"name\s+of\s+my\s+company"
+        r")\b",
+        re.IGNORECASE
+    )
+    FIELD_QUERY_NAME_PATTERN = re.compile(
+        r"\b(?:"
+        r"what(?:'s|\s+is)\s+my\s+name|"
+        r"what\s+name\s+(?:do\s+you\s+have|did\s+i\s+give)|"
+        r"who\s+am\s+i|"
+        r"(?:do\s+you\s+know|tell\s+me)\s+my\s+name"
+        r")\b",
+        re.IGNORECASE
+    )
+    FIELD_QUERY_EMAIL_PATTERN = re.compile(
+        r"\b(?:"
+        r"what(?:'s|\s+is)\s+my\s+(?:email|email\s+address|mail)|"
+        r"what\s+email\s+(?:do\s+you\s+have|did\s+i\s+give|address\s+did\s+i\s+give)|"
+        r"which\s+email\s+did\s+i\s+provide|"
+        r"(?:do\s+you\s+know|tell\s+me)\s+my\s+email"
+        r")\b",
+        re.IGNORECASE
+    )
+    FIELD_QUERY_PHONE_PATTERN = re.compile(
+        r"\b(?:"
+        r"what(?:'s|\s+is)\s+my\s+(?:phone|phone\s+number|mobile|mobile\s+number|number)|"
+        r"what\s+(?:phone|number)\s+(?:do\s+you\s+have|did\s+i\s+give)|"
+        r"(?:do\s+you\s+know|tell\s+me)\s+my\s+(?:phone|number)"
+        r")\b",
+        re.IGNORECASE
+    )
+    FIELD_QUERY_ISSUE_PATTERN = re.compile(
+        r"\b(?:"
+        r"what(?:'s|\s+is)\s+(?:the\s+reason\s+for\s+(?:our|the|my)\s+meeting|my\s+meeting\s+reason|the\s+topic|my\s+issue|my\s+problem)|"
+        r"what\s+are\s+we\s+(?:meeting\s+about|discussing)|"
+        r"what\s+(?:reason|topic|issue)\s+did\s+i\s+give|"
+        r"why\s+are\s+we\s+meeting"
+        r")\b",
+        re.IGNORECASE
+    )
     # Rule 22: Intended wording when phone callback verification is enabled
     PHONE_CALLBACK_PREFERENCE_PROMPT = (
         "The meeting will take place over Google Meet, but if you'd prefer to receive a phone call from Nav, "
@@ -167,7 +225,7 @@ class AppointmentBookingService:
         re.IGNORECASE
     )
     CALL_PREFERENCE_AFFIRMATIVE_PATTERN = re.compile(
-        r"\b(?:yes|yeah|yep|yup|sure|please|call\s+me|i\s+would|definitely|absolutely|of\s+course)\b",
+        r"\b(?:yes|yed|yess|ues|tes|yea|ya|yup|yeah|yep|sure|please|call\s+me|i\s+would|definitely|absolutely|of\s+course)\b",
         re.IGNORECASE
     )
     ASSESSMENT_ACCESS_PATTERN = re.compile(
@@ -226,7 +284,7 @@ class AppointmentBookingService:
 
     AVAILABILITY_CONFIRMATION_PATTERN = re.compile(
         r"^(?:"
-        r"yes(?:\s+please)?|yeah|yep|sure|okay|ok|certainly|definitely|"
+        r"yes(?:\s+please)?|yed|yess|ues|tes|yea|ya|yup|yeah|yep|sure|okay|ok|certainly|definitely|"
         r"sounds\s+good|that\s+works\s+for\s+me|that\s+would\s+be\s+great|"
         r"let's\s+proceed|let's\s+do\s+it|go\s+ahead|all\s+set|"
         r"i\s+would|i\s+am\s+good\s+with\s+that|please\s+do|book\s+it|please\s+book\s+it"
@@ -385,7 +443,7 @@ class AppointmentBookingService:
     )
     COMPANY_PATTERN = re.compile(
         r"\b(?:from|my company is|my organization is|my organisation is|"
-        r"our company is|our organization is|i work at)\s+"
+        r"our company is|our organization is|i work at|company(?:\s+name)?\s*[:=])\s+"
         r"(.+?)(?=[,.!?]|\s+(?:my email|email is|and my|and i|i want|we want|my phone|phone number)\b|$)",
         re.IGNORECASE
     )
@@ -427,6 +485,71 @@ class AppointmentBookingService:
         r")",
         re.IGNORECASE
     )
+
+    @classmethod
+    def is_valid_company_name(cls, cand: Optional[str], issue: Optional[str] = None) -> bool:
+        """Validate that candidate string is plausibly a company/organization name.
+
+        Rejects questions, conversational phrases, meeting reasons, sentences,
+        and strings overlapping with the appointment issue.
+        """
+        if not cand or not isinstance(cand, str):
+            return False
+        clean = cand.strip().rstrip(".?! \t\n\r")
+        if len(clean) < 2 or len(clean) > 100:
+            return False
+
+        # Reject questions
+        if "?" in cand or cls.INQUIRY_QUESTION_PATTERN.search(clean):
+            return False
+        if re.match(
+            r"^(?:what|why|how|who|when|where|which|can|could|would|will|is|are|do|does|did|should|may)\b",
+            clean,
+            re.IGNORECASE
+        ):
+            return False
+
+        # Reject conversational filler, acknowledgments, objections, refusals, cancellations
+        if re.fullmatch(
+            r"(?:yes|no|nope|sure|ok|okay|yep|yeah|thanks|thank\s+you|please|hello|hi|hey|bye|goodbye|definitely|certainly|none|n/a|na|nil)[.!]?",
+            clean,
+            re.IGNORECASE
+        ):
+            return False
+
+        # Reject personal sentences / introductory clauses / meeting reason statements
+        if re.match(
+            r"^(?:i\s+am|i'm|we\s+are|we're|i\s+want|we\s+want|i\s+need|we\s+need|"
+            r"i\s+would\s+like|we\s+would\s+like|i\s+have|we\s+have|i\s+don'?t|we\s+don'?t|"
+            r"i\s+think|we\s+think|i\s+prefer|my\s+problem|my\s+issue|our\s+problem|our\s+issue|"
+            r"my\s+name|the\s+reason\s+for|we\s+previously|as\s+we\s+discussed)\b",
+            clean,
+            re.IGNORECASE
+        ):
+            return False
+
+        # Reject problem/issue-like descriptions
+        if re.search(
+            r"\b(?:problem|issue|challenge|struggling|facing|integrating\s+ai|business\s+operation|"
+            r"operational|discuss|talk\s+about|regarding|meeting|consultation|transformation\s+roadmap|"
+            r"schedule|appointment|book\s+(?:an?\s+)?appointment)\b",
+            clean,
+            re.IGNORECASE
+        ):
+            return False
+
+        # Reject contact details (emails, phone numbers, urls)
+        if cls.EMAIL_PATTERN.search(clean) or cls.PHONE_PATTERN.search(clean) or "http" in clean.lower():
+            return False
+
+        # Reject candidate matching the meeting issue exactly
+        if issue:
+            clean_issue = issue.strip().rstrip(".?! \t\n\r").lower()
+            clean_cand = clean.lower()
+            if clean_cand == clean_issue:
+                return False
+
+        return True
 
     @classmethod
     def is_factual_media_lookup(cls, text: Optional[str]) -> bool:
@@ -1011,6 +1134,72 @@ class AppointmentBookingService:
         await self._sync_user_memory(booking, conversation_id)
         return booking
 
+    def _handle_field_query(
+        self, booking: AppointmentModel, user_message: str
+    ) -> Optional[tuple[str, dict]]:
+        """Answer questions about collected or missing booking fields directly from structured state."""
+        q = user_message.strip()
+        matched_field = None
+        if self.FIELD_QUERY_COMPANY_PATTERN.search(q):
+            matched_field = "company_name"
+        elif self.FIELD_QUERY_NAME_PATTERN.search(q):
+            matched_field = "name"
+        elif self.FIELD_QUERY_EMAIL_PATTERN.search(q):
+            matched_field = "email"
+        elif self.FIELD_QUERY_PHONE_PATTERN.search(q):
+            matched_field = "phone"
+        elif self.FIELD_QUERY_ISSUE_PATTERN.search(q):
+            matched_field = "issue"
+
+        if matched_field is None:
+            return None
+
+        val = getattr(booking, matched_field, None)
+        missing = self._missing_fields(booking)
+        is_missing = not val
+
+        if matched_field == "company_name":
+            if val:
+                response = f"Your company name is {val}."
+            else:
+                response = "You haven't provided your company or organization name yet."
+        elif matched_field == "name":
+            if val:
+                response = f"Your name is {val}."
+            else:
+                response = "You haven't provided your name yet."
+        elif matched_field == "email":
+            if val:
+                response = f"Your email address is {val}."
+            else:
+                response = "You haven't provided your email address yet."
+        elif matched_field == "phone":
+            if val:
+                response = f"Your phone number is {val}."
+            else:
+                response = "You haven't provided your phone number yet."
+        elif matched_field == "issue":
+            if val:
+                response = f"The reason for your meeting with Nav is {val}."
+            else:
+                response = "You haven't specified the topic for your meeting yet."
+
+        if missing:
+            first_missing = missing[0]
+            if is_missing and first_missing == matched_field:
+                response += f" {self.FIELD_QUESTIONS[first_missing]}"
+            else:
+                response += f" Let's continue: {self.FIELD_QUESTIONS[first_missing]}"
+            return (
+                response,
+                self._chat_metadata(booking, "collecting_details", missing, awaiting_personal_info=True)
+            )
+
+        return (
+            response,
+            self._chat_metadata(booking, "field_query_answered")
+        )
+
     async def handle_chat_turn(
         self,
         conversation_id: uuid.UUID,
@@ -1113,6 +1302,12 @@ class AppointmentBookingService:
                 f"You can reach Nav directly by email at **{self.NAV_DIRECT_EMAIL}** or connect with him on LinkedIn at [LinkedIn](https://www.linkedin.com/in/navthethi/).",
                 {"state": "direct_email_provided"}
             )
+
+        if booking is not None:
+            field_query_reply = self._handle_field_query(booking, user_message)
+            if field_query_reply is not None:
+                await self.session.commit()
+                return field_query_reply
 
         if booking is None:
             if not force_booking_intent:
@@ -1303,6 +1498,8 @@ class AppointmentBookingService:
             if wants_call is None and self.CANCEL_PATTERN.search(user_message):
                 booking.status = BookingStatus.CANCELLED.value
                 booking.state = BookingState.CANCELLED.value
+                if self._reservations_available():
+                    await release_reservations(self.session, booking.id)
                 await self.session.commit()
                 return (
                     "I've cancelled this appointment request as requested. How else can I assist you?",
@@ -1346,13 +1543,20 @@ class AppointmentBookingService:
                 if booking.start_time is not None:
                     session_id = conversation.session_id if conversation else None
                     operating_tz = await self._get_operating_timezone()
-                    booked = await self.book_selected_slot(
-                        booking.id,
-                        conversation_id,
-                        session_id,
-                        booking.start_time,
-                        booking.timezone or operating_tz,
-                    )
+                    try:
+                        booked = await self.book_selected_slot(
+                            booking.id,
+                            conversation_id,
+                            session_id,
+                            booking.start_time,
+                            booking.timezone or operating_tz,
+                        )
+                    except SlotUnavailable as exc:
+                        return self._slot_taken_response(
+                            booking,
+                            exc.availability,
+                            prefix="Sorry, that appointment time was just booked by someone else.",
+                        )
                     local_zone = ZoneInfo(booked.timezone or operating_tz)
                     dur = int((booked.end_time - booked.start_time).total_seconds() // 60)
                     is_pacific = "Los_Angeles" in (booked.timezone or "") or "Pacific" in (booked.timezone or "")
@@ -1381,6 +1585,10 @@ class AppointmentBookingService:
                     "Thank you, I've noted your preference! Please enter the 6-digit verification code sent to your email so I can confirm your appointment.",
                     self._chat_metadata(booking, "awaiting_email_verification")
                 )
+
+        # Sanitize booking.company_name if invalid
+        if booking.company_name and not self.is_valid_company_name(booking.company_name, issue=booking.issue):
+            booking.company_name = None
 
         # Capture authoritative booking details present before this turn's processing
         details_before = (booking.name, booking.email, booking.phone, booking.company_name, booking.issue)
@@ -1437,10 +1645,15 @@ class AppointmentBookingService:
                                 continue
                             if (
                                 k in ("company", "company_name")
-                                and asked_field != "company_name"
-                                and not self.COMPANY_PATTERN.search(user_message)
-                                and str(mem_facts[k] or "").strip().rstrip(".,").casefold()
-                                == user_message.strip().rstrip(".,!? ").casefold()
+                                and (
+                                    not self.is_valid_company_name(mem_facts[k], issue=combined_details.get("issue"))
+                                    or (
+                                        asked_field != "company_name"
+                                        and not self.COMPANY_PATTERN.search(user_message)
+                                        and str(mem_facts[k] or "").strip().rstrip(".,").casefold()
+                                        == user_message.strip().rstrip(".,!? ").casefold()
+                                    )
+                                )
                             ):
                                 continue
                             combined_details[k] = mem_facts[k]
@@ -1461,6 +1674,8 @@ class AppointmentBookingService:
                 for k in ("name", "company_name", "phone", "issue"):
                     val = getattr(past_appt, k, None)
                     if val and not combined_details.get(k):
+                        if k == "company_name" and not self.is_valid_company_name(val, issue=combined_details.get("issue")):
+                            continue
                         if k == "issue":
                             if isinstance(val, str) and not self.is_pure_contact_request(val):
                                 combined_details["issue"] = self.normalize_meeting_reason(val)
@@ -1517,6 +1732,8 @@ class AppointmentBookingService:
         if response_cat == BookingResponseCategory.BOOKING_CANCELLATION:
             booking.status = BookingStatus.CANCELLED.value
             booking.state = BookingState.CANCELLED.value
+            if self._reservations_available():
+                await release_reservations(self.session, booking.id)
             await self.session.commit()
             issue_ctx = self._format_meeting_context(booking.issue)
             return (
@@ -1530,6 +1747,8 @@ class AppointmentBookingService:
         if response_cat == BookingResponseCategory.PRIVACY_REFUSAL:
             booking.status = BookingStatus.CANCELLED.value
             booking.state = BookingState.CANCELLED.value
+            if self._reservations_available():
+                await release_reservations(self.session, booking.id)
             await self.session.commit()
             issue_ctx = self._format_meeting_context(booking.issue)
 
@@ -1929,13 +2148,23 @@ class AppointmentBookingService:
             # Rule 22: Until phone OTP is implemented, do not ask phone preference question.
             session_id = conversation.session_id if conversation else None
             operating_tz = await self._get_operating_timezone()
-            booked = await self.book_selected_slot(
-                booking.id,
-                conversation_id,
-                session_id,
-                booking.start_time,
-                booking.timezone or operating_tz,
-            )
+            try:
+                booked = await self.book_selected_slot(
+                    booking.id,
+                    conversation_id,
+                    session_id,
+                    booking.start_time,
+                    booking.timezone or operating_tz,
+                )
+            except SlotUnavailable as exc:
+                # Another user's reservation consumed the interval while this
+                # booking awaited email verification (or the hold expired and
+                # the slot was re-taken). Reject gracefully + refreshed times.
+                return self._slot_taken_response(
+                    booking,
+                    exc.availability,
+                    prefix="Sorry, that appointment time was just booked by someone else.",
+                )
             local_zone = ZoneInfo(booked.timezone or operating_tz)
             dur = int((booked.end_time - booked.start_time).total_seconds() // 60)
             is_pacific = "Los_Angeles" in (booked.timezone or "") or "Pacific" in (booked.timezone or "")
@@ -2008,6 +2237,70 @@ class AppointmentBookingService:
             )
 
         selected_slot_obj = availability.slots[slot_index]
+
+        # Prefer the concrete slot the user picked from the last shown list
+        # (stored in conversation metadata) over an index match against a
+        # re-fetched list: another user's reservation may have shrunk the
+        # fresh list and shifted the indexes.
+        cached_slots = conv_meta.get("slots") if isinstance(conv_meta, dict) else None
+        if isinstance(cached_slots, list) and 0 <= slot_index < len(cached_slots):
+            try:
+                cached_slot = AppointmentSlot(**cached_slots[slot_index])
+            except (TypeError, ValueError, KeyError):
+                cached_slot = None
+                logger.debug("Cached slot metadata was not parseable; using index match")
+            if cached_slot is not None:
+                exact_match = next(
+                    (
+                        slot for slot in availability.slots
+                        if slot.start == cached_slot.start and slot.end == cached_slot.end
+                    ),
+                    None,
+                )
+                if exact_match is not None:
+                    selected_slot_obj = exact_match
+                elif not any(
+                    slot.start == cached_slot.start for slot in availability.slots
+                ):
+                    # The exact slot the user chose is gone (reserved or booked
+                    # elsewhere) — reject gracefully with refreshed times.
+                    return self._slot_taken_response(
+                        booking,
+                        availability,
+                        prefix="Sorry, that slot was just taken by someone else.",
+                    )
+
+        # Atomically reserve the interval before persisting the selection.
+        # PostgreSQL's EXCLUDE constraint on slot_reservations guarantees only
+        # one active/confirmed hold per overlapping interval.
+        if self._reservations_available():
+            try:
+                await reserve_slot(
+                    self.session,
+                    booking.id,
+                    selected_slot_obj.start,
+                    selected_slot_obj.end,
+                    availability.timezone,
+                    expires_in_seconds=self.config.APPOINTMENT_RESERVATION_EXPIRY_SECONDS,
+                )
+            except SlotReservationConflict:
+                try:
+                    refreshed = await self.get_availability(
+                        booking.id,
+                        conversation_id,
+                        variant=slots_variant,
+                    )
+                except (CalendarNotConfigured, CalendarError):
+                    logger.exception(
+                        "Refreshed availability lookup failed for booking_id=%s", booking.id
+                    )
+                    return (
+                        "Sorry, that slot was just taken. I couldn't fetch the current "
+                        "availability either — please try again in a moment.",
+                        self._chat_metadata(booking, "slot_unavailable"),
+                    )
+                return self._slot_taken_response(booking, refreshed)
+
         booking.start_time = selected_slot_obj.start
         booking.end_time = selected_slot_obj.end
         booking.timezone = availability.timezone
@@ -2205,6 +2498,34 @@ class AppointmentBookingService:
             return default_tz
         return await asyncio.to_thread(self.calendar.get_timezone)
 
+    def _reservations_available(self) -> bool:
+        """Whether DB-backed slot reservations apply in the current context.
+
+        Reservation gating is only meaningful against a real database session;
+        mocked sessions (unit tests) skip the reservation layer entirely and
+        fall back to the previous availability-based behavior.
+        """
+        enabled = getattr(self.config, "APPOINTMENT_SLOT_RESERVATION_ENABLED", True)
+        return bool(enabled) and isinstance(self.session, AsyncSession)
+
+    def _slot_taken_response(
+        self,
+        booking: AppointmentModel,
+        refreshed: AppointmentAvailability,
+        prefix: str = "Sorry, that slot was just taken by someone else.",
+    ) -> tuple[str, dict]:
+        """Graceful rejection with refreshed availability (no 500s)."""
+        fresh_response = self._format_slots(refreshed)
+        return (
+            f"{prefix} Here are the updated available times:\n\n{fresh_response}",
+            self._chat_metadata(
+                booking,
+                "slot_unavailable",
+                slots=[slot.model_dump(mode="json") for slot in refreshed.slots],
+                timezone=refreshed.timezone,
+            ),
+        )
+
     async def get_availability(
         self,
         booking_id: uuid.UUID,
@@ -2306,6 +2627,33 @@ class AppointmentBookingService:
             if matching:
                 slots = matching
 
+        # Exclude intervals already held by another user's active reservation
+        # (or a confirmed appointment) so a reserved slot is never offered or
+        # silently re-booked while the first user completes verification.
+        if self._reservations_available():
+            try:
+                await sweep_expired_reservations(self.session)
+                reserved = await reserved_ranges(
+                    self.session,
+                    query_start,
+                    query_end,
+                    exclude_booking_id=booking.id,
+                )
+                if reserved:
+                    slots = [
+                        slot for slot in slots
+                        if not any(
+                            intervals_overlap(slot.start, slot.end, r_start, r_end)
+                            for r_start, r_end in reserved
+                        )
+                    ]
+            except Exception:
+                logger.exception(
+                    "Reservation filtering failed for booking_id=%s; "
+                    "falling back to calendar-only availability",
+                    booking.id,
+                )
+
         return AppointmentAvailability(
             booking_id=booking.id,
             date=effective_requested_date,
@@ -2376,36 +2724,86 @@ class AppointmentBookingService:
             if (booking.start_time and booking.end_time)
             else self.config.APPOINTMENT_SLOT_DURATION_MINUTES
         )
-        availability = await self.get_availability(
-            booking_id,
-            conversation_id,
-            requested_date=localized_start.date(),
-            session_id=session_id,
-            slot_duration=slot_dur,
-        )
-        selected_slot = next(
-            (
-                slot for slot in availability.slots
-                if slot.start == localized_start
-            ),
-            None
-        )
-        if selected_slot is None:
-            await self.session.rollback()
-            refreshed = await self.get_availability(
+        localized_end = localized_start + timedelta(minutes=slot_dur)
+
+        # The DB reservation (created when the user originally picked the slot)
+        # is the transactional source of truth while email verification ran:
+        # consume it directly instead of re-deriving availability from Google.
+        hold = None
+        if self._reservations_available():
+            try:
+                hold = await get_consumable_reservation(
+                    self.session, booking.id, localized_start, localized_end
+                )
+            except Exception:
+                logger.exception(
+                    "Reservation lookup failed for booking_id=%s; "
+                    "falling back to availability re-check",
+                    booking.id,
+                )
+                hold = None
+
+        if hold is not None:
+            selected_start = localized_start
+            selected_end = localized_end
+            selected_timezone = timezone_name
+        else:
+            availability = await self.get_availability(
                 booking_id,
                 conversation_id,
                 requested_date=localized_start.date(),
                 session_id=session_id,
                 slot_duration=slot_dur,
             )
-            raise SlotUnavailable(refreshed)
+            selected_slot = next(
+                (
+                    slot for slot in availability.slots
+                    if slot.start == localized_start
+                ),
+                None
+            )
+            if selected_slot is None:
+                await self.session.rollback()
+                refreshed = await self.get_availability(
+                    booking_id,
+                    conversation_id,
+                    requested_date=localized_start.date(),
+                    session_id=session_id,
+                    slot_duration=slot_dur,
+                )
+                raise SlotUnavailable(refreshed)
+            selected_start = selected_slot.start
+            selected_end = selected_slot.end
+            selected_timezone = availability.timezone
+
+            # No prior hold (legacy row or API-driven booking): take one now so
+            # the confirmed interval is also enforced at the database level.
+            if self._reservations_available():
+                try:
+                    await reserve_slot(
+                        self.session,
+                        booking.id,
+                        selected_start,
+                        selected_end,
+                        selected_timezone,
+                        expires_in_seconds=self.config.APPOINTMENT_RESERVATION_EXPIRY_SECONDS,
+                    )
+                except SlotReservationConflict:
+                    await self.session.rollback()
+                    refreshed = await self.get_availability(
+                        booking_id,
+                        conversation_id,
+                        requested_date=localized_start.date(),
+                        session_id=session_id,
+                        slot_duration=slot_dur,
+                    )
+                    raise SlotUnavailable(refreshed) from None
 
         booking.state = BookingState.BOOKING_IN_PROGRESS.value
         booking.status = BookingStatus.PENDING.value
-        booking.start_time = selected_slot.start
-        booking.end_time = selected_slot.end
-        booking.timezone = availability.timezone
+        booking.start_time = selected_start
+        booking.end_time = selected_end
+        booking.timezone = selected_timezone
         booking.calendar_event_id = event_id
         await self.session.commit()
 
@@ -2422,6 +2820,10 @@ class AppointmentBookingService:
                 self._event_payload(booking, event_id, wants_phone_call=wants_phone_call, config=self.config)
             )
         except CalendarError:
+            if self._reservations_available():
+                # Release the hold so the interval becomes bookable again.
+                await release_reservations(self.session, booking.id)
+                await self.session.commit()
             booking.status = BookingStatus.FAILED.value
             booking.state = BookingState.BOOKING_FAILED.value
             await self.session.commit()
@@ -2430,6 +2832,27 @@ class AppointmentBookingService:
         booking.calendar_event_id = event.get("id", event_id)
         booking.status = BookingStatus.CONFIRMED.value
         booking.state = BookingState.BOOKED.value
+        if self._reservations_available():
+            if hold is not None:
+                await confirm_reservation(
+                    self.session, booking.id, event.get("id", event_id)
+                )
+            else:
+                # Best-effort durable record for flows finalized without a
+                # prior temporary hold.
+                try:
+                    await activate_reservation(
+                        self.session,
+                        booking.id,
+                        selected_start,
+                        selected_end,
+                        selected_timezone,
+                        calendar_event_id=event.get("id", event_id),
+                    )
+                except Exception:
+                    logger.exception(
+                        "Deferred reservation record failed for booking_id=%s", booking.id
+                    )
         await self.session.commit()
         return booking
 
@@ -2463,6 +2886,9 @@ class AppointmentBookingService:
             )
         booking.status = BookingStatus.CANCELLED.value
         booking.state = BookingState.CANCELLED.value
+        # Free the interval: released rows never conflict in slot_reservations.
+        if self._reservations_available():
+            await release_reservations(self.session, booking.id, include_confirmed=True)
         await self.session.commit()
         return booking
 
@@ -2529,7 +2955,27 @@ class AppointmentBookingService:
         if conflicts:
             raise InvalidBookingRequest("The selected time is no longer available.")
 
-        previous_start, previous_end = booking.start_time, booking.end_time
+        # Reservation lifecycle: release the old hold, then take the new
+        # interval under the EXCLUDE constraint before touching Google. Any
+        # overlap (another user's hold or confirmed appointment) aborts here.
+        if self._reservations_available():
+            await release_reservations(self.session, booking.id, include_confirmed=True)
+            try:
+                await reserve_slot(
+                    self.session,
+                    booking.id,
+                    localized_start,
+                    localized_end,
+                    timezone_name,
+                    expires_in_seconds=self.config.APPOINTMENT_RESERVATION_EXPIRY_SECONDS,
+                )
+            except SlotReservationConflict as exc:
+                # reserve_slot already rolled back its own failed savepoint
+                # plus surrounding transaction state.
+                raise InvalidBookingRequest(
+                    "The selected time is no longer available."
+                ) from exc
+
         booking.start_time = localized_start
         booking.end_time = localized_end
         booking.timezone = timezone_name
@@ -2540,12 +2986,12 @@ class AppointmentBookingService:
                 self._event_payload(booking, booking.calendar_event_id)
             )
         except CalendarError:
-            booking.start_time = previous_start
-            booking.end_time = previous_end
             await self.session.rollback()
             raise
         booking.start_time = self._event_datetime(event, "start")
         booking.end_time = self._event_datetime(event, "end")
+        if self._reservations_available():
+            await confirm_reservation(self.session, booking.id, booking.calendar_event_id)
         await self.session.commit()
         return booking
 
@@ -2784,7 +3230,7 @@ class AppointmentBookingService:
                         re.IGNORECASE
                     ))
                     is_affirmative_or_ack = bool(re.search(
-                        r"^(?:yes|sure|ok|okay|yep|yeah|please|definitely|certainly|no|nope|thanks|thank\s+you)(?:[\s,]+(?:please|thanks|thank\s+you|nav|ivan))?[.!]?$",
+                        r"^(?:yes|yed|yess|ues|tes|yea|sure|ok|okay|yep|yeah|please|definitely|certainly|no|nope|thanks|thank\s+you)(?:[\s,]+(?:please|thanks|thank\s+you|nav|ivan))?[.!]?$",
                         candidate,
                         re.IGNORECASE
                     ))
@@ -2808,7 +3254,9 @@ class AppointmentBookingService:
         # 5. Company Name extraction
         company_match = self.COMPANY_PATTERN.search(message)
         if company_match:
-            booking.company_name = company_match.group(1).strip().rstrip(".,")
+            cand = company_match.group(1).strip().rstrip(".,")
+            if self.is_valid_company_name(cand, issue=booking.issue):
+                booking.company_name = cand
         elif booking.company_name is None:
             if asked("company_name"):
                 alt_match = re.search(
@@ -2817,27 +3265,24 @@ class AppointmentBookingService:
                     re.IGNORECASE
                 )
                 if alt_match:
-                    booking.company_name = alt_match.group(1).strip().rstrip(".,")
+                    cand = alt_match.group(1).strip().rstrip(".,")
+                    if self.is_valid_company_name(cand, issue=booking.issue):
+                        booking.company_name = cand
                 elif not self.EMAIL_PATTERN.search(message) and not self.PHONE_PATTERN.search(message):
                     candidate = message.strip().rstrip(".")
-                    is_issue_like = bool(re.search(
-                        r"\b(?:discuss|talk|regarding|about|meeting|issue|problem|help|strategy|consult|want to|like to|need|implementing|transformation)\b",
-                        candidate,
-                        re.IGNORECASE
-                    ))
-                    if not is_issue_like and len(candidate) <= 100:
+                    if self.is_valid_company_name(candidate, issue=booking.issue):
                         booking.company_name = candidate
             elif re.search(r"[,;\n]", message):
                 parts = [p.strip() for p in re.split(r"[,;\n]+", message) if p.strip()]
                 for p in parts:
+                    clean_p = p.rstrip(".")
                     if (
-                        p != booking.name
-                        and not self.EMAIL_PATTERN.search(p)
-                        and not self.PHONE_PATTERN.search(p)
-                        and len(p) <= 60
-                        and not re.search(r"\b(?:yes|no|sure|cancel|book|schedule|hi|hello|hey|thanks|thank you)\b", p, re.IGNORECASE)
+                        clean_p != booking.name
+                        and not self.EMAIL_PATTERN.search(clean_p)
+                        and not self.PHONE_PATTERN.search(clean_p)
+                        and self.is_valid_company_name(clean_p, issue=booking.issue)
                     ):
-                        booking.company_name = p
+                        booking.company_name = clean_p
                         break
 
         # 6. Requested Time Text
@@ -2861,7 +3306,7 @@ class AppointmentBookingService:
                     facts["email"] = booking.email
                 if booking.phone:
                     facts["phone"] = booking.phone
-                if booking.company_name:
+                if booking.company_name and self.is_valid_company_name(booking.company_name, issue=booking.issue):
                     facts["company"] = booking.company_name
                     facts["company_name"] = booking.company_name
                 if booking.issue:
@@ -3207,6 +3652,12 @@ class AppointmentBookingService:
                         self._set_valid_phone(booking, clean_val)
                     except InvalidBookingRequest:
                         pass
+                elif field == "company_name":
+                    if self.is_valid_company_name(clean_val, issue=booking.issue):
+                        setattr(booking, field, clean_val)
+                elif field == "issue":
+                    if not self.is_pure_contact_request(clean_val):
+                        setattr(booking, field, self.normalize_meeting_reason(clean_val))
                 else:
                     setattr(booking, field, clean_val)
 

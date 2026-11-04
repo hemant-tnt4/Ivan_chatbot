@@ -16,6 +16,7 @@ from app.core.logging import logger
 from app.db.session import get_db_session
 from app.orchestration.qa_orchestrator import ConversationQAOrchestrator
 from app.orchestration.schemas import QARequest, QAResponse
+from app.response.punctuation_sanitizer import sanitize_em_dashes
 
 router = APIRouter(tags=["Chat"])
 
@@ -150,6 +151,11 @@ async def chat_stream(
     async def event_generator():
         try:
             async for event in orchestrator.answer_stream(qa_request):
+                if isinstance(event, dict):
+                    if "token" in event and isinstance(event["token"], str):
+                        event["token"] = sanitize_em_dashes(event["token"])
+                    if "answer" in event and isinstance(event["answer"], str):
+                        event["answer"] = sanitize_em_dashes(event["answer"])
                 yield f"data: {json.dumps(event)}\n\n"
         except Exception as e:
             logger.exception(f"Error in chat_stream event_generator: {e}")

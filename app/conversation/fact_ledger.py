@@ -480,20 +480,22 @@ def extract_facts_from_message(
             cand = re.sub(r"^(?:the\s+)?(?:CTO|CEO|COO|CIO|CFO|CMO|founder|co-founder|director|head|vp|manager|lead)?\s*(?:at|of|for)?\s*", "", cand, flags=re.IGNORECASE).strip()
             cand = cand.rstrip(",")
             if len(cand) >= 2 and not _is_hypothetical_or_conditional(message, comp_m.start(), comp_m.end()):
-                seen_spans.append((comp_m.start(), comp_m.end()))
-                facts.append(ConversationFact(
-                    conversation_id=conversation_id,
-                    category="identity",
-                    key="company",
-                    label="Company Name",
-                    original_value=cand,
-                    normalized_value=cand,
-                    source_message_id=message_id,
-                    source_turn=turn,
-                    source_excerpt=comp_m.group(0).strip(),
-                    source_attribution="user_stated"
-                ))
-                seen_keys.add("company")
+                from app.booking.service import AppointmentBookingService
+                if AppointmentBookingService.is_valid_company_name(cand):
+                    seen_spans.append((comp_m.start(), comp_m.end()))
+                    facts.append(ConversationFact(
+                        conversation_id=conversation_id,
+                        category="identity",
+                        key="company",
+                        label="Company Name",
+                        original_value=cand,
+                        normalized_value=cand,
+                        source_message_id=message_id,
+                        source_turn=turn,
+                        source_excerpt=comp_m.group(0).strip(),
+                        source_attribution="user_stated"
+                    ))
+                    seen_keys.add("company")
 
     role_m = re.search(
         r"\b(?:i am the|i'm the|i am a|i'm a|my role is|as the|serving as)\s+"
