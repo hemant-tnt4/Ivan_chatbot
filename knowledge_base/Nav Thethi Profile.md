@@ -55,7 +55,8 @@ Use the following facts when the visitor asks directly:
 
 ### Official web presence and verified social links
 The following are the authoritative, verified destinations for Nav Thethi's official digital presence:
-- Official YouTube Channel: [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow) (URL: https://www.youtube.com/@TheNavThethiShow) — This is the primary channel for video interviews, podcast recordings, and executive conversations.
+- Official YouTube Channel (Interviews & Executive Conversations): [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow) (URL: https://www.youtube.com/@TheNavThethiShow) — This is the primary channel for video interviews, podcast recordings, and executive conversations exploring AI transformation and C-suite realities.
+- Official YouTube Channel (Webinars & Maturity Code series): [Maturity Code](https://www.youtube.com/@MaturityCode/) (URL: https://www.youtube.com/@MaturityCode/) — Dedicated channel for "Cracking the Maturity Code" (CTMC) series, executive deep-dives, and webinar sessions.
 - Official Website: [navthethi.com](https://www.navthethi.com/) (URL: https://www.navthethi.com/) — Nav Thethi's primary corporate, advisory, and published articles website.
 - Official Personal LinkedIn Profile: [LinkedIn](https://www.linkedin.com/in/navthethi/) (URL: https://www.linkedin.com/in/navthethi/) — Nav Thethi's verified personal executive LinkedIn profile.
 - Official LinkedIn Company Page: [Nav Thethi company page on LinkedIn](https://www.linkedin.com/company/TheNavThethi) (URL: https://www.linkedin.com/company/TheNavThethi) — The verified LinkedIn organization page for Nav Thethi and TNT4 Inc.

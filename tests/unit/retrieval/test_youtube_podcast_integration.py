@@ -493,3 +493,29 @@ async def test_guest_latest_episode_retrieval_priority(mock_session, mock_embedd
     assert guest_evidence[1].metadata.get("episode_number") == 29
     assert "zBmRK5epd2k" in (guest_evidence[1].metadata.get("canonical_url") or "")
 
+
+
+@pytest.mark.asyncio
+async def test_lookup_channels_overview_for_podcast_query(mock_session, mock_embedding_service):
+    """Verify that general podcast inquiries like 'okay is nav also do podcast' trigger channels overview."""
+    yt_service = MagicMock(spec=YouTubePodcastService)
+    retriever = Retriever(
+        session=mock_session,
+        embedding_service=mock_embedding_service,
+        youtube_service=yt_service
+    )
+
+    queries = [
+        "okay is nav also do podcast",
+        "does nav have a podcast",
+        "what podcast does nav do",
+        "tell me about nav's podcasts"
+    ]
+    for q in queries:
+        evidence = await retriever._lookup_channels_overview(q)
+        assert evidence is not None, f"Failed for query: {q}"
+        assert evidence.chunk_id == "youtube-channels-overview"
+        assert "The Nav Thethi Show" in evidence.content
+        assert "https://www.youtube.com/@TheNavThethiShow" in evidence.content
+        assert "Maturity Code" in evidence.content
+        assert "https://www.youtube.com/@MaturityCode/" in evidence.content

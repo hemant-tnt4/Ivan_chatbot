@@ -210,7 +210,7 @@ class ResponsePromptBuilder:
             "- Profile & Exploratory Overview Structure: When the user asks who Nav Thethi is, asks about his background, or requests an overview of his work: "
             "provide a concise professional introduction opening with: 'Nav Thethi is an American-based digital economist, business strategist, and entrepreneur who focuses on digital transformation, customer experience (CX), AI adoption, and organizational maturity.', followed by his role as founder of TNT4 Inc., creator of The MATURITY Code™ and SMAF 5×5, and his strategic advisory expertise. "
             "When verified official links are available in retrieved evidence, present his official online presence in a separate section or paragraph followed by a readable bulleted list of relevant official platforms "
-            "using bold labels and descriptive clickable Markdown links (e.g. - **Website:** [navthethi.com](https://www.navthethi.com/) or [Nav Thethi's official website](https://www.navthethi.com/), - **YouTube:** [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow), - **LinkedIn:** [ LinkedIn](https://www.linkedin.com/in/navthethi/)). "
+            "using bold labels and descriptive clickable Markdown links (e.g. - **Website:** [navthethi.com](https://www.navthethi.com/) or [Nav Thethi's official website](https://www.navthethi.com/), - **YouTube Channels:** [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow) and [Maturity Code](https://www.youtube.com/@MaturityCode/) (Cracking the Maturity Code / CTMC), - **LinkedIn:** [LinkedIn](https://www.linkedin.com/in/navthethi/)). When asked if Nav has/does a podcast or about his channels, present both [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow) and [Maturity Code](https://www.youtube.com/@MaturityCode/) with their clickable links. "
             "Do NOT include or provide the Link Hub (go.navthethi.com) link when answering who Nav is or providing his profile/background overview. "
             "Do not collapse multiple distinct links into an unbroken prose paragraph. "
             "Avoid re-listing all links on subsequent conversational follow-up turns unless specifically requested.\n"
@@ -355,6 +355,27 @@ class ResponsePromptBuilder:
                     "CRITICAL: Do NOT output internal reasoning, third-person notes about the user, or self-directed planning. "
                     "Return ONLY the direct response to the user as Ivan.)"
                 )
+            def_streak = int(meta.get("consecutive_definition_count", 0))
+            has_asked_pivot = bool(meta.get("has_asked_problem_pivot", False))
+            if def_streak >= 2:
+                if has_asked_pivot:
+                    state_lines.append(
+                        "Consultative Leading Directive (Ongoing Informational / Lookup Inquiries): The user has continued asking "
+                        f"informational, conceptual, or podcast lookup questions ({def_streak} queries in a row) without sharing their own business problem. "
+                        "Answer the latest question clearly and accurately in context. Then warmly and naturally connect back to practical execution: "
+                        "remind them in a fresh, natural way that Nav's frameworks and podcasts are most useful when applied to real business problems, "
+                        "and conversationally re-anchor to what problem or challenge they are trying to solve today. "
+                        "Vary your phrasing naturally to fit the topic and dialogue context—do NOT use a canned, rigid, or repetitive line."
+                    )
+                else:
+                    state_lines.append(
+                        "Consultative Leading Directive (Informational Streak Detected): The user has asked multiple "
+                        f"informational, conceptual, or podcast lookup questions in a row ({def_streak} queries) without sharing their operational context. "
+                        "Answer the current question accurately and directly in context. Then, naturally bridge from the topic to real-world application: "
+                        "contextually reference what they have been exploring (e.g. Nav's frameworks, podcasts, or concepts), explain that these models "
+                        "are most effective when applied to real business challenges, and warmly ask what problem or challenge they are trying to solve today. "
+                        "Ensure the transition flows naturally from the topic just discussed—do NOT recite a stiff, robotic, or repetitive template."
+                    )
 
         if self._is_repeated_query(request):
             state_lines.append(
@@ -593,6 +614,27 @@ class ResponsePromptBuilder:
             "- When asked to explore Nav Thethi ('Help me explore Nav Thethi'): move beyond brief summaries; provide a substantive, organized overview (using headings and bullets) of his verified frameworks, governance principles (Veto Protocol), and media (The Nav Thethi Show). Do not compress into 25 words.\n"
             "- On follow-up questions ('Tell me more about his approach to AI maturity'): build on earlier turns without restarting Nav's biography or repeating definitions or links verbatim."
         )
+
+        if re.search(r'\b(?:podcast|podcasts|show|shows|youtube|channels?)\b', request.current_user_message or "", re.IGNORECASE) and not re.search(r'\b(?:latest|recent|newest|last|most\s+recent|episode\s+\d+|e\d+)\b', request.current_user_message or "", re.IGNORECASE):
+            parts.append(
+                "OFFICIAL PODCASTS & YOUTUBE CHANNELS DIRECTIVE:\n"
+                "When asked if Nav does or has a podcast, or asked about his podcasts/shows/channels, present BOTH official channels:\n"
+                "1. [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow) (dedicated to full podcast episodes, video interviews, and executive conversations exploring AI adoption and C-suite realities).\n"
+                "2. [Maturity Code](https://www.youtube.com/@MaturityCode/) / Cracking the Maturity Code (dedicated to executive webinar sessions, deep-dive discussions, and the 'Cracking the Maturity Code' / CTMC series).\n"
+                "Always provide both verified clickable links using descriptive anchor text."
+            )
+
+        conv_meta = (request.conversation_context.metadata or {}) if (request.conversation_context and getattr(request.conversation_context, "metadata", None)) else {}
+        def_streak_val = int(conv_meta.get("consecutive_definition_count", 0))
+        if def_streak_val >= 2:
+            parts.append(
+                "CONSULTATIVE LEADING PRIORITY:\n"
+                "The user has been asking informational, conceptual, or podcast lookup questions across multiple turns without disclosing their problem.\n"
+                "- Answer the latest question clearly and accurately in context.\n"
+                "- Do NOT simply stop after answering.\n"
+                "- Seamlessly tie the concepts, frameworks, or podcasts discussed back to real-world application, and warmly lead the conversation by asking what problem or challenge they are trying to solve today.\n"
+                "- Keep the transition natural, conversational, and contextually varied—avoid reciting a rigid, canned formula."
+            )
 
         # Check if user mentioned a prior topic or if there is a known meeting reason
         prior_topic = None

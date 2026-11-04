@@ -3064,6 +3064,15 @@ class ConversationQAOrchestrator:
                 conversation_context,
                 conv_metadata
             )
+            def_streak = self._evaluate_definition_streak(
+                request.question,
+                conversation_context,
+                conv_metadata,
+                is_org_business_problem=is_org_business_problem,
+                has_active_booking=bool(active_booking),
+                intent_result=intent_result
+            )
+            conversation_context.metadata = conv_metadata
             if (is_general_access_query or is_org_business_problem or intent_result.assessment_relevance == "strong") and not has_assessment_objection:
                 intent_result.requires_knowledge = True
                 if routing_decision:
@@ -3224,6 +3233,7 @@ class ConversationQAOrchestrator:
                             "- The MATURITY Code™ Operating Principles: Measure before manage; yield over activity; human authority/veto on high-stakes actions; do not automate broken processes; defund or pause unproven tools.\n\n"
                             "Media & Published Work:\n"
                             "- Host of [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow) podcast / executive interview channel on YouTube.\n"
+                            "- Host of [Maturity Code](https://www.youtube.com/@MaturityCode/) (Cracking the Maturity Code / CTMC series and executive webinar sessions) on YouTube.\n"
                             "- Primary Advisory Website: [navthethi.com](https://www.navthethi.com/)\n"
                             "- Personal LinkedIn: [LinkedIn](https://www.linkedin.com/in/navthethi/)\n"
                             "- Company LinkedIn: [Nav Thethi company page on LinkedIn](https://www.linkedin.com/company/TheNavThethi)\n\n"
@@ -3233,7 +3243,7 @@ class ConversationQAOrchestrator:
                             "- Educator at California State University, Chico and mentor with ADPList."
                         ),
                         similarity_score=1.0,
-                        token_count=220,
+                        token_count=240,
                         source_type="PUBLISHED_CONTENT",
                         scope_type="shared",
                         section="Core Identity & Positioning",
@@ -3242,7 +3252,53 @@ class ConversationQAOrchestrator:
                             "content_kind": "persona_profile",
                             "canonical_url": "https://www.navthethi.com/",
                             "youtube_url": "https://www.youtube.com/@TheNavThethiShow",
+                            "maturity_code_url": "https://www.youtube.com/@MaturityCode/",
                             "linkedin_url": "https://www.linkedin.com/in/navthethi/",
+                            "live_verified": True
+                        }
+                    )
+                )
+
+            is_podcast_overview_query = (bool(re.search(
+                r'\b(?:(?:two|both|all)\s+)?(?:youtube\s+channels?|channels?\s+on\s+youtube)\b|'
+                r'\b(?:what\s+are\s+(?:our|the|nav(?:s|\'s)?)\s+youtube\s+channels?)\b|'
+                r'\b(?:do\s+we\s+have\s+(?:two|2)\s+youtube\s+channels?)\b|'
+                r'\b(?:official\s+youtube\s+channels?)\b|'
+                r'\b(?:(?:does|is)\s+nav\s+(?:also\s+)?(?:have|host|do|run)\s+(?:a\s+)?(?:podcast|podcasts|show|shows|youtube))\b|'
+                r'\b(?:what\s+(?:podcast|podcasts|show|shows)\s+(?:does|is|are)?\s*nav)\b|'
+                r'\b(?:nav(?:s|\'s)?\s+(?:podcasts?|shows?|youtube\s+channels?))\b|'
+                r'\b(?:what\s+(?:is|are)\s+nav(?:s|\'s)?\s+(?:podcasts?|shows?))\b|'
+                r'\b(?:tell\s+me\s+about\s+(?:nav(?:s|\'s)?\s+)?(?:podcasts?|shows?|youtube\s+channels?))\b',
+                request.question,
+                re.IGNORECASE
+            )) and not bool(re.search(r'\b(?:latest|recent|newest|last|most\s+recent|episode\s+\d+|e\d+)\b', request.question, re.IGNORECASE)))
+            if is_podcast_overview_query and not any("@MaturityCode" in (e.metadata.get("canonical_url") or "") or "@maturitycode" in (e.content or "").lower() for e in retrieval_result.evidence):
+                retrieval_result.evidence.insert(
+                    0,
+                    RetrievedEvidence(
+                        chunk_id="youtube-channels-overview",
+                        document_id="youtube-channels-overview-doc",
+                        document_name="Official YouTube Channels",
+                        content=(
+                            "#### Official YouTube Channels\n\n"
+                            "Nav operates **two official YouTube channels**:\n\n"
+                            "1. **[The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow)** (@TheNavThethiShow):\n"
+                            "   - Dedicated to full podcast episodes, executive interviews, and guest discussions exploring C-suite realities and AI transformation.\n\n"
+                            "2. **[Maturity Code](https://www.youtube.com/@MaturityCode/)** (@MaturityCode):\n"
+                            "   - Corporate media property of TNT4 dedicated to executive webinars, webinar sessions (*The State of Strategic Maturity*), and the *Cracking the Maturity Code* (CTMC) series.\n"
+                        ),
+                        similarity_score=1.0,
+                        token_count=80,
+                        source_type="PUBLISHED_CONTENT",
+                        scope_type="shared",
+                        section="YouTube Media",
+                        heading_path="YouTube > Channels Overview",
+                        metadata={
+                            "content_kind": "youtube_channels_overview",
+                            "the_nav_thethi_show": "https://www.youtube.com/@TheNavThethiShow",
+                            "maturity_code": "https://www.youtube.com/@MaturityCode/",
+                            "canonical_url": "https://www.youtube.com/@TheNavThethiShow",
+                            "watch_url": "https://www.youtube.com/@TheNavThethiShow",
                             "live_verified": True
                         }
                     )
@@ -3350,6 +3406,9 @@ class ConversationQAOrchestrator:
                     generation_result.response, intent_result, conversation_context,
                     suppressed=has_assessment_objection,
                 )
+                if def_streak >= 2:
+                    conv_metadata["has_asked_problem_pivot"] = True
+                    conversation_context.metadata = conv_metadata
 
             # Stage 7: Response validation
             logger.info(f"Stage: Response validation for request_id={request_id}")
@@ -5354,6 +5413,15 @@ class ConversationQAOrchestrator:
                 conversation_context,
                 conv_metadata
             )
+            def_streak = self._evaluate_definition_streak(
+                request.question,
+                conversation_context,
+                conv_metadata,
+                is_org_business_problem=is_org_business_problem,
+                has_active_booking=bool(active_booking),
+                intent_result=intent_result
+            )
+            conversation_context.metadata = conv_metadata
             if (is_general_access_query or is_org_business_problem or intent_result.assessment_relevance == "strong") and not has_assessment_objection:
                 intent_result.requires_knowledge = True
                 if routing_decision:
@@ -5499,6 +5567,7 @@ class ConversationQAOrchestrator:
                             "- The MATURITY Code™ Operating Principles: Measure before manage; yield over activity; human authority/veto on high-stakes actions; do not automate broken processes; defund or pause unproven tools.\n\n"
                             "Media & Published Work:\n"
                             "- Host of [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow) podcast / executive interview channel on YouTube.\n"
+                            "- Host of [Maturity Code](https://www.youtube.com/@MaturityCode/) (Cracking the Maturity Code / CTMC series and executive webinar sessions) on YouTube.\n"
                             "- Primary Advisory Website: [navthethi.com](https://www.navthethi.com/)\n"
                             "- Personal LinkedIn: [LinkedIn](https://www.linkedin.com/in/navthethi/)\n"
                             "- Company LinkedIn: [Nav Thethi company page on LinkedIn](https://www.linkedin.com/company/TheNavThethi)\n\n"
@@ -5508,7 +5577,7 @@ class ConversationQAOrchestrator:
                             "- Educator at California State University, Chico and mentor with ADPList."
                         ),
                         similarity_score=1.0,
-                        token_count=220,
+                        token_count=240,
                         source_type="PUBLISHED_CONTENT",
                         scope_type="shared",
                         section="Core Identity & Positioning",
@@ -5517,7 +5586,53 @@ class ConversationQAOrchestrator:
                             "content_kind": "persona_profile",
                             "canonical_url": "https://www.navthethi.com/",
                             "youtube_url": "https://www.youtube.com/@TheNavThethiShow",
+                            "maturity_code_url": "https://www.youtube.com/@MaturityCode/",
                             "linkedin_url": "https://www.linkedin.com/in/navthethi/",
+                            "live_verified": True
+                        }
+                    )
+                )
+
+            is_podcast_overview_query = (bool(re.search(
+                r'\b(?:(?:two|both|all)\s+)?(?:youtube\s+channels?|channels?\s+on\s+youtube)\b|'
+                r'\b(?:what\s+are\s+(?:our|the|nav(?:s|\'s)?)\s+youtube\s+channels?)\b|'
+                r'\b(?:do\s+we\s+have\s+(?:two|2)\s+youtube\s+channels?)\b|'
+                r'\b(?:official\s+youtube\s+channels?)\b|'
+                r'\b(?:(?:does|is)\s+nav\s+(?:also\s+)?(?:have|host|do|run)\s+(?:a\s+)?(?:podcast|podcasts|show|shows|youtube))\b|'
+                r'\b(?:what\s+(?:podcast|podcasts|show|shows)\s+(?:does|is|are)?\s*nav)\b|'
+                r'\b(?:nav(?:s|\'s)?\s+(?:podcasts?|shows?|youtube\s+channels?))\b|'
+                r'\b(?:what\s+(?:is|are)\s+nav(?:s|\'s)?\s+(?:podcasts?|shows?))\b|'
+                r'\b(?:tell\s+me\s+about\s+(?:nav(?:s|\'s)?\s+)?(?:podcasts?|shows?|youtube\s+channels?))\b',
+                request.question,
+                re.IGNORECASE
+            )) and not bool(re.search(r'\b(?:latest|recent|newest|last|most\s+recent|episode\s+\d+|e\d+)\b', request.question, re.IGNORECASE)))
+            if is_podcast_overview_query and not any("@MaturityCode" in (e.metadata.get("canonical_url") or "") or "@maturitycode" in (e.content or "").lower() for e in retrieval_result.evidence):
+                retrieval_result.evidence.insert(
+                    0,
+                    RetrievedEvidence(
+                        chunk_id="youtube-channels-overview",
+                        document_id="youtube-channels-overview-doc",
+                        document_name="Official YouTube Channels",
+                        content=(
+                            "#### Official YouTube Channels\n\n"
+                            "Nav operates **two official YouTube channels**:\n\n"
+                            "1. **[The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow)** (@TheNavThethiShow):\n"
+                            "   - Dedicated to full podcast episodes, executive interviews, and guest discussions exploring C-suite realities and AI transformation.\n\n"
+                            "2. **[Maturity Code](https://www.youtube.com/@MaturityCode/)** (@MaturityCode):\n"
+                            "   - Corporate media property of TNT4 dedicated to executive webinars, webinar sessions (*The State of Strategic Maturity*), and the *Cracking the Maturity Code* (CTMC) series.\n"
+                        ),
+                        similarity_score=1.0,
+                        token_count=80,
+                        source_type="PUBLISHED_CONTENT",
+                        scope_type="shared",
+                        section="YouTube Media",
+                        heading_path="YouTube > Channels Overview",
+                        metadata={
+                            "content_kind": "youtube_channels_overview",
+                            "the_nav_thethi_show": "https://www.youtube.com/@TheNavThethiShow",
+                            "maturity_code": "https://www.youtube.com/@MaturityCode/",
+                            "canonical_url": "https://www.youtube.com/@TheNavThethiShow",
+                            "watch_url": "https://www.youtube.com/@TheNavThethiShow",
                             "live_verified": True
                         }
                     )
@@ -5656,6 +5771,9 @@ class ConversationQAOrchestrator:
                 full_response, intent_result, conversation_context,
                 suppressed=has_assessment_objection,
             )
+            if def_streak >= 2:
+                conv_metadata["has_asked_problem_pivot"] = True
+                conversation_context.metadata = conv_metadata
 
             # Validate response BEFORE emitting any token to the user
             stream_status = QAStatus.SUCCESS
@@ -5879,6 +5997,110 @@ class ConversationQAOrchestrator:
             conv_metadata["org_problem_active"] = False
 
         return is_general_access_query, has_assessment_objection, is_org_business_problem
+
+    @classmethod
+    def is_definition_query(cls, question: str, intent_result: Optional[IntentResult] = None) -> bool:
+        """
+        Check if a question is an informational, definitional, conceptual, media, or biographical lookup
+        where the user is exploring concepts rather than describing their own business problem.
+        """
+        if not question or not question.strip():
+            return False
+        q = question.strip()
+
+        # Exclude questions where user describes their own company problem, situation, or challenge
+        if any(re.search(rf"\b{kw}\b", q, re.IGNORECASE) for kw in (
+            "our company", "our team", "our business", "my company", "my team", "my business",
+            "we are struggling", "we have a problem", "we're struggling", "our problem",
+            "our issue", "we invested", "we have silos", "our silos", "production stopped",
+            "inconsistent cx", "data rich", "poor decisions"
+        )):
+            return False
+
+        # Strip conversational prefixes: "okay", "ok", "so", "hey", "and", "well", etc.
+        clean_q = re.sub(
+            r"^(?:ok(?:ay)?|hey|so|and|well|hello|hi|please|can\s+you\s+tell\s+me|tell\s+me(?:\s+about)?)\b[\s,:?-]*",
+            "",
+            q,
+            flags=re.IGNORECASE
+        ).strip()
+
+        # 1. Intent check: if intent is purely informational/conceptual/persona/media/framework
+        if intent_result and hasattr(intent_result, "intent_type"):
+            val = getattr(intent_result.intent_type, "value", str(intent_result.intent_type)).lower()
+            if val in (
+                "informational", "explanatory", "persona", "framework",
+                "company", "assessment_methodology", "media_content"
+            ):
+                return True
+
+        # 2. Pattern matching on cleaned query:
+        # Handles:
+        # - "what is smaf", "what fomo", "what about the maturity code", "what is his recent podcast"
+        # - "who is nav", "who is nav thethi"
+        # - "is nav also do a podacst", "does nav have a podcast"
+        # - "i am asking about the maturity code podacst", "tell me about the podcast"
+        # - "define X", "meaning of X", "explain X"
+        # - "process of filling assessment", "how does the assessment work"
+        if re.search(
+            r"^(?:what\b|who\b|which\b|define\b|meaning\s+of\b|explain\b|"
+            r"is\s+nav\b|does\s+nav\b|did\s+nav\b|has\s+nav\b|can\s+nav\b|"
+            r"i\s+am\s+asking\s+about\b|i'm\s+asking\s+about\b|"
+            r"how\s+(?:does|is|can|to|about)\b)",
+            clean_q,
+            re.IGNORECASE
+        ):
+            return True
+
+        # Keywords for podcast / framework / concept queries:
+        if re.search(
+            r"\b(?:podcast|episode|webinar|show|smaf|fomo|maturity\s+code|veto\s+protocol|framework|definition|concept)\b",
+            clean_q,
+            re.IGNORECASE
+        ):
+            return True
+
+        return False
+
+    def _evaluate_definition_streak(
+        self,
+        question: str,
+        conversation_context,
+        conv_metadata: dict,
+        is_org_business_problem: bool,
+        has_active_booking: bool,
+        intent_result: Optional[IntentResult] = None,
+    ) -> int:
+        """
+        Track consecutive definition / informational lookups in conversation metadata.
+        Returns the updated streak count.
+        """
+        if is_org_business_problem or has_active_booking:
+            conv_metadata["consecutive_definition_count"] = 0
+            conv_metadata["has_asked_problem_pivot"] = False
+            return 0
+
+        # If streak not yet in conv_metadata, inspect recent messages in conversation_context
+        if "consecutive_definition_count" not in conv_metadata and conversation_context and conversation_context.recent_messages:
+            prior_count = 0
+            for m in reversed(conversation_context.recent_messages):
+                if getattr(m, "role", None) in (MessageRole.USER, "user", "USER"):
+                    content = getattr(m, "content", "") or ""
+                    if self.is_definition_query(content):
+                        prior_count += 1
+                    else:
+                        break
+            conv_metadata["consecutive_definition_count"] = prior_count
+
+        streak = int(conv_metadata.get("consecutive_definition_count", 0))
+        if self.is_definition_query(question, intent_result=intent_result):
+            streak += 1
+            conv_metadata["consecutive_definition_count"] = streak
+        else:
+            conv_metadata["consecutive_definition_count"] = 0
+            streak = 0
+
+        return streak
 
     async def _load_conversation_context(
         self,
@@ -6822,6 +7044,7 @@ class ConversationQAOrchestrator:
             return text
         cleaned = cls._ROBOTIC_OPENER_PATTERN.sub("", text).strip()
         cleaned = cls._UNSUPPORTED_ATTRIBUTION_PATTERN.sub("", cleaned).strip()
+        cleaned = cls._enrich_youtube_hyperlinks_with_titles(cleaned, evidence)
 
         # Deterministically strip link hub (go.navthethi.com) from "who is nav" / persona introduction responses
         if question and re.search(

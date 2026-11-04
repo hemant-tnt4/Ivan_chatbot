@@ -428,3 +428,44 @@ def test_no_assessment_relevance_does_not_create_recommendation(prompt_builder):
     prompt_text="\n".join(message.content for message in prompt_builder.build(request))
     assert "ASSESSMENT RECOMMENDATION GUIDANCE (RELEVANT BUSINESS NEED DETECTED)" not in prompt_text
     assert "ASSESSMENT DISCOVERY GUIDANCE (POTENTIAL RELEVANCE)" not in prompt_text
+
+
+def test_prompt_builder_podcast_overview_directive(prompt_builder):
+    """Verify that podcast inquiries trigger the dual-channel directive in prompt builder."""
+    request = ResponseGenerationRequest(
+        current_user_message="okay is nav also do podcast"
+    )
+    messages = prompt_builder.build(request)
+    user_prompt = messages[-1].content
+    assert "OFFICIAL PODCASTS & YOUTUBE CHANNELS DIRECTIVE:" in user_prompt
+    assert "The Nav Thethi Show" in user_prompt
+    assert "https://www.youtube.com/@TheNavThethiShow" in user_prompt
+    assert "Maturity Code" in user_prompt
+    assert "https://www.youtube.com/@MaturityCode/" in user_prompt
+
+
+def test_prompt_builder_definition_streak_natural_leading(prompt_builder):
+    """Verify definition streak leads the conversation naturally without a canned formula."""
+    context = ConversationContext(
+        conversation_id="conv-streak",
+        session_id="session-streak",
+        recent_messages=[
+            Message(id="1", conversation_id="c", role=MessageRole.USER, content="what is smaf", created_at="2026-01-01T00:00:00"),
+            Message(id="2", conversation_id="c", role=MessageRole.ASSISTANT, content="SMAF is...", created_at="2026-01-01T00:00:01"),
+            Message(id="3", conversation_id="c", role=MessageRole.USER, content="what fomo", created_at="2026-01-01T00:00:02"),
+            Message(id="4", conversation_id="c", role=MessageRole.ASSISTANT, content="FOMO is...", created_at="2026-01-01T00:00:03"),
+        ],
+        metadata={"consecutive_definition_count": 2}
+    )
+    request = ResponseGenerationRequest(
+        current_user_message="what is the process of filling assessment",
+        conversation_context=context
+    )
+    messages = prompt_builder.build(request)
+    system_prompt = messages[0].content
+    user_prompt = messages[-1].content
+
+    assert "CONSULTATIVE LEADING PRIORITY:" in user_prompt
+    assert "problem or challenge they are trying to solve" in user_prompt
+    assert "natural, conversational, and contextually varied" in user_prompt
+    assert "Consultative Leading Directive" in user_prompt

@@ -383,3 +383,187 @@ def test_scenario_10_conversation_context_available_to_prompt_builder():
     # All recent messages are present in the native message roles
     for i in range(1, 9):
         assert any(f"Turn message {i}" in c for c in all_contents)
+
+
+@pytest.mark.asyncio
+async def test_scenario_11_definition_streak_triggers_consultative_leading(db_session, mock_retrieval_evidence_factory):
+    """Scenario 11: After multiple definition questions, Ivan leads the conversation by asking what problem they are solving."""
+    orchestrator = ConversationQAOrchestrator(db_session)
+    evidence = mock_retrieval_evidence_factory(
+        content="CAC (Customer Acquisition Cost) measures total sales and marketing cost divided by customers acquired."
+    )
+
+    guest_session = await orchestrator.guest_session_service.resolve(None)
+    context = await orchestrator.conversation_service.create_conversation(
+        session_id=guest_session.session_id,
+        owner_session_hash=guest_session.token_hash
+    )
+    # Turn 1: Definition
+    await orchestrator.conversation_service.append_message(context.conversation_id, MessageRole.USER, "What is ROI?")
+    await orchestrator.conversation_service.append_message(
+        context.conversation_id,
+        MessageRole.ASSISTANT,
+        "ROI measures the financial return of an investment relative to its cost."
+    )
+
+    # Turn 2: Second definition inquiry
+    request = QARequest(
+        question="What is CAC?",
+        conversation_id=context.conversation_id,
+        session_id=guest_session.session_id
+    )
+
+    captured_prompt_messages = []
+
+    async def fake_generate(gen_req):
+        nonlocal captured_prompt_messages
+        builder = ResponsePromptBuilder(PromptLoader().load())
+        captured_prompt_messages = builder.build(gen_req)
+        return ResponseGenerationResult(
+            response=(
+                "CAC (Customer Acquisition Cost) is the total sales and marketing spend required to acquire a new customer. "
+                "I can explain Nav's frameworks and practices much better if you share with me the problem that you're trying to solve, "
+                "so can I ask, what problem are you solving today?"
+            ),
+            model="gpt-4o-mini",
+            finish_reason="stop"
+        )
+
+    with patch.object(orchestrator, "_retrieve", return_value=RetrievalResult(query="CAC", evidence=evidence, total_found=1)), \
+         patch.object(orchestrator.response_generator, "generate", side_effect=fake_generate), \
+         patch.object(orchestrator, "_validate_response", return_value=ValidationResult(status=ValidationStatus.PASS)):
+        response = await orchestrator.answer(request)
+
+        assert response.status == QAStatus.SUCCESS
+        assert "what problem are you solving today" in response.answer.lower()
+
+        # Verify that prompt builder was passed the streak and consultative leading directive
+        user_prompt_text = captured_prompt_messages[-1].content
+        assert "Consultative Leading Directive (Informational Streak Detected)" in user_prompt_text
+        assert "what problem" in user_prompt_text.lower()
+        assert "solve" in user_prompt_text.lower()
+
+
+@pytest.mark.asyncio
+async def test_scenario_12_repeated_definition_after_pivot_asks_again(db_session, mock_retrieval_evidence_factory):
+    """Scenario 12: If user continues asking definitions after pivot was asked, Ivan asks 'so can I ask again'."""
+    orchestrator = ConversationQAOrchestrator(db_session)
+    evidence = mock_retrieval_evidence_factory(
+        content="RAG (Retrieval-Augmented Generation) optimizes LLM output using referenced authoritative knowledge."
+    )
+
+    guest_session = await orchestrator.guest_session_service.resolve(None)
+    context = await orchestrator.conversation_service.create_conversation(
+        session_id=guest_session.session_id,
+        owner_session_hash=guest_session.token_hash
+    )
+    # Turn 1
+    await orchestrator.conversation_service.append_message(context.conversation_id, MessageRole.USER, "What is ROI?")
+    await orchestrator.conversation_service.append_message(context.conversation_id, MessageRole.ASSISTANT, "ROI measures return on investment.")
+    # Turn 2
+    await orchestrator.conversation_service.append_message(context.conversation_id, MessageRole.USER, "What is CAC?")
+    await orchestrator.conversation_service.append_message(
+        context.conversation_id,
+        MessageRole.ASSISTANT,
+        "CAC is customer acquisition cost. What problem are you solving today?"
+    )
+
+    # Set metadata indicating pivot was already asked
+    context.metadata["consecutive_definition_count"] = 2
+    context.metadata["has_asked_problem_pivot"] = True
+    await orchestrator.conversation_service.update_conversation_metadata(context.conversation_id, context.metadata)
+
+    # Turn 3: 3rd definition question
+    request = QARequest(
+        question="What is RAG?",
+        conversation_id=context.conversation_id,
+        session_id=guest_session.session_id
+    )
+
+    captured_prompt_messages = []
+
+    async def fake_generate(gen_req):
+        nonlocal captured_prompt_messages
+        builder = ResponsePromptBuilder(PromptLoader().load())
+        captured_prompt_messages = builder.build(gen_req)
+        return ResponseGenerationResult(
+            response=(
+                "RAG retrieves verified data before generation. "
+                "I can explain Nav's frameworks and practices better if you share with me your problem that you're trying to solve, "
+                "so can I ask again, what problem are you solving today?"
+            ),
+            model="gpt-4o-mini",
+            finish_reason="stop"
+        )
+
+    with patch.object(orchestrator, "_retrieve", return_value=RetrievalResult(query="RAG", evidence=evidence, total_found=1)), \
+         patch.object(orchestrator.response_generator, "generate", side_effect=fake_generate), \
+         patch.object(orchestrator, "_validate_response", return_value=ValidationResult(status=ValidationStatus.PASS)):
+        response = await orchestrator.answer(request)
+
+        assert response.status == QAStatus.SUCCESS
+        user_prompt_text = captured_prompt_messages[-1].content
+        assert "Consultative Leading Directive (Ongoing Informational / Lookup Inquiries)" in user_prompt_text
+        assert "what problem" in user_prompt_text.lower()
+
+
+@pytest.mark.asyncio
+async def test_scenario_13_problem_disclosure_resets_definition_streak(db_session):
+    """Scenario 13: When user introduces an organizational problem, streak resets."""
+    orchestrator = ConversationQAOrchestrator(db_session)
+    conv_metadata = {
+        "consecutive_definition_count": 3,
+        "has_asked_problem_pivot": True
+    }
+    streak = orchestrator._evaluate_definition_streak(
+        question="Our teams are working in silos and we are not seeing business outcomes.",
+        conversation_context=None,
+        conv_metadata=conv_metadata,
+        is_org_business_problem=True,
+        has_active_booking=False
+    )
+    assert streak == 0
+    assert conv_metadata["consecutive_definition_count"] == 0
+    assert conv_metadata["has_asked_problem_pivot"] is False
+
+
+@pytest.mark.asyncio
+async def test_scenario_14_user_transcript_multiturn_streak_and_context(db_session):
+    """Scenario 14: Verifies the exact sequence of 7 user messages from live chat maintains streak and prompts consultative leading in context."""
+    orchestrator = ConversationQAOrchestrator(db_session)
+    user_queries = [
+        "what is Smaf",
+        "okay what Fomo",
+        "okay what is the process of filling assessmnet",
+        "is nav also do a podacst",
+        "okay what is his recent podcast",
+        "okay what about the maturity code",
+        "i am asking about the maturity code podacst"
+    ]
+    conv_metadata = {}
+    streak = 0
+    for q in user_queries:
+        streak = orchestrator._evaluate_definition_streak(
+            question=q,
+            conversation_context=None,
+            conv_metadata=conv_metadata,
+            is_org_business_problem=False,
+            has_active_booking=False
+        )
+    assert streak == 7
+    assert conv_metadata["consecutive_definition_count"] == 7
+
+    # When fed to ResponsePromptBuilder, verify it triggers contextual consultative leading
+    builder = ResponsePromptBuilder(PromptLoader().load())
+    req = ResponseGenerationRequest(
+        current_user_message="i am asking about the maturity code podacst",
+        conversation_context=ConversationContext(
+            conversation_id="conv-7",
+            session_id="sess-7",
+            metadata=conv_metadata
+        )
+    )
+    llm_messages = builder.build(req)
+    user_prompt_content = llm_messages[-1].content
+    assert "Consultative Leading Directive (Informational Streak Detected)" in user_prompt_content
+    assert "what problem" in user_prompt_content.lower()

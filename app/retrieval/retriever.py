@@ -1091,12 +1091,20 @@ class Retriever:
     async def _lookup_channels_overview(self, query_text: str) -> Optional[RetrievedEvidence]:
         """Provides an authoritative breakdown of both official YouTube channels."""
         import re
-        is_channels_query = bool(re.search(
-            r'\b(?:(?:two|both|all)\s+)?(?:youtube\s+channels?|channels?\s+on\s+youtube)\b|\b(?:what\s+are\s+(?:our|the|nav(?:s)?)\s+youtube\s+channels?)\b|\b(?:do\s+we\s+have\s+(?:two|2)\s+youtube\s+channels?)\b|\b(?:official\s+youtube\s+channels?)\b',
+        is_channels_query = (bool(re.search(
+            r'\b(?:(?:two|both|all)\s+)?(?:youtube\s+channels?|channels?\s+on\s+youtube)\b|'
+            r'\b(?:what\s+are\s+(?:our|the|nav(?:s|\'s)?)\s+youtube\s+channels?)\b|'
+            r'\b(?:do\s+we\s+have\s+(?:two|2)\s+youtube\s+channels?)\b|'
+            r'\b(?:official\s+youtube\s+channels?)\b|'
+            r'\b(?:(?:does|is)\s+nav\s+(?:also\s+)?(?:have|host|do|run)\s+(?:a\s+)?(?:podcast|podcasts|show|shows|youtube))\b|'
+            r'\b(?:what\s+(?:podcast|podcasts|show|shows)\s+(?:does|is|are)?\s*nav)\b|'
+            r'\b(?:nav(?:s|\'s)?\s+(?:podcasts?|shows?|youtube\s+channels?))\b|'
+            r'\b(?:what\s+(?:is|are)\s+nav(?:s|\'s)?\s+(?:podcasts?|shows?))\b|'
+            r'\b(?:tell\s+me\s+about\s+(?:nav(?:s|\'s)?\s+)?(?:podcasts?|shows?|youtube\s+channels?))\b',
             query_text,
             re.IGNORECASE
-        ))
-        if not is_channels_query or not self.youtube_service:
+        )) and not bool(re.search(r'\b(?:latest|recent|newest|last|most\s+recent|episode\s+\d+|e\d+)\b', query_text, re.IGNORECASE)))
+        if not is_channels_query:
             return None
 
         content_str = (
@@ -1104,7 +1112,7 @@ class Retriever:
             "Nav operates **two official YouTube channels**:\n\n"
             "1. **[The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow)** (@TheNavThethiShow):\n"
             "   - Dedicated to full podcast episodes, executive interviews, and guest discussions exploring C-suite realities and AI transformation.\n\n"
-            "2. **[Maturity Code on YouTube](https://www.youtube.com/@MaturityCode/)** (@MaturityCode):\n"
+            "2. **[Maturity Code](https://www.youtube.com/@MaturityCode/)** (@MaturityCode):\n"
             "   - Corporate media property of TNT4 dedicated to executive webinars, webinar sessions (*The State of Strategic Maturity*), and the *Cracking the Maturity Code* (CTMC) series.\n"
         )
 
