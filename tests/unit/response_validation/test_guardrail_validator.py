@@ -186,3 +186,25 @@ def test_guardrail_validator_allows_legitimate_advisor_uncertainty_and_first_per
     assert result.status == ValidationStatus.PASS
     assert len(result.violations) == 0
 
+
+@pytest.mark.parametrize(
+    "leaked_text",
+    [
+        "Content from Evidence 2 and 5 also mentions Jeffrey Hayzlett.",
+        "As noted in [Evidence 1], the episode discusses AI governance.",
+        "Episode 11 was great [Evidence 3].",
+        "He appeared on the show (see Evidence 2)."
+    ]
+)
+def test_guardrail_validator_blocks_internal_evidence_leakage(
+    guardrail_validator,
+    validation_request_factory,
+    leaked_text
+):
+    """Test that raw internal evidence chunk markers are caught by GuardrailValidator."""
+    request = validation_request_factory(leaked_text)
+    result = guardrail_validator.validate(request)
+    assert result.status == ValidationStatus.FAIL
+    assert any(v.code in ("INTERNAL_TERMINOLOGY_DISCLOSURE", "PROMPT_DISCLOSURE") for v in result.violations)
+
+

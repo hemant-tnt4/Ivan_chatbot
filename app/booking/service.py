@@ -4,7 +4,7 @@ import asyncio
 import re
 import uuid
 from datetime import date, datetime, time, timedelta, timezone
-from typing import List, Optional
+from typing import Any, List, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 try:
@@ -80,13 +80,18 @@ class AppointmentBookingService:
         "name": "May I have your full name?",
         "email": "What email address should I use for the calendar invitation?",
         "company_name": "What is your company or organization called?",
-        "phone": "What phone number can Nav use to reach you? Please include the country code.",
+        "phone": "What phone number can Nav use to reach you? Please include the number with its country/ISD code (e.g. +1 for US or +44 for UK).",
     }
     FIELD_RETRY = {
         "email": "That doesn't look like an email address. Please send one like contact@navthethi.com.",
-        "phone": "I couldn't read a phone number there. Please include the country code, e.g. +91 98765 43210.",
+        "phone": "I couldn't read a valid phone number there. Please include the number with its country/ISD code (e.g. +1 415 555 2671).",
         "name": "I didn't catch a name. Please send your full name, e.g. Priya Sharma.",
     }
+    # Rule 22: Intended wording when phone callback verification is enabled
+    PHONE_CALLBACK_PREFERENCE_PROMPT = (
+        "The meeting will take place over Google Meet, but if you'd prefer to receive a phone call from Nav, "
+        "I can set it up that way too. Please let me know if a callback works for you."
+    )
     WHY_REQUIRED_PATTERN = re.compile(
         r"\b(?:why\s+(?:do\s+you\s+need|is\s+it\s+necessary|are\s+these\s+needed|is\s+this\s+needed|do\s+we\s+need|"
         r"must\s+i\s+provide|should\s+i\s+give|do\s+i\s+have\s+to\s+provide|are\s+you\s+asking\s+for)|"
@@ -617,6 +622,14 @@ class AppointmentBookingService:
         clean = text.strip()
         if cls.is_pure_contact_request(clean) or cls.is_factual_media_lookup(clean):
             return None
+        # Rule 25: Podcast Guest Appearance normalization
+        if re.search(
+            r"\b(?:podcast\s+(?:guest|appearance)|guest\s+(?:appearance|on\s+(?:(?:the|nav's|his)\s+)?(?:podcast|show)|on\s+nav's)|"
+            r"be\s+(?:a\s+)?guest|appear\s+on\s+(?:(?:the|nav's|his)\s+)?(?:podcast|show)|guest\s+speaker)\b",
+            clean,
+            re.IGNORECASE
+        ):
+            return "Podcast Guest Appearance"
         # Reject bare booking action commands
         if re.match(
             r"^(?:please\s+)?(?:book|schedule|set\s+up|arrange)\s+(?:an?\s+|a\s+)?(?:appointment|meeting|call|consultation|session|follow[- ]up)?[.?!]*$",
@@ -1327,31 +1340,42 @@ class AppointmentBookingService:
             has_wants_call = conv_metadata.get("wants_phone_call") is not None
             is_email_verified = await self._email_is_verified(booking)
 
-            if is_email_verified and has_wants_call:
-                session_id = conversation.session_id if conversation else None
-                booked = await self.book_selected_slot(
-                    booking.id,
-                    conversation_id,
-                    session_id,
-                    booking.start_time,
-                    booking.timezone or "Asia/Kolkata",
-                )
-                local_zone = ZoneInfo(booked.timezone or "Asia/Kolkata")
-                dur = int((booked.end_time - booked.start_time).total_seconds() // 60)
-                call_note = ""
-                if conv_metadata.get("wants_phone_call") is True:
-                    call_note = " Nav will also give you a phone call."
-                return (
-                    f"Great! I've booked your appointment for "
-                    f"{booked.start_time.astimezone(local_zone):%a, %b %d at %I:%M %p} ({dur} min). "
-                    f"You'll receive a calendar invitation at {booked.email}.{call_note}",
-                    self._chat_metadata(booked, "booked")
-                )
-            elif is_email_verified and not has_wants_call:
-                return (
-                    "Thank you, your email has been verified! Would you also like to receive a phone call from Nav?",
-                    self._chat_metadata(booking, "awaiting_call_pref")
-                )
+            if is_email_verified:
+                # Rule 22: Until phone OTP is implemented, do not ask phone preference question.
+                # If slot is already selected, finalize booking directly with Google Meet.
+                if booking.start_time is not None:
+                    session_id = conversation.session_id if conversation else None
+                    operating_tz = await self._get_operating_timezone()
+                    booked = await self.book_selected_slot(
+                        booking.id,
+                        conversation_id,
+                        session_id,
+                        booking.start_time,
+                        booking.timezone or operating_tz,
+                    )
+                    local_zone = ZoneInfo(booked.timezone or operating_tz)
+                    dur = int((booked.end_time - booked.start_time).total_seconds() // 60)
+                    is_pacific = "Los_Angeles" in (booked.timezone or "") or "Pacific" in (booked.timezone or "")
+                    tz_label = "PT" if is_pacific else booked.start_time.astimezone(local_zone).strftime("%Z")
+                    call_note = ""
+                    if conv_metadata.get("wants_phone_call") is True:
+                        call_note = " Nav will also give you a phone call."
+                    return (
+                        f"Great! I've booked your appointment for "
+                        f"{booked.start_time.astimezone(local_zone):%a, %b %d at %I:%M %p} {tz_label} ({dur} min). "
+                        f"You'll receive a calendar invitation at {booked.email}.{call_note}",
+                        self._chat_metadata(booked, "booked")
+                    )
+                # Slot not selected yet -> proceed with appointment intake or show availability
+                missing = self._missing_fields(booking)
+                if missing:
+                    booking.state = BookingState.COLLECTING_DETAILS.value
+                    await self.session.commit()
+                    return (
+                        f"Email verified ✓ {self.FIELD_QUESTIONS[missing[0]]}",
+                        self._chat_metadata(booking, "collecting_details", missing),
+                    )
+                return await self._show_availability(booking, conversation_id)
             elif wants_call is not None:
                 return (
                     "Thank you, I've noted your preference! Please enter the 6-digit verification code sent to your email so I can confirm your appointment.",
@@ -1902,31 +1926,26 @@ class AppointmentBookingService:
         if booking.start_time is not None:
             conversation = await self.session.get(ConversationModel, conversation_id)
             conv_meta = dict(conversation.conv_metadata or {}) if conversation else {}
-            has_wants_call = conv_meta.get("wants_phone_call") is not None
-            if not has_wants_call:
-                booking.state = BookingState.EMAIL_VERIFICATION_PENDING.value
-                await self.session.commit()
-                return (
-                    "Thank you, your email has been verified! Would you also like to receive a phone call from Nav?",
-                    self._chat_metadata(booking, "awaiting_call_pref"),
-                )
-
+            # Rule 22: Until phone OTP is implemented, do not ask phone preference question.
             session_id = conversation.session_id if conversation else None
+            operating_tz = await self._get_operating_timezone()
             booked = await self.book_selected_slot(
                 booking.id,
                 conversation_id,
                 session_id,
                 booking.start_time,
-                booking.timezone or "Asia/Kolkata",
+                booking.timezone or operating_tz,
             )
-            local_zone = ZoneInfo(booked.timezone or "Asia/Kolkata")
+            local_zone = ZoneInfo(booked.timezone or operating_tz)
             dur = int((booked.end_time - booked.start_time).total_seconds() // 60)
+            is_pacific = "Los_Angeles" in (booked.timezone or "") or "Pacific" in (booked.timezone or "")
+            tz_label = "PT" if is_pacific else booked.start_time.astimezone(local_zone).strftime("%Z")
             call_note = ""
             if conv_meta.get("wants_phone_call") is True:
                 call_note = " Nav will also give you a phone call."
             return (
                 f"Great! I've booked your appointment for "
-                f"{booked.start_time.astimezone(local_zone):%a, %b %d at %I:%M %p} ({dur} min). "
+                f"{booked.start_time.astimezone(local_zone):%a, %b %d at %I:%M %p} {tz_label} ({dur} min). "
                 f"You'll receive a calendar invitation at {booked.email}.{call_note}",
                 self._chat_metadata(booked, "booked"),
             )
@@ -1999,7 +2018,9 @@ class AppointmentBookingService:
             booking.state = BookingState.COLLECTING_DETAILS.value
             await self.session.commit()
             local_zone = ZoneInfo(availability.timezone)
-            slot_str = selected_slot_obj.start.astimezone(local_zone).strftime("%a, %b %d at %I:%M %p")
+            is_pacific = "Los_Angeles" in availability.timezone or "Pacific" in availability.timezone
+            tz_label = "PT" if is_pacific else selected_slot_obj.start.astimezone(local_zone).strftime("%Z")
+            slot_str = f"{selected_slot_obj.start.astimezone(local_zone):%a, %b %d at %I:%M %p} {tz_label}"
             dur = int((selected_slot_obj.end - selected_slot_obj.start).total_seconds() // 60)
             first_missing = missing[0]
             question = self.FIELD_QUESTIONS[first_missing]
@@ -2056,9 +2077,11 @@ class AppointmentBookingService:
             )
             local_zone = ZoneInfo(availability.timezone)
             dur = int((booked.end_time - booked.start_time).total_seconds() // 60)
+            is_pacific = "Los_Angeles" in (booked.timezone or "") or "Pacific" in (booked.timezone or "")
+            tz_label = "PT" if is_pacific else booked.start_time.astimezone(local_zone).strftime("%Z")
             return (
                 f"Great! I've booked your appointment for "
-                f"{booked.start_time.astimezone(local_zone):%a, %b %d at %I:%M %p} ({dur} min). "
+                f"{booked.start_time.astimezone(local_zone):%a, %b %d at %I:%M %p} {tz_label} ({dur} min). "
                 f"You'll receive a calendar invitation at {booked.email}.",
                 self._chat_metadata(booked, "booked")
             )
@@ -2120,7 +2143,7 @@ class AppointmentBookingService:
     ) -> tuple[str, dict]:
         """Handle reschedule when user provides a new time."""
         # Parse the requested time
-        timezone_name = await asyncio.to_thread(self.calendar.get_timezone)
+        timezone_name = await self._get_operating_timezone()
         try:
             zone = ZoneInfo(timezone_name)
         except ZoneInfoNotFoundError as exc:
@@ -2155,9 +2178,11 @@ class AppointmentBookingService:
                 requested_start
             )
             local_zone = ZoneInfo(timezone_name)
+            is_pacific = "Los_Angeles" in timezone_name or "Pacific" in timezone_name
+            tz_label = "PT" if is_pacific else rescheduled.start_time.astimezone(local_zone).strftime("%Z")
             return (
                 f"I've rescheduled your appointment to "
-                f"{rescheduled.start_time.astimezone(local_zone):%a, %b %d at %I:%M %p}. "
+                f"{rescheduled.start_time.astimezone(local_zone):%a, %b %d at %I:%M %p} {tz_label}. "
                 f"You'll receive an updated calendar invitation.",
                 self._chat_metadata(rescheduled, "rescheduled")
             )
@@ -2172,6 +2197,13 @@ class AppointmentBookingService:
                 "I couldn't reschedule due to a calendar error. Please try again.",
                 self._chat_metadata(booking, "calendar_error")
             )
+
+    async def _get_operating_timezone(self) -> str:
+        """Operating timezone for Nav's appointments (Rule 26). Defaults to Pacific Time."""
+        default_tz = getattr(self.config, "APPOINTMENT_DEFAULT_TIMEZONE", None)
+        if default_tz:
+            return default_tz
+        return await asyncio.to_thread(self.calendar.get_timezone)
 
     async def get_availability(
         self,
@@ -2191,7 +2223,7 @@ class AppointmentBookingService:
         if booking.status != BookingStatus.PENDING.value:
             raise InvalidBookingRequest("This booking is not awaiting a time selection.")
 
-        timezone_name = await asyncio.to_thread(self.calendar.get_timezone)
+        timezone_name = await self._get_operating_timezone()
         try:
             zone = ZoneInfo(timezone_name)
         except ZoneInfoNotFoundError as exc:
@@ -2322,12 +2354,13 @@ class AppointmentBookingService:
                 booking.end_time = self._event_datetime(existing_event, "end")
                 booking.status = BookingStatus.CONFIRMED.value
                 booking.state = BookingState.BOOKED.value
-                booking.timezone = await asyncio.to_thread(self.calendar.get_timezone)
+                booking.timezone = await self._get_operating_timezone()
                 await self.session.commit()
                 return booking
 
+        operating_timezone = await self._get_operating_timezone()
         calendar_timezone = await asyncio.to_thread(self.calendar.get_timezone)
-        if timezone_name != calendar_timezone:
+        if timezone_name not in (operating_timezone, calendar_timezone):
             raise InvalidBookingRequest(
                 "The selected timezone does not match the connected calendar."
             )
@@ -2386,7 +2419,7 @@ class AppointmentBookingService:
         try:
             event = await asyncio.to_thread(
                 self.calendar.create_event,
-                self._event_payload(booking, event_id, wants_phone_call=wants_phone_call)
+                self._event_payload(booking, event_id, wants_phone_call=wants_phone_call, config=self.config)
             )
         except CalendarError:
             booking.status = BookingStatus.FAILED.value
@@ -2459,7 +2492,7 @@ class AppointmentBookingService:
         if start_time.tzinfo is None or start_time.utcoffset() is None:
             raise InvalidBookingRequest("The selected time must include a timezone.")
 
-        timezone_name = await asyncio.to_thread(self.calendar.get_timezone)
+        timezone_name = await self._get_operating_timezone()
         try:
             zone = ZoneInfo(timezone_name)
         except ZoneInfoNotFoundError as exc:
@@ -2665,7 +2698,7 @@ class AppointmentBookingService:
                 self._set_valid_phone(booking, message.strip())
             else:
                 raise InvalidBookingRequest(
-                    "That doesn't look like a phone number. Please send it with the country code, e.g. +91 98765 43210."
+                    "That doesn't look like a phone number. Please include the number with its country/ISD code, e.g. +1 415 555 2671."
                 )
 
         # 3. Name extraction
@@ -2848,27 +2881,35 @@ class AppointmentBookingService:
 
     def _set_valid_phone(self, booking: AppointmentModel, raw_phone: str) -> None:
         previous_phone = booking.phone
+        clean_phone = raw_phone.strip()
+        # Rule 24: Require country / ISD code. Do not assume +91 or any country code.
+        # Phone numbers must explicitly start with '+'.
+        if not clean_phone.startswith("+"):
+            raise InvalidBookingRequest(
+                "Please include the phone number with its country/ISD code (e.g. +1 415 555 2671). "
+                "Country codes must start with '+'."
+            )
         if phonenumbers is None:
-            # Minimal fallback validation: require at least 7 digits
-            digit_count = sum(c.isdigit() for c in raw_phone)
-            if digit_count < 7:
+            digit_count = sum(c.isdigit() for c in clean_phone)
+            if digit_count < 8:
                 raise InvalidBookingRequest(
                     "That doesn't look like a valid phone number. "
-                    "Please provide a valid phone number with country code."
+                    "Please provide a valid phone number with country/ISD code."
                 )
-            booking.phone = raw_phone.strip()
+            booking.phone = clean_phone
             if previous_phone and previous_phone != booking.phone:
                 booking.phone_verified_at = None
             return
         try:
-            parsed = phonenumbers.parse(raw_phone, self.config.APPOINTMENT_PHONE_REGION)
+            # Rule 24: Do not assume a country code or auto-add +91; default region is strictly None
+            parsed = phonenumbers.parse(clean_phone, None)
         except phonenumbers.NumberParseException as exc:
             raise InvalidBookingRequest(
-                "That phone number doesn’t look valid. Please include the country code."
+                "That phone number doesn’t look valid. Please include the country/ISD code with a leading '+'."
             ) from exc
         if not phonenumbers.is_valid_number(parsed):
             raise InvalidBookingRequest(
-                "That phone number doesn’t look valid. Please include the country code."
+                "That phone number doesn’t look valid. Please include the country/ISD code with a leading '+'."
             )
         booking.phone = phonenumbers.format_number(
             parsed,
@@ -3035,6 +3076,15 @@ class AppointmentBookingService:
             # Could not extract a clean clause from an intro message — do not use the full message
             return None
 
+        # Rule 25: Podcast Guest Appearance detection
+        if re.search(
+            r"\b(?:podcast\s+(?:guest|appearance)|guest\s+(?:appearance|on\s+(?:the\s+)?(?:podcast|show)|on\s+nav's)|"
+            r"be\s+(?:a\s+)?guest|appear\s+on\s+(?:the\s+)?(?:podcast|show)|guest\s+speaker)\b",
+            msg_clean,
+            re.IGNORECASE
+        ):
+            return "Podcast Guest Appearance"
+
         # Extract from phrases like "I want to discuss ... with Nav"
         discuss_match = re.search(r"\bdiscuss\s+(.+?)\s+with\s+(?:the\s+)?(?:nav|him)\b", msg_clean, re.IGNORECASE)
         if discuss_match:
@@ -3116,20 +3166,21 @@ class AppointmentBookingService:
         except (EmailNotValidError, TypeError):
             invalid.append("email")
 
-        if phonenumbers is None:
-            if sum(char.isdigit() for char in (booking.phone or "")) < 7:
+        if booking.phone:
+            clean_p = (booking.phone or "").strip()
+            if not clean_p.startswith("+"):
                 invalid.append("phone")
-        else:
-            try:
-                parsed_phone = phonenumbers.parse(
-                    booking.phone,
-                    self.config.APPOINTMENT_PHONE_REGION,
-                )
-            except (phonenumbers.NumberParseException, TypeError):
-                invalid.append("phone")
-            else:
-                if not phonenumbers.is_valid_number(parsed_phone):
+            elif phonenumbers is None:
+                if sum(char.isdigit() for char in clean_p) < 8:
                     invalid.append("phone")
+            else:
+                try:
+                    parsed_phone = phonenumbers.parse(clean_p, None)
+                except (phonenumbers.NumberParseException, TypeError):
+                    invalid.append("phone")
+                else:
+                    if not phonenumbers.is_valid_number(parsed_phone):
+                        invalid.append("phone")
         return invalid
 
     def _apply_contact_details(
@@ -3302,25 +3353,49 @@ class AppointmentBookingService:
         booking: AppointmentModel,
         event_id: str,
         wants_phone_call: Optional[bool] = None,
+        config: Optional[Any] = None,
     ) -> dict:
-        if wants_phone_call is True:
+        cfg = config or settings
+        organizer_email = getattr(cfg, "CALENDAR_ORGANIZER_EMAIL", "ivan@tnt4.us")
+        organizer_name = getattr(cfg, "CALENDAR_ORGANIZER_NAME", "Ivan - Nav's Digi-twin")
+
+        # Rule 25: Meeting invitation reason and summary
+        issue_reason = booking.issue or "Podcast Guest Appearance"
+        if not booking.issue or re.search(r"\b(?:podcast|guest|show|appearance)\b", booking.issue, re.IGNORECASE):
+            issue_reason = "Podcast Guest Appearance"
+            summary = "Podcast Guest Appearance"
+        else:
+            summary = booking.issue
+
+        # Rule 22: Meeting location and call preference
+        if wants_phone_call is True and booking.phone:
             call_pref = f"Yes (Phone: {booking.phone})"
+            location = booking.phone
         elif wants_phone_call is False:
-            call_pref = "No (Email / Video meeting only)"
+            call_pref = "No (Email / Google Meet only)"
+            location = "Google Meet"
         else:
             call_pref = "Not specified"
+            location = "Google Meet"
 
         return {
             "id": event_id,
-            "summary": "Ivan appointment with Nav",
+            "summary": summary,
             "description": (
                 "Ivan appointment\n\n"
+                f"Organizer: {organizer_name} <{organizer_email}>\n"
                 f"Name: {booking.name}\n"
                 f"Company: {booking.company_name}\n"
                 f"Phone: {booking.phone}\n"
+                f"Location: {location}\n"
                 f"Phone Call Requested: {call_pref}\n"
-                f"Reason: {booking.issue}"
+                f"Reason: {issue_reason}"
             ),
+            "location": location,
+            "organizer": {
+                "email": organizer_email,
+                "displayName": organizer_name,
+            },
             "start": {
                 "dateTime": booking.start_time.isoformat(),
                 "timeZone": booking.timezone
@@ -3340,10 +3415,13 @@ class AppointmentBookingService:
                 "Would you like me to check another date?"
             )
         local_zone = ZoneInfo(availability.timezone)
+        is_pacific = "Los_Angeles" in availability.timezone or "Pacific" in availability.timezone
         formatted = []
         for i, slot in enumerate(availability.slots, start=1):
             dur = int((slot.end - slot.start).total_seconds() // 60)
-            formatted.append(f"{i}. {slot.start.astimezone(local_zone):%a, %b %d at %I:%M %p} ({dur} min)")
+            slot_pacific = slot.start.astimezone(local_zone)
+            tz_label = "PT" if is_pacific else slot_pacific.strftime("%Z")
+            formatted.append(f"{i}. {slot_pacific:%a, %b %d at %I:%M %p} {tz_label} ({dur} min)")
         return "\n".join(formatted)
 
     @staticmethod

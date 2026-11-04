@@ -109,17 +109,19 @@ class Settings(BaseSettings):
 
     IVAN_GUEST_SESSION_TTL_DAYS: int = 30
 
-    # Google Calendar appointment booking. The calendar timezone is read from
-    # Google Calendar at runtime; no timezone is configured here.
+    # Google Calendar appointment booking.
     GOOGLE_CLIENT_ID: str = ""
     GOOGLE_CLIENT_SECRET: SecretStr = SecretStr("")
     GOOGLE_REFRESH_TOKEN: SecretStr = SecretStr("")
     GOOGLE_CALENDAR_ID: str = ""
+    CALENDAR_ORGANIZER_EMAIL: str = "ivan@tnt4.us"
+    CALENDAR_ORGANIZER_NAME: str = "Ivan - Nav's Digi-twin"
+    APPOINTMENT_DEFAULT_TIMEZONE: Optional[str] = "America/Los_Angeles"
     APPOINTMENT_DAYS_AHEAD: int = Field(default=10, ge=1, le=60)
     APPOINTMENT_WORKDAY_START_HOUR: int = Field(default=9, ge=0, le=23)
     APPOINTMENT_WORKDAY_END_HOUR: int = Field(default=17, ge=1, le=24)
     APPOINTMENT_SLOT_DURATION_MINUTES: int = Field(default=30, ge=15, le=120)
-    APPOINTMENT_PHONE_REGION: str = "IN"
+    APPOINTMENT_PHONE_REGION: Optional[str] = None
     # When the deterministic meeting-reason extraction fails, propose a topic
     # with a cheap LLM call; the result is always re-validated deterministically.
     APPOINTMENT_TOPIC_LLM_FALLBACK: bool = True

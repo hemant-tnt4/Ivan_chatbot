@@ -30,7 +30,7 @@ from app.db.models import (
 
 
 class FakeCalendar:
-    def __init__(self, timezone_name="Asia/Kolkata", busy_periods=None):
+    def __init__(self, timezone_name="America/Los_Angeles", busy_periods=None):
         self.timezone_name = timezone_name
         self.busy_periods = busy_periods or []
         self.events = {}
@@ -245,7 +245,7 @@ async def test_phone_extraction_single_field_plain_phone():
     service = AppointmentBookingService(AsyncMock(), calendar_provider=FakeCalendar())
     booking = _booking()
 
-    await service._collect_details(booking, "9876543210")
+    await service._collect_details(booking, "+919876543210")
 
     assert booking.phone == "+919876543210"
 
@@ -255,9 +255,18 @@ async def test_phone_extraction_single_field_with_prefix():
     service = AppointmentBookingService(AsyncMock(), calendar_provider=FakeCalendar())
     booking = _booking()
 
-    await service._collect_details(booking, "My phone number is 9876543210")
+    await service._collect_details(booking, "My phone number is +919876543210")
 
     assert booking.phone == "+919876543210"
+
+
+@pytest.mark.asyncio
+async def test_phone_without_isd_code_is_rejected():
+    service = AppointmentBookingService(AsyncMock(), calendar_provider=FakeCalendar())
+    booking = _booking()
+    booking.phone = None
+    with pytest.raises(InvalidBookingRequest, match="country/ISD code"):
+        await service._collect_details(booking, "9876543210", asked_field="phone")
 
 
 @pytest.mark.asyncio
@@ -333,7 +342,7 @@ async def test_multi_field_extraction_name_company_phone():
 
     await service._collect_details(
         booking,
-        "My name is Vijay Sharma, I work at ABC Technologies and my phone number is 9876543210"
+        "My name is Vijay Sharma, I work at ABC Technologies and my phone number is +919876543210"
     )
 
     assert booking.name == "Vijay Sharma"
@@ -412,7 +421,7 @@ async def test_phone_extraction_when_not_first_missing_field():
     booking.issue = "AI strategy"
     # phone is missing and is the first missing field
 
-    await service._collect_details(booking, "9876543210")
+    await service._collect_details(booking, "+919876543210")
 
     assert booking.phone == "+919876543210"
 
@@ -471,6 +480,7 @@ async def test_availability_uses_real_busy_times_and_dynamic_calendar_timezone()
     )
     config = Settings(
         _env_file=None,
+        APPOINTMENT_DEFAULT_TIMEZONE=None,
         APPOINTMENT_WORKDAY_START_HOUR=9,
         APPOINTMENT_WORKDAY_END_HOUR=17,
         APPOINTMENT_SLOT_DURATION_MINUTES=30
@@ -606,9 +616,9 @@ async def test_reschedule_updates_owned_booking_calendar_event():
     booking = _booking()
     booking.status = BookingStatus.CONFIRMED.value
     booking.calendar_event_id = booking.id.hex
-    booking.start_time = datetime(2026, 10, 9, 9, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
+    booking.start_time = datetime(2026, 10, 9, 9, 0, tzinfo=ZoneInfo("America/Los_Angeles"))
     booking.end_time = booking.start_time + timedelta(minutes=30)
-    zone = ZoneInfo("Asia/Kolkata")
+    zone = ZoneInfo("America/Los_Angeles")
     target_date = datetime.now(zone).date() + timedelta(days=1)
     while target_date.weekday() >= 5:
         target_date += timedelta(days=1)
@@ -725,7 +735,7 @@ async def test_selected_slot_is_rechecked_then_calendar_confirmation_is_idempote
     booking.phone = "+14155552671"
     booking.company_name = "ABC Corp"
     booking.issue = "AI strategy"
-    zone = ZoneInfo("Asia/Kolkata")
+    zone = ZoneInfo("America/Los_Angeles")
     slot_date = datetime.now(zone).date() + timedelta(days=1)
     while slot_date.weekday() >= 5:
         slot_date += timedelta(days=1)
@@ -741,7 +751,7 @@ async def test_selected_slot_is_rechecked_then_calendar_confirmation_is_idempote
         booking.conversation_id,
         session_id,
         slot_start,
-        "Asia/Kolkata"
+        "America/Los_Angeles"
     )
     repeated = await service.book_selected_slot(
         booking.id,
@@ -826,22 +836,22 @@ async def test_conflicting_slot_uses_booking_id_after_rollback_without_expired_l
         booking_row=expired_booking,
     )
     service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
-    target_date = datetime.now(ZoneInfo("Asia/Kolkata")).date() + timedelta(days=1)
+    target_date = datetime.now(ZoneInfo("America/Los_Angeles")).date() + timedelta(days=1)
     slot_start = datetime.combine(
         target_date,
         time(9, 0),
-        tzinfo=ZoneInfo("Asia/Kolkata")
+        tzinfo=ZoneInfo("America/Los_Angeles")
     )
     initial_availability = AppointmentAvailability(
         booking_id=booking_id,
         date=target_date,
-        timezone="Asia/Kolkata",
+        timezone="America/Los_Angeles",
         slots=[]
     )
     refreshed_availability = AppointmentAvailability(
         booking_id=booking_id,
         date=target_date,
-        timezone="Asia/Kolkata",
+        timezone="America/Los_Angeles",
         slots=[]
     )
     service.get_availability = AsyncMock(
@@ -854,7 +864,7 @@ async def test_conflicting_slot_uses_booking_id_after_rollback_without_expired_l
             conversation_id,
             session_id,
             slot_start,
-            "Asia/Kolkata"
+            "America/Los_Angeles"
         )
 
     assert exc_info.value.availability is refreshed_availability

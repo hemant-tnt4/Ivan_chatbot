@@ -412,20 +412,10 @@ async def test_rule_21_chat_otp_verification_finalizes_booking():
             "123456",
         )
 
-    # When OTP is sent first, bot confirms email verification and asks for call preference
-    assert metadata["state"] == "awaiting_call_pref"
-    assert "Thank you, your email has been verified!" in reply
-    assert "Would you also like to receive a phone call from Nav?" in reply
-
-    # User answers call preference
-    reply2, metadata2 = await service.handle_chat_turn(
-        booking.conversation_id,
-        None,
-        "Yes, please",
-    )
-
-    assert metadata2["state"] == "booked"
-    assert "Great! I've booked your appointment" in reply2
+    # Rule 22: When OTP is sent, bot confirms email verification and immediately finalizes the appointment
+    assert metadata["state"] == "booked"
+    assert "Great! I've booked your appointment" in reply
+    assert "Would you also like to receive a phone call from Nav?" not in reply
     assert booking.status == BookingStatus.CONFIRMED.value
     assert booking.state == BookingState.BOOKED.value
 
@@ -440,22 +430,29 @@ async def test_rule_21_calendar_payload_call_preference_and_duration():
     # 30-minute slot
     booking.end_time = booking.start_time + timedelta(minutes=30)
     booking.timezone = "Asia/Kolkata"
+    booking.issue = "Podcast Guest Appearance"
 
     session = AsyncMock()
     service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
 
     payload_yes = service._event_payload(booking, "event-123", wants_phone_call=True)
     assert "Phone Call Requested: Yes" in payload_yes["description"]
+    assert payload_yes["location"] == booking.phone
+    assert payload_yes["organizer"]["email"] == "ivan@tnt4.us"
+    assert payload_yes["organizer"]["displayName"] == "Ivan - Nav's Digi-twin"
+    assert payload_yes["summary"] == "Podcast Guest Appearance"
     assert payload_yes["start"]["dateTime"] == booking.start_time.isoformat()
     assert payload_yes["end"]["dateTime"] == booking.end_time.isoformat()
 
     payload_no = service._event_payload(booking, "event-456", wants_phone_call=False)
     assert "Phone Call Requested: No" in payload_no["description"]
+    assert payload_no["location"] == "Google Meet"
 
     # 45-minute slot
     booking.end_time = booking.start_time + timedelta(minutes=45)
     payload_45 = service._event_payload(booking, "event-789", wants_phone_call=None)
     assert "Phone Call Requested: Not specified" in payload_45["description"]
+    assert payload_45["location"] == "Google Meet"
     assert payload_45["end"]["dateTime"] == booking.end_time.isoformat()
 
 

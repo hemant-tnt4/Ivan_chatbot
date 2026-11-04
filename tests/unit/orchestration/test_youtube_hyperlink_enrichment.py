@@ -173,3 +173,32 @@ def test_enrich_shortlinks_youtube_channels_and_website():
     assert "[https://nav.ac/hmred](https://www.navthethi.com/)" in output
 
 
+def test_sanitize_response_text_scrubs_content_from_evidence_bullet():
+    """Verify that internal prompt artifacts like 'Content from Evidence 2 and 5' are deterministically scrubbed."""
+    input_text = (
+        "Jeffrey Hayzlett is the Founder of C-Suite Network and has appeared as a guest on \"The Nav Thethi Show.\" He was featured in:\n\n"
+        "*   **Episode 11 (December 9, 2025):** \"What Problem Are You Solving?\"\n"
+        "*   **Content from Evidence 2 and 5** also mentions Jeffrey Hayzlett in the context of \"The Nav Thethi Show\" and its discussions on leadership, AI, and culture."
+    )
+    output = ConversationQAOrchestrator._sanitize_response_text(input_text)
+    assert "Evidence 2 and 5" not in output
+    assert "Content from Evidence" not in output
+    assert "* Additional records also highlight Jeffrey Hayzlett in the context of \"The Nav Thethi Show\"" in output
+
+
+def test_sanitize_response_text_scrubs_parenthetical_evidence_citations():
+    """Verify parenthetical internal evidence citations like (Evidence 1) and (see Evidence 2) are removed."""
+    input_text = "Nav Thethi discusses AI governance (Evidence 1) and the Veto Protocol (see Evidence 2 and 5)."
+    output = ConversationQAOrchestrator._sanitize_response_text(input_text)
+    assert "Evidence" not in output
+    assert output == "Nav Thethi discusses AI governance and the Veto Protocol."
+
+
+def test_sanitize_response_text_preserves_legitimate_word_evidence():
+    """Verify that legitimate business/conversational uses of the word 'evidence' are untouched."""
+    input_text = "What evidence supports the ROI of digital transformation?"
+    output = ConversationQAOrchestrator._sanitize_response_text(input_text)
+    assert output == input_text
+
+
+

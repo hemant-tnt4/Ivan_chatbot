@@ -854,6 +854,114 @@ The hero job role in 2026 is going to be  The Strategic Integrator , regardless 
 
 ---
 
+# Nav Thethi – Expertise & CREDIBILITY
+# Nav Thethi
+
+**Customer Engagement Architect | Fractional CMO**
+
+- **Email:** nav@tnt4.us
+- **Phone:** +1 415-915-6688
+- **Website:** https://www.tnt4.us
+- **LinkedIn:** https://www.linkedin.com/in/navthethi
+
+---
+
+## Professional Summary
+
+I enable CMOs and senior executives in mid-to-large B2B or e-commerce companies whose results depend on customer engagement, and who know their current setup is limiting growth, by turning fragmented customer data and disconnected experiences into connected engagement systems that drive conversion, pipeline, and revenue.
+
+With 26 years of experience, including Fortune 500 work, I've rebuilt marketing and sales operating models around the customer.
+
+As a Fractional CMO, I focus on customer engagement systems — designing the customer data platform (CDP), journeys, audiences, and operating model, then equipping your teams to run it.
+
+## What I Typically Solve
+
+I repeatedly see the same core issues:
+
+- Fragmented data systems.
+- Incomplete or missing CDP foundations.
+- Disconnected customer journeys.
+- Limited ability to orchestrate personalized experiences at scale.
+
+These challenges become even more pronounced as AI enters the picture.
+
+The solution is not complicated once the decision is made.
+
+## How We Measure Success
+
+Every engagement is grounded in value delivery. We establish clear baselines at the start and track before-and-after movement on a focused set of commercial KPIs, typically:
+
+- Customer Acquisition Cost (CAC).
+- Revenue/pipeline growth influenced by engaged audiences.
+- Cost reduction in marketing operations and data infrastructure.
+- MQL-to-SQL conversion rate (marketing–sales handoff quality).
+
+This keeps the partnership accountable to outcomes that matter to the business, moving beyond the productivity paradox of more activity without better results.
+
+## How I Work and What You Get
+
+I operate as a senior leader on retainer. I design the system and operating approach, then equip and direct your teams to build and run it, while holding accountability for outcomes.
+
+### Deliverables
+
+1. **Strategic Assessment**
+   - Clear view of your current strategic maturity on a global standard.
+   - Benchmark standing.
+   - Identification of the biggest growth constraints.
+
+2. **Customer Engagement Ecosystem Blueprint**
+   - Recommended architecture for CDP, data, and key platforms.
+   - Website recommendations.
+   - Practical, not theoretical, implementation guidance.
+
+3. **Audience & Journey Strategy**
+   - Defined Ideal Customer Profiles (ICPs).
+   - Three priority multichannel journeys.
+
+4. **Cross-Team Operating Model**
+   - How marketing, data, and revenue teams will work together around the customer.
+
+5. **AI-Enabled Engagement Layer**
+   - Practical approach for using AI in journeys and personalization.
+   - Human oversight.
+
+I stay focused on high-leverage decisions and outcomes rather than day-to-day execution.
+
+## What Others Say About Me
+
+> "Nav is always on a 'make a difference' ambition. His research work and columns have been very insightful for our audience. It's been a pleasure to have him on our board."
+
+— **Donavan Neale-May**, CEO of CMO Council
+
+> "In a world that is often distracted by the latest shiny AI tool or technical buzzword, Nav has the discipline to stay focused on the bigger picture — how technology ultimately drives meaningful human and business outcomes."
+
+— **Bill Schmarzo**, CTO of Dell, CIO of Hitachi
+
+> "Nav has a sharp, practical mind for how technology and business fit together."
+
+— **Olga Mack**, CEO of TermScout
+
+> "I am consistently impressed by how he grounds digital strategy in real human experience."
+
+— **Tabitha Dunn**, CCO of Hitachi, Chair of CXPA
+
+> "Nav has a strong grasp of AI transformation—but more importantly, he understands how to align it with actual business priorities and measurable outcomes."
+
+— **Jeffrey Hayzlett**, Founder of C-suite Network, CMO of Kodak
+
+---
+
+## Let's Connect
+
+If you're a CMO or senior executive who knows customer engagement gaps are limiting growth, let's explore if a fractional partnership makes sense.
+
+**Contact Nav Thethi:**
+
+- Email: nav@tnt4.us
+- Website: https://www.tnt4.us
+- LinkedIn: https://www.linkedin.com/in/navthethi
+---
+
 ## Related knowledge bases
 
 - 01_nav_thethi_profile.md — Nav Thethi Profile
@@ -876,3 +984,4 @@ The hero job role in 2026 is going to be  The Strategic Integrator , regardless 
 - 18_podcasts/00_INDEX.md — Podcasts
 - 19_media_content/00_INDEX.md — Media Content
 - 20_inspirational_inner_circle.md — Inspirational Inner Circle
+

@@ -6522,6 +6522,15 @@ class ConversationQAOrchestrator:
         user_memory: Optional[dict] = None
     ):
         """Validate response using Phase 9 ResponseValidationOrchestrator."""
+        if generation_result and getattr(generation_result, "response", None):
+            sanitized = self._sanitize_response_text(
+                generation_result.response,
+                evidence=retrieved_evidence,
+                question=question
+            )
+            if sanitized != generation_result.response:
+                generation_result.response = sanitized
+
         validation_request = ValidationRequest(
             generated_response=generation_result.response,
             generation_result=generation_result,
@@ -7081,6 +7090,9 @@ class ConversationQAOrchestrator:
             flags=re.IGNORECASE,
         )
 
+        # Deterministically scrub internal evidence chunk markers and meta-citations (e.g. "Content from Evidence 2 and 5")
+        cleaned = cls._scrub_internal_evidence_citations(cleaned)
+
         # Deterministic podcast hyperlink anchor text correction
         if evidence and cleaned:
             url_to_title: Dict[str, str] = {}
@@ -7159,10 +7171,80 @@ class ConversationQAOrchestrator:
                     cleaned
                 )
 
+        # Canonical podcast hyperlink enrichment with known and verified titles
+        cleaned = cls._enrich_youtube_hyperlinks_with_titles(cleaned, evidence=evidence)
+
         # Capitalise first letter if the substitution left a lower-case start
         if cleaned and not cleaned[0].isupper() and (text[0].isupper() or len(text) > 0):
             cleaned = cleaned[0].upper() + cleaned[1:]
         return cleaned if cleaned else text
+
+    @classmethod
+    def _scrub_internal_evidence_citations(cls, text: str) -> str:
+        """
+        Deterministically scrub internal prompt evidence chunk markers and meta-citations
+        (e.g. "Content from Evidence 2 and 5 also mentions...", "(Evidence 1)", "[Evidence 3]")
+        that occasionally leak through LLM generation.
+        """
+        if not text or not re.search(r'\bevidence\b', text, re.IGNORECASE):
+            return text
+
+        # 1. Clean 'Content from Evidence X (and Y) also mentions/notes/states...' or '[Evidence X] also mentions...'
+        def _replace_evidence_mention(match: re.Match) -> str:
+            prefix = match.group(1) or ""
+            return f"{prefix}Additional records also highlight "
+
+        text = re.sub(
+            r'(^|\n|\r|[*+-]\s+|\d+[.)]\s+)(?:\*{1,2}|_{1,2})?(?:\[\s*)?(?:Content\s+from\s+)?Evidence\s+\d+(?:\s*(?:and|&|,)\s*(?:\[?Evidence\s+)?\d+\]?)*(?:\s*\])?(?:\*{1,2}|_{1,2})?\s*(?:also\s+)?(?:mentions?|notes?|states?|indicates?|shows?|highlights?|features?|discusses?)\s+(?:that\s+)?',
+            _replace_evidence_mention,
+            text,
+            flags=re.IGNORECASE
+        )
+
+        # 2. Clean 'According to Evidence X...' / 'As noted in Evidence X...'
+        text = re.sub(
+            r'\b(?:According\s+to|As\s+(?:noted|stated|shown|described)\s+in)\s+(?:the\s+)?(?:content\s+of\s+)?(?:\*{1,2}|_{1,2})?(?:\[\s*)?Evidence\s+\d+(?:\s*(?:and|&|,)\s*(?:\[?Evidence\s+)?\d+\]?)*(?:\s*\])?(?:\*{1,2}|_{1,2})?[,:]?\s*',
+            'According to available records, ',
+            text,
+            flags=re.IGNORECASE
+        )
+
+        # 3. Clean parenthetical / bracket citations: (Evidence 1), (see Evidence 2 and 5), [Evidence 3]
+        text = re.sub(
+            r'\s*\((?:see\s+)?(?:content\s+from\s+)?\[?Evidence\s+\d+(?:\s*(?:and|&|,)\s*(?:\[?Evidence\s+)?\d+\]?)*\]?\)',
+            '',
+            text,
+            flags=re.IGNORECASE
+        )
+        text = re.sub(
+            r'\s*\[(?:see\s+)?(?:content\s+from\s+)?Evidence\s+\d+(?:\s*(?:and|&|,)\s*(?:\[?Evidence\s+)?\d+\]?)*\]',
+            '',
+            text,
+            flags=re.IGNORECASE
+        )
+
+        # 4. Clean any residual 'Content from Evidence X' or 'Evidence X and Y'
+        text = re.sub(
+            r'\bContent\s+from\s+(?:\*{1,2}|_{1,2})?\[?Evidence\s+\d+(?:\s*(?:and|&|,)\s*(?:\[?Evidence\s+)?\d+\]?)*\]?(?:\*{1,2}|_{1,2})?\b',
+            'available records',
+            text,
+            flags=re.IGNORECASE
+        )
+        text = re.sub(
+            r'\b(?:\*{1,2}|_{1,2})?\[?Evidence\s+\d+(?:\s*(?:and|&|,)\s*(?:\[?Evidence\s+)?\d+\]?)*\]?(?:\*{1,2}|_{1,2})?\b',
+            'available records',
+            text,
+            flags=re.IGNORECASE
+        )
+
+        # 5. Clean up any leftover empty bold/italic markers like **** or ____
+        text = re.sub(r'\*\*\s*\*\*', '', text)
+        text = re.sub(r'__\s*__', '', text)
+
+        # 6. Clean up spacing and punctuation
+        text = re.sub(r'  +', ' ', text)
+        text = re.sub(r'\s+([,.:;])', r'\1', text)
+        return text.strip()
 
     def _generate_request_id(self) -> str:
         """Generate a unique request ID."""
