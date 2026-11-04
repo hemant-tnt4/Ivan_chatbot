@@ -1,13 +1,14 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import FastAPI, Request, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-import httpx
+from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.v1.chat import router as chat_router
+from app.api.v1.chat import process_chat_request, router as chat_router
 from app.api.v1.crawl import router as crawl_router
 from app.api.v1.appointments import router as appointments_router
 from app.api.v1.verification import router as verification_router
@@ -18,6 +19,8 @@ from app.admin.router import router as admin_router
 from app.core.config import settings
 from app.core.exceptions import AIEngineException
 from app.core.logging import logger, setup_logging
+from app.db.session import get_db_session
+from app.orchestration.schemas import QARequest
 
 
 @asynccontextmanager
@@ -126,39 +129,24 @@ async def add_static_no_cache_headers(request: Request, call_next):
     return response
 
 
-# Proxy endpoint for frontend chat requests (adds API key server-side)
+# Same-origin frontend entry point for chat; dispatches directly to the shared pipeline.
 @app.post("/api/v1/chat/proxy")
-async def chat_proxy(request: Request):
+async def chat_proxy(request: Request, db: AsyncSession = Depends(get_db_session)):
     """
-    Proxy endpoint for frontend chat requests.
-    Adds the API key server-side to avoid exposing it in the browser.
+    Preserve the frontend endpoint while avoiding a network request back to this app.
     """
     try:
         # Get the request body
         body = await request.json()
 
-        # Add API key to headers
-        api_key = settings.IVAN_API_KEY.get_secret_value()
-        headers = {
-            "Content-Type": "application/json",
-            "X-Ivan-API-Key": api_key
-        }
+        chat_request = QARequest.model_validate(body)
+        return await process_chat_request(chat_request, db)
 
-        # Make internal request to the actual chat endpoint
-        async with httpx.AsyncClient() as client:
-            response = await client.post(
-                "http://localhost:8000/api/v1/chat",
-                json=body,
-                headers=headers,
-                timeout=60.0
-            )
-
-        # Return the response
-        return JSONResponse(
-            content=response.json(),
-            status_code=response.status_code
-        )
+    except ValidationError as e:
+        raise HTTPException(status_code=422, detail=e.errors()) from e
 
     except Exception as e:
+        if isinstance(e, HTTPException):
+            raise
         logger.error(f"Chat proxy error: {e}")
         raise HTTPException(status_code=500, detail="Internal server error")

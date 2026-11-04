@@ -34,6 +34,7 @@ services:
     env_file:
       - .env
     environment:
+      PORT: 8000
       ENVIRONMENT: development
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?Set OPENROUTER_API_KEY in .env}
       DEFAULT_LLM_MODEL: ${DEFAULT_LLM_MODEL:-google/gemini-2.5-flash-lite}

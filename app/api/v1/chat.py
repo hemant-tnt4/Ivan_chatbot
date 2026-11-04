@@ -21,6 +21,37 @@ from app.response.punctuation_sanitizer import sanitize_em_dashes
 router = APIRouter(tags=["Chat"])
 
 
+async def process_chat_request(request: QARequest, db: AsyncSession) -> QAResponse:
+    """Run the non-streaming chat pipeline for API and same-process callers."""
+    logger.info(
+        f"Received chat request: question={redact_otp_codes(request.question[:50])}..., "
+        f"conversation_id={request.conversation_id}"
+    )
+
+    try:
+        orchestrator = ConversationQAOrchestrator(session=db)
+        result = await orchestrator.answer(request)
+        logger.info(f"Chat request completed: status={result.status.value}, request_id={result.request_id}")
+        return result.to_public_response()
+    except ConversationAccessError as e:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "message": "Conversation not accessible",
+                "session_id": e.session_id
+            }
+        ) from e
+    except Exception as e:
+        logger.error(f"Chat request failed: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "error": "Chat processing failed",
+                "message": "An error occurred while processing your question"
+            }
+        ) from e
+
+
 @router.post("/chat", response_model=QAResponse)
 async def chat(
     request: QARequest,
@@ -47,40 +78,7 @@ async def chat(
     Returns:
         QAResponse with answer and orchestration metadata
     """
-    logger.info(
-        f"Received chat request: question={redact_otp_codes(request.question[:50])}..., "
-        f"conversation_id={request.conversation_id}"
-    )
-
-    try:
-        # Instantiate orchestrator with database session
-        orchestrator = ConversationQAOrchestrator(session=db)
-
-        # Call orchestrator
-        result = await orchestrator.answer(request)
-
-        logger.info(f"Chat request completed: status={result.status.value}, request_id={result.request_id}")
-
-        # Return sanitized public response, excluding internal execution telemetry
-        return result.to_public_response()
-
-    except ConversationAccessError as e:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={
-                "message": "Conversation not accessible",
-                "session_id": e.session_id
-            }
-        ) from e
-    except Exception as e:
-        logger.error(f"Chat request failed: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail={
-                "error": "Chat processing failed",
-                "message": "An error occurred while processing your question"
-            }
-        )
+    return await process_chat_request(request, db)
 
 
 @router.get("/chat/stream")
