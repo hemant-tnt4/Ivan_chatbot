@@ -1041,6 +1041,69 @@ async def test_company_like_text_at_phone_prompt_gets_phone_retry_and_is_not_sav
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("phone", "expected_fragment", "unexpected_fragment"),
+    [
+        ("9876543210", "country/isd code", "too short"),
+        ("+91 73524 1797", "digit is missing or incorrect", "country/isd code"),
+        ("+1 415 555 267111", "too long", "country/isd code"),
+    ],
+)
+async def test_invalid_phone_feedback_matches_validation_failure(phone, expected_fragment, unexpected_fragment):
+    booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
+    booking.phone = None
+    session = AsyncMock()
+    _configure_booking_session(session, booking)
+    service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
+
+    reply, metadata = await service.handle_chat_turn(
+        booking.conversation_id,
+        None,
+        phone,
+    )
+
+    assert expected_fragment in reply.lower()
+    assert unexpected_fragment not in reply.lower()
+    assert booking.phone is None
+    assert metadata["state"] == "collecting_details"
+    assert metadata["missing_fields"] == ["phone"]
+
+
+@pytest.mark.asyncio
+async def test_invalid_phone_from_combined_details_is_reported_and_other_details_are_kept():
+    booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
+    booking.name = None
+    booking.email = None
+    booking.company_name = None
+    booking.phone = None
+    session = AsyncMock()
+    _configure_booking_session(session, booking)
+    service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
+
+    reply, metadata = await service.handle_chat_turn(
+        booking.conversation_id,
+        None,
+        "Here are my details",
+        initial_details={
+            "name": "Jane Doe",
+            "email": "jane@example.com",
+            "company_name": "Example Corp",
+            "phone": "+91 73524 1797",
+        },
+    )
+
+    assert "digit is missing or incorrect" in reply.lower()
+    assert "country/isd code" not in reply.lower()
+    assert "send your phone number again" in reply.lower()
+    assert booking.name == "Jane Doe"
+    assert booking.email == "jane@example.com"
+    assert booking.company_name == "Example Corp"
+    assert booking.phone is None
+    assert metadata["state"] == "collecting_details"
+    assert metadata["missing_fields"] == ["phone"]
+
+
+@pytest.mark.asyncio
 async def test_privacy_refusal_at_name_prompt():
     """User refuses to provide personal details when asked for name -> cancels workflow and gives direct email."""
     booking = _booking(state=BookingState.COLLECTING_DETAILS.value)

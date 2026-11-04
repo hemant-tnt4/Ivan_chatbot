@@ -69,6 +69,14 @@ class InvalidBookingRequest(Exception):
     """Selected appointment data is invalid."""
 
 
+class InvalidPhoneNumber(InvalidBookingRequest):
+    """Phone number failed validation for a specific reason."""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+        super().__init__(AppointmentBookingService.phone_validation_message(reason))
+
+
 class EmailVerificationRequired(InvalidBookingRequest):
     """Availability or booking needs a persisted email verification record."""
 
@@ -1722,7 +1730,7 @@ class AppointmentBookingService:
             combined_details["issue"] = self.normalize_meeting_reason(combined_details["issue"])
             booking.issue = combined_details["issue"]
 
-        self._apply_contact_details(booking, combined_details)
+        phone_validation_error = self._apply_contact_details(booking, combined_details)
 
         missing_before = self._missing_fields(booking)
         current_field = asked_field or (missing_before[0] if missing_before else None)
@@ -1806,6 +1814,14 @@ class AppointmentBookingService:
             return (
                 f"{explanation} Let's continue: {prompt_q}",
                 self._chat_metadata(booking, "collecting_details", missing_before)
+            )
+
+        if phone_validation_error is not None:
+            booking.state = BookingState.COLLECTING_DETAILS.value
+            await self.session.commit()
+            return (
+                self.phone_validation_message(phone_validation_error.reason, include_retry=True),
+                self._chat_metadata(booking, "collecting_details", self._missing_fields(booking)),
             )
 
         if booking.state == BookingState.SLOTS_SHOWN.value:
@@ -3131,6 +3147,10 @@ class AppointmentBookingService:
         if phone_match and len(phone_match.group(0).strip()) >= 7:
             try:
                 self._set_valid_phone(booking, phone_match.group(0))
+            except InvalidPhoneNumber:
+                # A clearly detected but invalid phone deserves targeted feedback
+                # even when the user included it alongside other details.
+                raise
             except InvalidBookingRequest:
                 if asked("phone"):
                     raise
@@ -3324,38 +3344,68 @@ class AppointmentBookingService:
         except Exception:
             logger.exception("Failed to sync booking details to user memory")
 
+    @staticmethod
+    def phone_validation_message(reason: str, include_retry: bool = False) -> str:
+        """Return clear, consistent guidance for a phone-number validation failure."""
+        messages = {
+            "missing_country_code": "Please include your country/ISD code, starting with + (for example, +1 415 555 2671).",
+            "too_short": "That number seems too short for the country code you provided. Please check that you included all the digits.",
+            "too_long": "That number seems too long for the country code you provided. Please check the digits.",
+            "invalid_country_code": "That country/ISD code doesn't look valid. Please check it and include the number starting with +.",
+            "invalid_length": "That number doesn't appear to have a valid length for its country code. Please check the digits.",
+            "invalid_number": "That number doesn't appear valid for this country code. Please check whether a digit is missing or incorrect.",
+            "invalid_format": "I couldn't read that as a phone number. Please check the country/ISD code and digits.",
+        }
+        message = messages.get(reason, messages["invalid_number"])
+        if include_retry:
+            message = f"{message} Please send your phone number again."
+        return message
+
+    @staticmethod
+    def _phone_validation_reason(raw_phone: str) -> Optional[str]:
+        """Classify invalid phone input without guessing at the exact typo."""
+        clean_phone = raw_phone.strip()
+        if not clean_phone.startswith("+"):
+            return "missing_country_code"
+
+        if phonenumbers is None:
+            digit_count = sum(c.isdigit() for c in clean_phone)
+            return "too_short" if digit_count < 8 else None
+
+        try:
+            parsed = phonenumbers.parse(clean_phone, None)
+        except phonenumbers.NumberParseException as exc:
+            if exc.error_type == phonenumbers.NumberParseException.INVALID_COUNTRY_CODE:
+                return "invalid_country_code"
+            if exc.error_type == phonenumbers.NumberParseException.TOO_SHORT_AFTER_IDD:
+                return "too_short"
+            return "invalid_format"
+
+        possible_reason = phonenumbers.is_possible_number_with_reason(parsed)
+        if possible_reason == phonenumbers.ValidationResult.TOO_SHORT:
+            return "too_short"
+        if possible_reason == phonenumbers.ValidationResult.TOO_LONG:
+            return "too_long"
+        if possible_reason == phonenumbers.ValidationResult.INVALID_COUNTRY_CODE:
+            return "invalid_country_code"
+        if possible_reason == phonenumbers.ValidationResult.INVALID_LENGTH:
+            return "invalid_length"
+        if not phonenumbers.is_valid_number(parsed):
+            return "invalid_number"
+        return None
+
     def _set_valid_phone(self, booking: AppointmentModel, raw_phone: str) -> None:
         previous_phone = booking.phone
         clean_phone = raw_phone.strip()
-        # Rule 24: Require country / ISD code. Do not assume +91 or any country code.
-        # Phone numbers must explicitly start with '+'.
-        if not clean_phone.startswith("+"):
-            raise InvalidBookingRequest(
-                "Please include the phone number with its country/ISD code (e.g. +1 415 555 2671). "
-                "Country codes must start with '+'."
-            )
+        reason = self._phone_validation_reason(clean_phone)
+        if reason:
+            raise InvalidPhoneNumber(reason)
         if phonenumbers is None:
-            digit_count = sum(c.isdigit() for c in clean_phone)
-            if digit_count < 8:
-                raise InvalidBookingRequest(
-                    "That doesn't look like a valid phone number. "
-                    "Please provide a valid phone number with country/ISD code."
-                )
             booking.phone = clean_phone
             if previous_phone and previous_phone != booking.phone:
                 booking.phone_verified_at = None
             return
-        try:
-            # Rule 24: Do not assume a country code or auto-add +91; default region is strictly None
-            parsed = phonenumbers.parse(clean_phone, None)
-        except phonenumbers.NumberParseException as exc:
-            raise InvalidBookingRequest(
-                "That phone number doesn’t look valid. Please include the country/ISD code with a leading '+'."
-            ) from exc
-        if not phonenumbers.is_valid_number(parsed):
-            raise InvalidBookingRequest(
-                "That phone number doesn’t look valid. Please include the country/ISD code with a leading '+'."
-            )
+        parsed = phonenumbers.parse(clean_phone, None)
         booking.phone = phonenumbers.format_number(
             parsed,
             phonenumbers.PhoneNumberFormat.E164
@@ -3611,30 +3661,18 @@ class AppointmentBookingService:
         except (EmailNotValidError, TypeError):
             invalid.append("email")
 
-        if booking.phone:
-            clean_p = (booking.phone or "").strip()
-            if not clean_p.startswith("+"):
-                invalid.append("phone")
-            elif phonenumbers is None:
-                if sum(char.isdigit() for char in clean_p) < 8:
-                    invalid.append("phone")
-            else:
-                try:
-                    parsed_phone = phonenumbers.parse(clean_p, None)
-                except (phonenumbers.NumberParseException, TypeError):
-                    invalid.append("phone")
-                else:
-                    if not phonenumbers.is_valid_number(parsed_phone):
-                        invalid.append("phone")
+        if booking.phone and self._phone_validation_reason(booking.phone):
+            invalid.append("phone")
         return invalid
 
     def _apply_contact_details(
         self,
         booking: AppointmentModel,
         details: Optional[dict[str, Optional[str]]]
-    ) -> None:
+    ) -> Optional[InvalidPhoneNumber]:
         if not details:
-            return
+            return None
+        phone_validation_error = None
         for field in self.REQUIRED_FIELDS:
             value = details.get(field)
             if not value and field == "company_name":
@@ -3650,8 +3688,8 @@ class AppointmentBookingService:
                 elif field == "phone":
                     try:
                         self._set_valid_phone(booking, clean_val)
-                    except InvalidBookingRequest:
-                        pass
+                    except InvalidPhoneNumber as exc:
+                        phone_validation_error = exc
                 elif field == "company_name":
                     if self.is_valid_company_name(clean_val, issue=booking.issue):
                         setattr(booking, field, clean_val)
@@ -3660,6 +3698,7 @@ class AppointmentBookingService:
                         setattr(booking, field, self.normalize_meeting_reason(clean_val))
                 else:
                     setattr(booking, field, clean_val)
+        return phone_validation_error
 
     @staticmethod
     def _add_business_days(start_date: date, num_days: int) -> date:
