@@ -73,6 +73,7 @@ services:
       - ./prompt:/app/prompt:ro
       - ./frontend:/app/frontend:ro
       - ./admin_panel:/app/admin_panel:ro
+      - ./scripts:/app/scripts:ro
     depends_on:
       postgres:
         condition: service_healthy

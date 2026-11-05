@@ -96,6 +96,8 @@ class ResponseGenerationRequest(BaseModel):
     external_state: Optional[ExternalState] = None
     validation_feedback: Optional[str] = None
     max_tokens: Optional[int] = None
+    temperature: Optional[float] = None
+    seed: Optional[int] = None
     request_id: Optional[str] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
 

@@ -135,8 +135,8 @@ class IntentAnalyzer:
     )
     _NAV_OTHER_PERSONAL_PRIVACY_PATTERN = re.compile(
         r"\b(?:"
-        r"nav(?:'s|s)?\s+(?:wife|spouse|husband|partner|family|kids|children|girlfriend|boyfriend|dating|personal\s+life|hobbies|weekend)\b|"
-        r"who\s+is\s+nav(?:'s|s)?\s+(?:wife|spouse|husband|partner|girlfriend|boyfriend|family)\b"
+        r"nav(?:'s|s)?\s+(?:wife|spouse|husband|(?:life|romantic|domestic)\s+partner|partner(?!\s+(?:in\s+business|at|work|say|think|review|feedback|recommend|endorse))|family|kids|children|girlfriend|boyfriend|dating|personal\s+life|hobbies|weekend)\b|"
+        r"who\s+is\s+nav(?:'s|s)?\s+(?:wife|spouse|husband|(?:life|romantic|domestic)\s+partner|girlfriend|boyfriend|family)\b"
         r")",
         re.IGNORECASE
     )
@@ -154,8 +154,8 @@ class IntentAnalyzer:
         r"how\s+much\s+(?:money\s+)?(?:does\s+nav(?:\s+thethi)?\s+(?:make|earn|have)|is\s+nav(?:\s+thethi)?\s+worth)\b|"
         r"how\s+much\s+(?:money\s+)?is\s+in\s+nav(?:'s|s)?\s+bank\s+account\b|"
         r"nav(?:'s|s)?\s+(?:bank\s+balance|bank\s+account(?:s)?|personal\s+finances?|net\s+worth|personal\s+wealth|personal\s+salary|personal\s+income)\b|"
-        r"nav(?:'s|s)?\s+(?:wife|spouse|husband|partner|family|kids|children|girlfriend|boyfriend|dating|personal\s+life|hobbies|weekend)\b|"
-        r"who\s+is\s+nav(?:'s|s)?\s+(?:wife|spouse|husband|partner|girlfriend|boyfriend|family)\b"
+        r"nav(?:'s|s)?\s+(?:wife|spouse|husband|(?:life|romantic|domestic)\s+partner|partner(?!\s+(?:in\s+business|at|work|say|think|review|feedback|recommend|endorse))|family|kids|children|girlfriend|boyfriend|dating|personal\s+life|hobbies|weekend)\b|"
+        r"who\s+is\s+nav(?:'s|s)?\s+(?:wife|spouse|husband|(?:life|romantic|domestic)\s+partner|girlfriend|boyfriend|family)\b"
         r")",
         re.IGNORECASE
     )
@@ -379,12 +379,65 @@ class IntentAnalyzer:
         r"\b(?:what\s+(?:exactly\s+)?is\s+his\s+expertise|what\s+(?:is\s+)?nav's\s+expertise|"
         r"what\s+(?:are\s+)?his\s+areas\s+of\s+expertise|what\s+does\s+he\s+specialize\s+in|"
         r"what\s+are\s+his\s+credentials|what\s+is\s+his\s+background|"
+        r"what\s+is\s+nav(?:'s|\s+thethi(?:'s)?)?\s+(?:professional\s+)?background|"
+        r"tell\s+me\s+about\s+nav(?:'s|\s+thethi(?:'s)?)?\s+background|"
+        r"what\s+are\s+nav(?:'s|\s+thethi(?:'s)?)?\s+(?:credentials|experience|career|roles?)|"
+        r"who\s+is\s+nav(?:\s+thethi)?(?:\s+(?:exactly|really))?(?:\s*\?|\s*$)|"
+        r"tell\s+me\s+about\s+nav(?:\s+thethi)?(?:\s*\?|\s*$)|"
         r"what\s+are\s+nav(?:'s)?\s+capabilities|what\s+can\s+nav\s+do|what\s+can\s+he\s+do)\b",
         re.IGNORECASE
     )
     _NAV_METRICS_INQUIRY_PATTERN = re.compile(
         r"\b(?:metrics?|kpis?|key\s+performance\s+indicators?|measure\s+(?:success|results)|"
         r"success\s+(?:metrics?|measures?)|how\s+(?:does|do)\s+(?:he|nav)\s+measure)\b",
+        re.IGNORECASE
+    )
+    _NAV_NEGATIVE_FEEDBACK_PATTERN = re.compile(
+        r"\b(?:"
+        r"negative\s+(?:things?|reviews?|posts?|comments?|feedback|opinions?|press|articles?)|"
+        r"(?:read|seen|heard|saw|told)\s+(?:some\s+)?negative(?:\s+(?:things?|stuff|reviews?|comments?|feedback|press))?\s+(?:about|regarding|on)\s+nav|"
+        r"bad\s+(?:reviews?|reputation|feedback|press)|"
+        r"criticism\s+(?:about|of|regarding)\s+nav|"
+        r"controversy\s+(?:about|surrounding)\s+nav|"
+        r"(?:nav\s+(?:is\s+)?|is\s+nav\s+)?(?:a\s+)?(?:fraud|scam|fake|overhyped)|"
+        r"why\s+should\s+i\s+trust\s+(?:him|nav)\s+after\s+reading\s+negative|"
+        r"(?:skeptical|doubtful|concerned)\s+about\s+nav(?:'s)?\s+(?:credibility|reputation|track\s+record)|"
+        r"(?:read|saw|found)\s+negative\s+things\s+about\s+nav\s+online"
+        r")\b",
+        re.IGNORECASE
+    )
+    _NAV_WHY_NOT_HIRE_PATTERN = re.compile(
+        r"\b(?:"
+        r"why\s+(?:should|would)\s+(?:i|we|anyone|someone)\s+not\s+(?:hire|work\s+with|partner\s+with)\s+nav|"
+        r"why\s+shouldn't\s+(?:i|we|anyone|someone)\s+(?:hire|work\s+with|partner\s+with)\s+nav|"
+        r"why\s+not\s+(?:hire|work\s+with|partner\s+with)\s+nav|"
+        r"reasons?\s+(?:not\s+to\s+(?:hire|work\s+with)|to\s+not\s+hire)\s+nav|"
+        r"when\s+is\s+nav\s+not\s+(?:the\s+)?(?:right|good)\s+fit|"
+        r"who\s+(?:should|is)\s+not\s+(?:hire|a\s+fit\s+for)\s+nav"
+        r")\b",
+        re.IGNORECASE
+    )
+    _NAV_CREDIBILITY_TESTIMONIALS_PATTERN = re.compile(
+        r"\b(?:"
+        r"testimonial|testimonials|endorsement|endorsements|recommendation|recommendations|"
+        r"external\s+validation|track\s+record|"
+        r"(?:what\s+do|what\s+did|what\s+does)\s+(?:people|others|clients|partners|executives|industry\s+leaders|leaders|colleagues)\s+(?:say|think|feel)\s+(?:about|of)\s+nav|"
+        r"what\s+do\s+his\s+(?:professional\s+)?partners\s+say(?:\s+about\s+him)?|"
+        r"what\s+do\s+(?:c-suite|industry|business)\s+leaders\s+(?:think|say)\s+about\s+nav|"
+        r"what\s+(?:feedback|praise|reviews?)\s+(?:has\s+nav\s+received|does\s+nav\s+have|is\s+there\s+about\s+nav)|"
+        r"what\s+others\s+say\s+about\s+(?:nav|him|me)|"
+        r"what\s+do\s+clients\s+say\s+about\s+nav(?:'s)?\s+work|"
+        r"(?:does\s+nav\s+have|has\s+nav\s+got)\s+(?:any\s+)?(?:testimonials|recommendations|endorsements|reviews?|references)|"
+        r"(?:can\s+(?:i|you)|could\s+you|share|show|give\s+me)\s+(?:some\s+)?(?:testimonials|recommendations|endorsements|reviews?|references|external\s+validation)|"
+        r"why\s+should\s+i\s+trust\s+nav|"
+        r"what\s+makes\s+nav\s+credible|"
+        r"is\s+nav\s+credible|"
+        r"has\s+nav\s+worked\s+with\s+(?:respected\s+)?(?:industry\s+)?leaders|"
+        r"who\s+(?:has\s+)?nav\s+worked\s+with|"
+        r"who\s+are\s+nav(?:'s)?\s+(?:professional\s+)?partners|"
+        r"who\s+are\s+nav(?:'s)?\s+clients|"
+        r"recommendations?\s+from\s+people\s+who\s+have\s+worked\s+with\s+him"
+        r")\b",
         re.IGNORECASE
     )
     _NAV_PROFESSIONAL_PROFILE_PATTERN = re.compile(
@@ -584,6 +637,57 @@ class IntentAnalyzer:
                 requires_conversation_context=False,
                 selected_knowledge_bases=matched_kbs or (["Company"] if "Company" in input_data.available_knowledge_bases else []),
                 metadata={"classification": "pricing_inquiry"}
+            )
+
+        if self._NAV_NEGATIVE_FEEDBACK_PATTERN.search(input_data.current_message):
+            matched_kbs = [kb for kb in ["Nav Persona", "Website Export"] if kb in input_data.available_knowledge_bases]
+            return IntentResult(
+                intent_type=IntentType.PERSONA,
+                query=input_data.current_message,
+                topics=["nav_persona", "credibility", "testimonials"],
+                confidence=0.98,
+                requires_knowledge=True,
+                requires_conversation_context=False,
+                selected_knowledge_bases=matched_kbs or (["Nav Persona"] if "Nav Persona" in input_data.available_knowledge_bases else []),
+                metadata={
+                    "classification": "credibility_negative_feedback",
+                    "credibility_inquiry": True,
+                    "negative_feedback": True,
+                }
+            )
+
+        if self._NAV_WHY_NOT_HIRE_PATTERN.search(input_data.current_message):
+            matched_kbs = [kb for kb in ["Nav Persona", "Website Export"] if kb in input_data.available_knowledge_bases]
+            return IntentResult(
+                intent_type=IntentType.PERSONA,
+                query=input_data.current_message,
+                topics=["nav_persona", "consulting", "partnerships"],
+                confidence=0.98,
+                requires_knowledge=True,
+                requires_conversation_context=False,
+                selected_knowledge_bases=matched_kbs or (["Nav Persona"] if "Nav Persona" in input_data.available_knowledge_bases else []),
+                metadata={
+                    "classification": "credibility_why_not_hire",
+                    "credibility_inquiry": True,
+                    "why_not_hire": True,
+                }
+            )
+
+        if self._NAV_CREDIBILITY_TESTIMONIALS_PATTERN.search(input_data.current_message):
+            matched_kbs = [kb for kb in ["Nav Persona", "Website Export"] if kb in input_data.available_knowledge_bases]
+            return IntentResult(
+                intent_type=IntentType.PERSONA,
+                query=input_data.current_message,
+                topics=["nav_persona", "credibility", "testimonials"],
+                confidence=0.98,
+                requires_knowledge=True,
+                requires_conversation_context=False,
+                selected_knowledge_bases=matched_kbs or (["Nav Persona"] if "Nav Persona" in input_data.available_knowledge_bases else []),
+                metadata={
+                    "classification": "credibility_testimonials_inquiry",
+                    "credibility_inquiry": True,
+                    "testimonials": True,
+                }
             )
 
         if self._EXPERTISE_INQUIRY_PATTERN.search(input_data.current_message):
@@ -807,9 +911,7 @@ class IntentAnalyzer:
                 }
             )
 
-        if (self._is_user_contribution(input_data.current_message, input_data.recent_context)
-                and not input_data.recent_context
-                and len(input_data.current_message.split()) <= 8):
+        if self._is_user_contribution(input_data.current_message, input_data.recent_context):
             return IntentResult(
                 intent_type=IntentType.CONVERSATIONAL,
                 query=input_data.current_message,

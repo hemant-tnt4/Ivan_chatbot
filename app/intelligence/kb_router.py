@@ -110,6 +110,10 @@ class KBRouter:
         elif is_published and re.search(r"\b(?:who is nav|about nav|nav's background|nav's bio|nav's credentials)\b", q_lower):
             topics.append(KnownTopic.NAV_PERSONA)
 
+        if re.search(r"\b(?:testimonial|testimonials|endorsement|endorsements|recommendation|recommendations|external\s+validation|credibility|credible|trust\s+nav|why\s+(?:not\s+hire|shouldn't\s+i\s+hire)|negative\s+(?:things|reviews|feedback)|who\s+are\s+nav(?:'s)?\s+(?:partners|clients))\b", q_lower):
+            if KnownTopic.NAV_PERSONA not in topics:
+                topics.append(KnownTopic.NAV_PERSONA)
+
         if re.search(r"\b(?:tnt4|tnt4 company|the company)\b", q_lower):
             topics.append(KnownTopic.TNT4)
         if (
@@ -125,6 +129,33 @@ class KBRouter:
             topics.append(KnownTopic.AI_GOVERNANCE)
         if re.search(r"\b(?:digital transformation)\b", q_lower):
             topics.append(KnownTopic.DIGITAL_TRANSFORMATION)
+        if re.search(r"\b(?:pilot\s+purgatory)\b", q_lower):
+            if KnownTopic.MATURITY_CODE not in topics:
+                topics.append(KnownTopic.MATURITY_CODE)
+            if KnownTopic.WEBSITE not in topics:
+                topics.append(KnownTopic.WEBSITE)
+            if KnownTopic.PODCASTS not in topics:
+                topics.append(KnownTopic.PODCASTS)
+        if re.search(r"\b(?:transformation\s+theater)\b", q_lower):
+            if KnownTopic.PODCASTS not in topics:
+                topics.append(KnownTopic.PODCASTS)
+            if KnownTopic.WEBSITE not in topics:
+                topics.append(KnownTopic.WEBSITE)
+        if re.search(r"\b(?:false\s+precision|false\s+progress|capital\s+evaporation)\b", q_lower):
+            if KnownTopic.SMAF not in topics:
+                topics.append(KnownTopic.SMAF)
+            if KnownTopic.MATURITY_CODE not in topics:
+                topics.append(KnownTopic.MATURITY_CODE)
+        if re.search(r"\b(?:methodolog(?:y|ies)|what\s+methodolog)\b", q_lower):
+            if KnownTopic.SMAF not in topics:
+                topics.append(KnownTopic.SMAF)
+            if KnownTopic.MATURITY_CODE not in topics:
+                topics.append(KnownTopic.MATURITY_CODE)
+        if re.search(r"\b(?:philosophy\s+on\s+(?:business\s+|ai\s+|digital\s+)?transformation|nav(?:'s)?\s+philosophy)\b", q_lower):
+            if KnownTopic.NAV_PERSONA not in topics:
+                topics.append(KnownTopic.NAV_PERSONA)
+            if KnownTopic.MATURITY_CODE not in topics:
+                topics.append(KnownTopic.MATURITY_CODE)
         if re.search(r"\b(?:podcast|podcasts|podacsts?|episode|episodes|epsidodes?|epsiodes?|episdes?|eps?|interview|interviews|guest|guests|show|shows|ctmc|cmtc|tnt|tnts)\b", q_lower):
             topics.append(KnownTopic.PODCASTS)
         if re.search(r"\b(?:media|articles|youtube|watch|video|videos|channel|channels)\b", q_lower):

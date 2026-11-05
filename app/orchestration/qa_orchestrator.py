@@ -3496,6 +3496,66 @@ class ConversationQAOrchestrator:
                     )
                 )
 
+            is_credibility_or_testimonial_query = (
+                bool(intent_result and getattr(intent_result, "metadata", {}).get("credibility_inquiry"))
+                or any(kw in request.question.lower() for kw in [
+                    "testimonial", "testimonials", "endorsement", "endorsements", "recommendation", "recommendations",
+                    "external validation", "what do people say", "what do clients say", "what do others say",
+                    "what do leaders say", "what do industry leaders", "feedback has nav received", "why should i trust nav",
+                    "what makes nav credible", "is nav credible", "has nav worked with", "professional partners say",
+                    "negative things", "bad reviews", "criticism about nav", "why should i not hire nav",
+                    "why shouldn't i hire nav", "when is nav not the right fit", "who are nav's partners", "who are nav's clients"
+                ])
+            )
+            if is_credibility_or_testimonial_query and not any(e.chunk_id == "persona-testimonials-canonical" for e in retrieval_result.evidence):
+                retrieval_result.evidence.insert(
+                    0,
+                    RetrievedEvidence(
+                        chunk_id="persona-testimonials-canonical",
+                        document_id="doc-nav-thethi-profile",
+                        document_name="Nav Thethi Profile.md",
+                        content=(
+                            "# What Others Say About Nav Thethi (Testimonials, Endorsements & External Validation)\n\n"
+                            "## Verified Executive Endorsements & Testimonials:\n\n"
+                            "> \"Nav is always on a 'make a difference' ambition. His research work and columns have been very insightful for our audience. It's been a pleasure to have him on our board.\"\n"
+                            "- Donavan Neale-May, CEO of CMO Council\n\n"
+                            "> \"In a world that is often distracted by the latest shiny AI tool or technical buzzword, Nav has the discipline to stay focused on the bigger picture - how technology ultimately drives meaningful human and business outcomes.\"\n"
+                            "- Bill Schmarzo, CTO of Dell, CIO of Hitachi\n\n"
+                            "> \"Nav has a sharp, practical mind for how technology and business fit together.\"\n"
+                            "- Olga Mack, CEO of TermScout\n\n"
+                            "> \"I am consistently impressed by how he grounds digital strategy in real human experience.\"\n"
+                            "- Tabitha Dunn, CCO of Hitachi, Chair of CXPA\n\n"
+                            "> \"Nav has a strong grasp of AI transformation - but more importantly, he understands how to align it with actual business priorities and measurable outcomes.\"\n"
+                            "- Jeffrey Hayzlett, Founder of C-suite Network, CMO of Kodak\n\n"
+                            "## Relationship & Partnership Terminology:\n"
+                            "- From Nav's perspective, do NOT use 'client' or 'customer'. Nav partners with organizations, executive partners, business leaders, and leadership teams.\n"
+                            "- Industry terms such as Customer Experience (CX), customer journeys, customer engagement, customer-centric strategy, CAC, and customer churn remain standard.\n\n"
+                            "## Verified Presence & Platforms:\n"
+                            "- Advisory Website: https://www.navthethi.com/\n"
+                            "- Personal LinkedIn: https://www.linkedin.com/in/navthethi/\n"
+                            "- Podcast / Show: The Nav Thethi Show (https://www.youtube.com/@TheNavThethiShow)\n"
+                            "- YouTube Educational Channel: Maturity Code (https://www.youtube.com/@MaturityCode/)\n\n"
+                            "## Why Should Someone Not Hire Nav?:\n"
+                            "- Deciding whether to hire Nav is 'beyond my pay grade'.\n"
+                            "- When Nav is NOT the right fit: organizations looking for routine technical staff augmentation, a yes-man to validate vanity AI projects, quick-fix tool implementations without strategic yield, or companies unwilling to enforce real human accountability and governance.\n"
+                            "- Who Nav partners with: executive leaders and organizations serious about disciplined AI transformation, clear P&L attribution, operating-model reform, and human veto protocols."
+                        ),
+                        similarity_score=1.0,
+                        token_count=320,
+                        source_type="PUBLISHED_CONTENT",
+                        scope_type="shared",
+                        section="What Others Say About Me (Testimonials, Endorsements & External Validation)",
+                        heading_path="Nav Thethi Profile > What Others Say About Me",
+                        metadata={
+                            "knowledge_base": "Nav Persona",
+                            "source": "authoritative",
+                            "scope": "persona",
+                            "topic": "credibility_and_testimonials",
+                            "live_verified": True
+                        }
+                    )
+                )
+
             is_persona_exploratory_query = (
                 ("Nav Persona" in (routing_decision.knowledge_base_filters or []))
                 or (intent_result and getattr(intent_result, "intent_type", None) in (IntentType.PERSONA, IntentType.COMPANY))
@@ -3594,6 +3654,45 @@ class ConversationQAOrchestrator:
                         }
                     )
                 )
+
+            is_failure_concept_query = bool(re.search(
+                r"\b(?:"
+                r"pilot\s+purgatory|"
+                r"transformation\s+theater|"
+                r"false\s+precision|"
+                r"false\s+progress|"
+                r"capital\s+evaporation|"
+                r"personally\s+experienced\s+(?:these\s+)?failures?|"
+                r"has\s+nav\s+personally\s+experienced|"
+                r"did\s+nav\s+personally\s+experience|"
+                r"personal\s+(?:failures?|experience\s+with\s+failure)|"
+                r"has\s+nav\s+failed"
+                r")\b",
+                request.question,
+                re.IGNORECASE
+            ))
+            if is_failure_concept_query and not any(e.chunk_id == "framework-failure-concepts-canonical" for e in retrieval_result.evidence):
+                failure_chunk = await self.retriever._lookup_transformation_failure_concepts(request.question)
+                if failure_chunk:
+                    retrieval_result.evidence.insert(0, failure_chunk)
+
+            is_transformation_methodology_query = bool(re.search(
+                r"\b(?:"
+                r"what\s+is\s+nav(?:'s)?\s+philosophy(?:\s+on\s+(?:business\s+|ai\s+|digital\s+)?transformation)?|"
+                r"nav(?:'s)?\s+philosophy\s+on\s+business\s+transformation|"
+                r"explain\s+nav(?:'s)?\s+approach(?:\s+using\s+(?:his\s+)?documented\s+knowledge)?|"
+                r"what\s+methodolog(?:y|ies)\s+does\s+nav\s+use|"
+                r"what\s+methodology\s+does\s+nav\s+use|"
+                r"nav(?:'s)?\s+methodolog(?:y|ies)|"
+                r"why\s+do\s+ai\s+transformation\s+projects\s+fail"
+                r")\b",
+                request.question,
+                re.IGNORECASE
+            ))
+            if is_transformation_methodology_query and not any(e.chunk_id == "framework-ai-transformation-canonical" for e in retrieval_result.evidence):
+                ai_chunk = await self.retriever._lookup_ai_transformation(request.question)
+                if ai_chunk:
+                    retrieval_result.evidence.insert(0, ai_chunk)
 
             # Include detailed evidence in metadata for debugging (development only)
             if settings.DEBUG_RETRIEVAL_EVIDENCE:
@@ -5951,6 +6050,66 @@ class ConversationQAOrchestrator:
                             "sample_report_url": "https://nav.ac/dmars",
                             "canonical_url": "https://nav.ac/dma7t",
                             "watch_url": "https://nav.ac/dma7t",
+                            "live_verified": True
+                        }
+                    )
+                )
+
+            is_credibility_or_testimonial_query = (
+                bool(intent_result and getattr(intent_result, "metadata", {}).get("credibility_inquiry"))
+                or any(kw in request.question.lower() for kw in [
+                    "testimonial", "testimonials", "endorsement", "endorsements", "recommendation", "recommendations",
+                    "external validation", "what do people say", "what do clients say", "what do others say",
+                    "what do leaders say", "what do industry leaders", "feedback has nav received", "why should i trust nav",
+                    "what makes nav credible", "is nav credible", "has nav worked with", "professional partners say",
+                    "negative things", "bad reviews", "criticism about nav", "why should i not hire nav",
+                    "why shouldn't i hire nav", "when is nav not the right fit", "who are nav's partners", "who are nav's clients"
+                ])
+            )
+            if is_credibility_or_testimonial_query and not any(e.chunk_id == "persona-testimonials-canonical" for e in retrieval_result.evidence):
+                retrieval_result.evidence.insert(
+                    0,
+                    RetrievedEvidence(
+                        chunk_id="persona-testimonials-canonical",
+                        document_id="doc-nav-thethi-profile",
+                        document_name="Nav Thethi Profile.md",
+                        content=(
+                            "# What Others Say About Nav Thethi (Testimonials, Endorsements & External Validation)\n\n"
+                            "## Verified Executive Endorsements & Testimonials:\n\n"
+                            "> \"Nav is always on a 'make a difference' ambition. His research work and columns have been very insightful for our audience. It's been a pleasure to have him on our board.\"\n"
+                            "- Donavan Neale-May, CEO of CMO Council\n\n"
+                            "> \"In a world that is often distracted by the latest shiny AI tool or technical buzzword, Nav has the discipline to stay focused on the bigger picture - how technology ultimately drives meaningful human and business outcomes.\"\n"
+                            "- Bill Schmarzo, CTO of Dell, CIO of Hitachi\n\n"
+                            "> \"Nav has a sharp, practical mind for how technology and business fit together.\"\n"
+                            "- Olga Mack, CEO of TermScout\n\n"
+                            "> \"I am consistently impressed by how he grounds digital strategy in real human experience.\"\n"
+                            "- Tabitha Dunn, CCO of Hitachi, Chair of CXPA\n\n"
+                            "> \"Nav has a strong grasp of AI transformation - but more importantly, he understands how to align it with actual business priorities and measurable outcomes.\"\n"
+                            "- Jeffrey Hayzlett, Founder of C-suite Network, CMO of Kodak\n\n"
+                            "## Relationship & Partnership Terminology:\n"
+                            "- From Nav's perspective, do NOT use 'client' or 'customer'. Nav partners with organizations, executive partners, business leaders, and leadership teams.\n"
+                            "- Industry terms such as Customer Experience (CX), customer journeys, customer engagement, customer-centric strategy, CAC, and customer churn remain standard.\n\n"
+                            "## Verified Presence & Platforms:\n"
+                            "- Advisory Website: https://www.navthethi.com/\n"
+                            "- Personal LinkedIn: https://www.linkedin.com/in/navthethi/\n"
+                            "- Podcast / Show: The Nav Thethi Show (https://www.youtube.com/@TheNavThethiShow)\n"
+                            "- YouTube Educational Channel: Maturity Code (https://www.youtube.com/@MaturityCode/)\n\n"
+                            "## Why Should Someone Not Hire Nav?:\n"
+                            "- Deciding whether to hire Nav is 'beyond my pay grade'.\n"
+                            "- When Nav is NOT the right fit: organizations looking for routine technical staff augmentation, a yes-man to validate vanity AI projects, quick-fix tool implementations without strategic yield, or companies unwilling to enforce real human accountability and governance.\n"
+                            "- Who Nav partners with: executive leaders and organizations serious about disciplined AI transformation, clear P&L attribution, operating-model reform, and human veto protocols."
+                        ),
+                        similarity_score=1.0,
+                        token_count=320,
+                        source_type="PUBLISHED_CONTENT",
+                        scope_type="shared",
+                        section="What Others Say About Me (Testimonials, Endorsements & External Validation)",
+                        heading_path="Nav Thethi Profile > What Others Say About Me",
+                        metadata={
+                            "knowledge_base": "Nav Persona",
+                            "source": "authoritative",
+                            "scope": "persona",
+                            "topic": "credibility_and_testimonials",
                             "live_verified": True
                         }
                     )

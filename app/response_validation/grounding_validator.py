@@ -151,6 +151,9 @@ class GroundingValidator(BaseValidator):
             participation_violations = self._validate_event_participation_claims(response)
             violations.extend(participation_violations)
 
+            attribution_violations = self._validate_knowledge_attribution(response, request, evidence)
+            violations.extend(attribution_violations)
+
             acronym_violations = self._validate_acronym_expansions(response, evidence)
             for msg in acronym_violations:
                 violations.append(self._add_violation(
@@ -242,6 +245,10 @@ class GroundingValidator(BaseValidator):
         # Event participation & thread marker validation
         participation_violations = self._validate_event_participation_claims(response)
         violations.extend(participation_violations)
+
+        # Knowledge attribution and boundary validation
+        attribution_violations = self._validate_knowledge_attribution(response, request, evidence)
+        violations.extend(attribution_violations)
 
         # Determine overall status
         if violations:
@@ -1886,4 +1893,82 @@ class GroundingValidator(BaseValidator):
 
         return violations
 
+
+
+    def _validate_knowledge_attribution(
+        self,
+        response: str,
+        request: Optional[ValidationRequest] = None,
+        evidence: Optional[List] = None
+    ) -> List[ValidationViolation]:
+        """
+        Validate that responses strictly ground claims in documented Nav knowledge,
+        never fabricate personal failure experiences, never attribute 'false precision'
+        as a methodology Nav uses in assessments, and never present 'false progress'
+        as a framework feature.
+        """
+        violations: List[ValidationViolation] = []
+        if not response:
+            return violations
+
+        resp_lower = response.lower()
+
+        # 1. Prohibit fabricated personal failure experiences for Nav
+        personal_failure_patterns = [
+            r"\bnav\s+personally\s+(?:experienced|went\s+through|suffered|had|faced)\s+(?:a\s+|these\s+|his\s+own\s+)?(?:business\s+|transformation\s+|startup\s+)?(?:failure|failed|disaster|collapse|bankruptcy)\b",
+            r"\bnav(?:'s)?\s+(?:own\s+)?(?:transformation|company|startup|venture)\s+failed\s+personally\b",
+            r"\bwhen\s+nav(?:'s)?\s+(?:own\s+)?(?:transformation|startup|venture|project)\s+failed\b",
+            r"\bnav\s+failed\s+personally\s+in\s+his\s+(?:own\s+)?(?:career|transformation)\b"
+        ]
+        for pat in personal_failure_patterns:
+            if re.search(pat, resp_lower):
+                violations.append(self._add_violation(
+                    code="UNGROUNDED_PERSONAL_EXPERIENCE_CLAIM",
+                    message=(
+                        "Response fabricates a personal failure experience or failure anecdote for Nav Thethi. "
+                        "Available knowledge bases do not document personal failure experiences."
+                    ),
+                    severity=ValidationSeverity.ERROR
+                ))
+                break
+
+        # 2. Prohibit claiming Nav uses False Precision in his assessments
+        false_precision_positive_use = [
+            r"\bnav\s+(?:uses|applies|relies\s+on|employs|incorporates)\s+(?:the\s+)?false\s+precision\b",
+            r"\bfalse\s+precision\s+is\s+(?:used|applied|employed)\s+by\s+nav\b",
+            r"\bfalse\s+precision\s+is\s+(?:a\s+methodology|a\s+technique|a\s+tool|a\s+metric|an\s+assessment\s+tool)\s+(?:nav\s+uses|used\s+by\s+nav|in\s+nav(?:'s)?\s+assessments)\b",
+            r"\bnav\s+uses\s+false\s+precision\s+in\s+his\s+assessments\b",
+        ]
+        for pat in false_precision_positive_use:
+            if re.search(pat, resp_lower):
+                if not re.search(r"\b(?:does\s+not|doesn't|never|not|designs?\s+against|rejects?)\s+(?:use|apply|rely\s+on|employ)?\s*(?:the\s+)?false\s+precision\b", resp_lower):
+                    violations.append(self._add_violation(
+                        code="UNSUPPORTED_METHODOLOGY_ATTRIBUTION",
+                        message=(
+                            "Response claims Nav uses 'False Precision' in his assessments. "
+                            "In documented knowledge, False Precision is an operating failure mode Nav explicitly designs against."
+                        ),
+                        severity=ValidationSeverity.ERROR
+                    ))
+                    break
+
+        # 3. Prohibit claiming False Progress is part of Nav's framework
+        false_progress_feature_patterns = [
+            r"\bfalse\s+progress\s+is\s+(?:a\s+component|a\s+feature|a\s+part|a\s+pillar|a\s+metric|a\s+tool)\s+(?:of|in)\s+nav(?:'s)?\s+framework\b",
+            r"\bfalse\s+progress\s+is\s+part\s+of\s+nav(?:'s)?\s+framework\b",
+        ]
+        for pat in false_progress_feature_patterns:
+            if re.search(pat, resp_lower):
+                if not re.search(r"\b(?:not|isn't|is\s+not|designs?\s+against)\s+.*false\s+progress\b", resp_lower):
+                    violations.append(self._add_violation(
+                        code="UNSUPPORTED_FRAMEWORK_FEATURE_ATTRIBUTION",
+                        message=(
+                            "Response claims 'False Progress' is part of Nav's framework. "
+                            "In documented knowledge, False Progress is an anti-pattern/failure mode Nav designs against."
+                        ),
+                        severity=ValidationSeverity.ERROR
+                    ))
+                    break
+
+        return violations
 

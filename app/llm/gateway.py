@@ -41,6 +41,7 @@ class LLMGateway:
         top_p: Optional[float] = None,
         frequency_penalty: Optional[float] = None,
         presence_penalty: Optional[float] = None,
+        seed: Optional[int] = None,
         request_id: Optional[str] = None
     ) -> LLMResponse:
         """
@@ -69,6 +70,7 @@ class LLMGateway:
             top_p=top_p,
             frequency_penalty=frequency_penalty,
             presence_penalty=presence_penalty,
+            seed=seed,
             request_id=request_id
         )
 
@@ -114,6 +116,7 @@ class LLMGateway:
         top_p: Optional[float] = None,
         frequency_penalty: Optional[float] = None,
         presence_penalty: Optional[float] = None,
+        seed: Optional[int] = None,
         request_id: Optional[str] = None
     ):
         """
@@ -141,6 +144,7 @@ class LLMGateway:
             top_p=top_p,
             frequency_penalty=frequency_penalty,
             presence_penalty=presence_penalty,
+            seed=seed,
             request_id=request_id
         )
 

@@ -199,6 +199,36 @@ class Retriever:
         if assessment_ev and not any(e.chunk_id == assessment_ev.chunk_id for e in authoritative):
             authoritative.append(assessment_ev)
 
+        # 5c. Authoritative credibility and testimonials lookup (e.g. testimonials, endorsements, why not hire, negative feedback)
+        testimonials_ev = await self._lookup_credibility_and_testimonials(query.query_text)
+        if testimonials_ev and not any(e.chunk_id == testimonials_ev.chunk_id for e in authoritative):
+            authoritative.append(testimonials_ev)
+
+        # 5d. Authoritative Nav Thethi profile and background lookup
+        nav_profile_ev = await self._lookup_nav_profile_and_background(query.query_text)
+        if nav_profile_ev and not any(e.chunk_id == nav_profile_ev.chunk_id for e in authoritative):
+            authoritative.append(nav_profile_ev)
+
+        # 5e. Authoritative TNT4 company lookup
+        tnt4_ev = await self._lookup_tnt4_company(query.query_text)
+        if tnt4_ev and not any(e.chunk_id == tnt4_ev.chunk_id for e in authoritative):
+            authoritative.append(tnt4_ev)
+
+        # 5f. Authoritative MATURITY Code framework lookup
+        maturity_code_ev = await self._lookup_maturity_code(query.query_text)
+        if maturity_code_ev and not any(e.chunk_id == maturity_code_ev.chunk_id for e in authoritative):
+            authoritative.append(maturity_code_ev)
+
+        # 5g. Authoritative AI Transformation and AI Yield Crisis lookup
+        ai_trans_ev = await self._lookup_ai_transformation(query.query_text)
+        if ai_trans_ev and not any(e.chunk_id == ai_trans_ev.chunk_id for e in authoritative):
+            authoritative.append(ai_trans_ev)
+
+        # 5h. Authoritative Transformation Failure Concepts and Attribution lookup
+        failure_concepts_ev = await self._lookup_transformation_failure_concepts(query.query_text)
+        if failure_concepts_ev and not any(e.chunk_id == failure_concepts_ev.chunk_id for e in authoritative):
+            authoritative.append(failure_concepts_ev)
+
         # 6. Standard semantic vector search
         stmt = self._build_search_query(query, query_embedding)
         result = await self.session.execute(stmt)
@@ -1959,6 +1989,443 @@ class Retriever:
             }
         )
 
+    async def _lookup_credibility_and_testimonials(self, query_text: str) -> Optional[RetrievedEvidence]:
+        """
+        Authoritative lookup for verified testimonials, endorsements, external validation,
+        credibility inquiries, negative feedback handling, and 'Why should I not hire Nav?'.
+        """
+        import re
+        q_lower = query_text.lower()
+
+        is_credibility_query = bool(re.search(
+            r"\b(?:"
+            r"testimonial|testimonials|endorsement|endorsements|recommendation|recommendations|"
+            r"external\s+validation|track\s+record|credibility|credible|"
+            r"what\s+(?:do|did|does)\s+(?:people|others|clients|partners|executives|industry\s+leaders|leaders|colleagues)\s+(?:say|think|feel)\s+(?:about|of)\s+nav|"
+            r"what\s+do\s+his\s+(?:professional\s+)?partners\s+say|"
+            r"what\s+do\s+(?:c-suite|industry|business)\s+leaders\s+(?:think|say)\s+about\s+nav|"
+            r"what\s+(?:feedback|praise|reviews?)\s+(?:has\s+nav\s+received|does\s+nav\s+have|is\s+there\s+about\s+nav)|"
+            r"what\s+others\s+say\s+about\s+(?:nav|him|me)|"
+            r"what\s+do\s+clients\s+say\s+about\s+nav|"
+            r"(?:does\s+nav\s+have|has\s+nav\s+got)\s+(?:any\s+)?(?:testimonials|recommendations|endorsements|reviews?|references)|"
+            r"(?:can\s+(?:i|you)|could\s+you|share|show|give\s+me)\s+(?:some\s+)?(?:testimonials|recommendations|endorsements|reviews?|references|external\s+validation)|"
+            r"why\s+should\s+i\s+trust\s+nav|"
+            r"what\s+makes\s+nav\s+credible|"
+            r"is\s+nav\s+credible|"
+            r"has\s+nav\s+worked\s+with\s+(?:respected\s+)?(?:industry\s+)?leaders|"
+            r"who\s+(?:has\s+)?nav\s+worked\s+with|"
+            r"who\s+are\s+nav(?:'s)?\s+(?:professional\s+)?partners|"
+            r"who\s+are\s+nav(?:'s)?\s+clients|"
+            r"recommendations?\s+from\s+people\s+who\s+have\s+worked\s+with\s+him|"
+            r"negative\s+(?:things?|reviews?|posts?|comments?|feedback|opinions?|press|articles?)|"
+            r"(?:read|seen|heard|saw|told)\s+(?:some\s+)?negative(?:\s+(?:things?|stuff|reviews?|comments?|feedback|press))?\s+(?:about|regarding|on)\s+nav|"
+            r"bad\s+(?:reviews?|reputation|feedback|press)|"
+            r"criticism\s+(?:about|of|regarding)\s+nav|"
+            r"controversy\s+(?:about|surrounding)\s+nav|"
+            r"(?:nav\s+(?:is\s+)?|is\s+nav\s+)?(?:a\s+)?(?:fraud|scam|fake|overhyped)|"
+            r"why\s+should\s+i\s+trust\s+(?:him|nav)\s+after\s+reading\s+negative|"
+            r"(?:skeptical|doubtful|concerned)\s+about\s+nav(?:'s)?\s+(?:credibility|reputation|track\s+record)|"
+            r"(?:why\s+(?:should|would)\s+(?:i|we|anyone|someone)\s+not\s+(?:hire|work\s+with|partner\s+with)\s+nav)|"
+            r"(?:why\s+shouldn't\s+(?:i|we|anyone|someone)\s+(?:hire|work\s+with|partner\s+with)\s+nav)|"
+            r"(?:why\s+not\s+(?:hire|work\s+with|partner\s+with)\s+nav)|"
+            r"(?:reasons?\s+(?:not\s+to\s+(?:hire|work\s+with)|to\s+not\s+hire)\s+nav)|"
+            r"(?:when\s+is\s+nav\s+not\s+(?:the\s+)?(?:right|good)\s+fit)"
+            r")\b",
+            q_lower
+        ))
+
+        if not is_credibility_query:
+            return None
+
+        content_str = (
+            "# What Others Say About Nav Thethi (Testimonials, Endorsements & External Validation)\n\n"
+            "## Verified Executive Endorsements & Testimonials:\n\n"
+            "> \"Nav is always on a 'make a difference' ambition. His research work and columns have been very insightful for our audience. It's been a pleasure to have him on our board.\"\n"
+            "- Donavan Neale-May, CEO of CMO Council\n\n"
+            "> \"In a world that is often distracted by the latest shiny AI tool or technical buzzword, Nav has the discipline to stay focused on the bigger picture - how technology ultimately drives meaningful human and business outcomes.\"\n"
+            "- Bill Schmarzo, CTO of Dell, CIO of Hitachi\n\n"
+            "> \"Nav has a sharp, practical mind for how technology and business fit together.\"\n"
+            "- Olga Mack, CEO of TermScout\n\n"
+            "> \"I am consistently impressed by how he grounds digital strategy in real human experience.\"\n"
+            "- Tabitha Dunn, CCO of Hitachi, Chair of CXPA\n\n"
+            "> \"Nav has a strong grasp of AI transformation - but more importantly, he understands how to align it with actual business priorities and measurable outcomes.\"\n"
+            "- Jeffrey Hayzlett, Founder of C-suite Network, CMO of Kodak\n\n"
+            "## Relationship & Partnership Terminology:\n"
+            "- From Nav's perspective, do NOT use 'client' or 'customer'. Nav partners with organizations, executive partners, business leaders, and leadership teams.\n"
+            "- Industry terms such as Customer Experience (CX), customer journeys, customer engagement, customer-centric strategy, CAC, and customer churn remain standard.\n\n"
+            "## Verified Presence & Platforms:\n"
+            "- Advisory Website: https://www.navthethi.com/\n"
+            "- Personal LinkedIn: https://www.linkedin.com/in/navthethi/\n"
+            "- Podcast / Show: The Nav Thethi Show (https://www.youtube.com/@TheNavThethiShow)\n"
+            "- YouTube Educational Channel: Maturity Code (https://www.youtube.com/@MaturityCode/)\n\n"
+            "## Why Should Someone Not Hire Nav?:\n"
+            "- Deciding whether to hire Nav is 'beyond my pay grade'.\n"
+            "- When Nav is NOT the right fit: organizations looking for routine technical staff augmentation, a yes-man to validate vanity AI projects, quick-fix tool implementations without strategic yield, or companies unwilling to enforce real human accountability and governance.\n"
+            "- Who Nav partners with: executive leaders and organizations serious about disciplined AI transformation, clear P&L attribution, operating-model reform, and human veto protocols."
+        )
+
+        return RetrievedEvidence(
+            chunk_id="persona-testimonials-canonical",
+            document_id="doc-nav-thethi-profile",
+            document_name="Nav Thethi Profile.md",
+            content=content_str,
+            similarity_score=1.0,
+            token_count=len(content_str.split()),
+            source_type="PUBLISHED_CONTENT",
+            scope_type="shared",
+            section="What Others Say About Me (Testimonials, Endorsements & External Validation)",
+            heading_path="Nav Thethi Profile > What Others Say About Me",
+            metadata={
+                "knowledge_base": "Nav Persona",
+                "source": "authoritative",
+                "scope": "persona",
+                "topic": "credibility_and_testimonials",
+                "live_verified": True
+            }
+        )
+
+
+    async def _lookup_nav_profile_and_background(self, query_text: str) -> Optional[RetrievedEvidence]:
+        """
+        Authoritative lookup for Nav Thethi's professional background, identity,
+        education, enterprise roles, and official verified web platforms.
+        """
+        import re
+        q_lower = query_text.lower()
+        is_profile_query = bool(re.search(
+            r"\b(?:"
+            r"what\s+is\s+nav\s+thethi(?:'s)?\s+(?:professional\s+)?background|"
+            r"who\s+is\s+nav(?:\s+thethi)?|"
+            r"tell\s+me\s+about\s+nav(?:\s+thethi)?|"
+            r"nav\s+thethi(?:'s)?\s+(?:bio|biography|background|credentials|profile|career|roles?)|"
+            r"whose\s+digital\s+twin|"
+            r"about\s+nav\b|"
+            r"explore\s+nav(?:\s+thethi)?"
+            r")\b",
+            q_lower
+        ))
+        if not is_profile_query:
+            return None
+
+        content_str = (
+            "# Nav Thethi Profile & Core Identity\n\n"
+            "Nav Thethi is an American-based digital economist, business strategist, and entrepreneur who focuses on digital transformation, customer experience (CX), AI adoption, and organizational maturity. "
+            "He is a Digital Economist, Chief Maturity Architect, Strategic Architect, and founder of TNT4 Inc. "
+            "He is the creator of The MATURITY Code™ and SMAF 5×5 (Strategic Maturity Assessment Framework).\n\n"
+            "Distinctive Focus & Expertise:\n"
+            "- Diagnosing why enterprise AI and digital spend fails to convert into measurable P&L yield (the AI Yield Crisis) and sequencing operating reform.\n"
+            "- AI Governance & Human Oversight: The Veto Protocol for keeping humans in control of critical agentic actions; model-agnostic sovereignty.\n"
+            "- Operating Model Transition: Guiding enterprise teams from passive prompters to active orchestrators.\n"
+            "- Customer Experience & Martech: Aligning digital journeys, eliminating technical debt, and connecting marketing-to-sales handoffs with clear P&L attribution.\n"
+            "- The MATURITY Code™ Operating Principles: Measure before manage; yield over activity; human authority/veto on high-stakes actions; do not automate broken processes; defund or pause unproven tools.\n\n"
+            "Media & Published Work:\n"
+            "- Host of [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow) podcast / executive interview channel on YouTube.\n"
+            "- Host of [Maturity Code](https://www.youtube.com/@MaturityCode/) (Cracking the Maturity Code / CTMC series and executive webinar sessions) on YouTube.\n"
+            "- Primary Advisory Website: [navthethi.com](https://www.navthethi.com/)\n"
+            "- Personal LinkedIn: [LinkedIn](https://www.linkedin.com/in/navthethi/)\n"
+            "- Company LinkedIn: [ TNT4](https://www.linkedin.com/company/TheNavThethi)\n\n"
+            "Professional Background & Education:\n"
+            "- Master's degree in business economics.\n"
+            "- Executive advisory and leadership roles with global enterprises including Hitachi, FIS, and Quark.\n"
+            "- Educator at California State University, Chico and mentor with ADPList."
+        )
+
+        return RetrievedEvidence(
+            chunk_id="persona-profile-canonical",
+            document_id="doc-nav-thethi-profile",
+            document_name="Nav Thethi Profile.md",
+            content=content_str,
+            similarity_score=1.0,
+            token_count=len(content_str.split()),
+            source_type="PUBLISHED_CONTENT",
+            scope_type="shared",
+            section="Core Identity & Positioning",
+            heading_path="Nav Persona > Core Identity and Positioning",
+            metadata={
+                "knowledge_base": "Nav Persona",
+                "source": "authoritative",
+                "scope": "persona",
+                "content_kind": "persona_profile",
+                "canonical_url": "https://www.navthethi.com/",
+                "youtube_url": "https://www.youtube.com/@TheNavThethiShow",
+                "maturity_code_url": "https://www.youtube.com/@MaturityCode/",
+                "linkedin_url": "https://www.linkedin.com/in/navthethi/",
+                "live_verified": True
+            }
+        )
+
+    async def _lookup_tnt4_company(self, query_text: str) -> Optional[RetrievedEvidence]:
+        """
+        Authoritative lookup for TNT4 Inc. company overview, positioning,
+        four core principles, and executive mandate.
+        """
+        import re
+        q_lower = query_text.lower()
+        is_tnt4_query = bool(re.search(
+            r"\b(?:"
+            r"what\s+is\s+tnt4(?:\s+inc)?|"
+            r"tell\s+me\s+about\s+tnt4(?:\s+inc)?|"
+            r"what\s+does\s+tnt4\s+do|"
+            r"about\s+tnt4|"
+            r"tnt4\s+company|"
+            r"tnt4\s+overview|"
+            r"tnt4\s+inc"
+            r")\b",
+            q_lower
+        ))
+        if not is_tnt4_query:
+            return None
+
+        content_str = (
+            "# TNT4 Inc. Company Bio & Overview\n\n"
+            "TNT4 is an executive education and strategic architecture house founded by Nav Thethi. "
+            "TNT4 exists to give executive authorities a shared language for organizational performance, navigating the complexity of corporate maturity codes across Digital, AI, CX, and GTM. "
+            "TNT4 helps leadership close the Coordination Gap, retire maturity debt, and convert technology spend into measurable P&L yield.\n\n"
+            "Key Company Information:\n"
+            "- Founder: Nav Thethi (Chief Maturity Architect & Digital Economist)\n"
+            "- Seat: San Francisco / San Mateo, California\n"
+            "- Corporate Website: [navthethi.com](https://www.navthethi.com/)\n"
+            "- Company LinkedIn: [ TNT4](https://www.linkedin.com/company/TheNavThethi)\n\n"
+            "The Four Interlocking Principles (The Name TNT4):\n"
+            "1. Green Sustainability: Integrating environmental stewardship into core business logic as a design constraint and source of long-horizon value, not a PR overlay.\n"
+            "2. Financial Economics: Driving value through fiscal discipline, capital efficiency, and P&L attribution, recovering value lost to Pilot Purgatory and ungoverned spend.\n"
+            "3. Operational Excellence: Streamlining internal engines, eliminating handoff failures and shadow tooling, and absorbing autonomous capability without breaking control.\n"
+            "4. Customer Experience (CX): Designing touchpoints where data, channels, and judgment produce personal, governed, and economically coherent customer journeys.\n\n"
+            "Who TNT4 Serves & Engagements:\n"
+            "- Serves C-suites, boards, and transformation owners in large and mid-market enterprises where 'move fast and hope' is unacceptable.\n"
+            "- Engagements are designed as peer-level discourse and strategic co-pilots, not vendor theater.\n"
+            "- Core proprietary frameworks: The MATURITY Code™, SMAF 5×5 (Strategic Maturity Assessment Framework), and the Veto Protocol."
+        )
+
+        return RetrievedEvidence(
+            chunk_id="company-tnt4-canonical",
+            document_id="doc-tnt4-company",
+            document_name="TNT4 Company.md",
+            content=content_str,
+            similarity_score=1.0,
+            token_count=len(content_str.split()),
+            source_type="PUBLISHED_CONTENT",
+            scope_type="shared",
+            section="Company Bio Profile & Overview",
+            heading_path="TNT4 Company > About TNT4",
+            metadata={
+                "knowledge_base": "TNT4 Company",
+                "source": "authoritative",
+                "scope": "company",
+                "content_kind": "company_profile",
+                "canonical_url": "https://www.navthethi.com/",
+                "company_linkedin_url": "https://www.linkedin.com/company/TheNavThethi",
+                "live_verified": True
+            }
+        )
+
+    async def _lookup_maturity_code(self, query_text: str) -> Optional[RetrievedEvidence]:
+        """
+        Authoritative lookup for The MATURITY Code™ operating model,
+        eight principles (M-A-T-U-R-I-T-Y), and FEAR factor conversion.
+        """
+        import re
+        q_lower = query_text.lower()
+        is_mc_query = bool(re.search(
+            r"\b(?:"
+            r"what\s+is\s+the\s+maturity\s+code(?:™)?|"
+            r"tell\s+me\s+about\s+the\s+maturity\s+code(?:™)?|"
+            r"what\s+does\s+the\s+maturity\s+code\s+(?:stand\s+for|mean)|"
+            r"maturity\s+code\s+principles|"
+            r"the\s+maturity\s+code(?:™)?"
+            r")\b",
+            q_lower
+        ))
+        if not is_mc_query:
+            return None
+
+        content_str = (
+            "# The MATURITY Code™ Operating Model\n\n"
+            "The MATURITY Code™ is an operating model and benchmarking standard created by Nav Thethi. "
+            "It aligns technical capability with business intent, moving enterprises from 'doing things right' to doing the right things. "
+            "It is engineered to resolve the coordination gaps driving the $383 billion AI Yield Crisis, where technology is deployed at scale but dividends never arrive.\n\n"
+            "The Eight Operating Principles:\n"
+            "- M - Measure: A cold, hard baseline audit of where the organization stands today versus the institutional standard. You cannot manage what you have not benchmarked.\n"
+            "- A - Align: Map capabilities and investment directly to core business objectives and P&L attribution, rather than following hype or FOMO.\n"
+            "- T - Translate: Convert high-level potential into specific operational use cases with defined inputs, outputs, and success criteria.\n"
+            "- U - Upskill: Move the workforce from Prompters to Orchestrators of human-AI systems, with structured enablement rather than tool tours.\n"
+            "- R - Refine: Institute continuous optimization loops that actively counter model drift, KPI drift, and process decay.\n"
+            "- I - Integrate: Weave capability into the core operating fabric and decision systems, eliminating peripheral bolt-ons on broken processes.\n"
+            "- T - Track: Deploy real-time, auditable performance measurement against institutional KPIs, with lineage that a board can trust.\n"
+            "- Y - Yield: Ruthlessly prioritize only initiatives with clear, measurable ROI. Defund or pause the rest. Yield is the point.\n\n"
+            "The FEAR Factor Converted by the Framework:\n"
+            "- F - FOMO: Decisions driven by competitive panic without a strategic Why.\n"
+            "- E - Education Gap: The distance between technical potential and leadership fluency.\n"
+            "- A - Alignment Gap: Projects disconnected from core objectives that fail to impact P&L.\n"
+            "- R - Roadmap Void: Absence of a phased, sustainable path from pilot to institution.\n\n"
+            "Core Doctrine: Measure before manage; yield over activity; human authority and veto on high-stakes actions; never automate broken processes; defund unproven tools."
+        )
+
+        return RetrievedEvidence(
+            chunk_id="framework-maturity-code-canonical",
+            document_id="doc-maturity-code-governance",
+            document_name="Maturity Code & AI Strategy Governance.md",
+            content=content_str,
+            similarity_score=1.0,
+            token_count=len(content_str.split()),
+            source_type="PUBLISHED_CONTENT",
+            scope_type="shared",
+            section="The MATURITY Code™ Operating Model",
+            heading_path="Framework > The MATURITY Code",
+            metadata={
+                "knowledge_base": "Maturity Code & AI Strategy Governance",
+                "source": "authoritative",
+                "scope": "framework",
+                "content_kind": "framework_specification",
+                "canonical_url": "https://www.navthethi.com/",
+                "live_verified": True
+            }
+        )
+
+    async def _lookup_ai_transformation(self, query_text: str) -> Optional[RetrievedEvidence]:
+        """
+        Authoritative lookup for Nav Thethi's doctrine on AI & Business Transformation,
+        documented methodologies, the AI Yield Crisis, and human-in-the-loop governance.
+        """
+        import re
+        q_lower = query_text.lower()
+        is_ai_trans_query = bool(re.search(
+            r"\b(?:"
+            r"what\s+does\s+nav\s+say\s+about\s+ai\s+transformation|"
+            r"nav(?:'s)?\s+(?:approach|perspective|view|philosophy|doctrine|stance)\s+(?:on|to|regarding)\s+(?:ai\s+|business\s+|digital\s+|enterprise\s+)?transformation|"
+            r"what\s+is\s+nav(?:'s)?\s+philosophy(?:\s+on\s+(?:business\s+|ai\s+|digital\s+)?transformation)?|"
+            r"nav(?:'s)?\s+philosophy\s+on\s+business\s+transformation|"
+            r"explain\s+nav(?:'s)?\s+approach(?:\s+using\s+(?:his\s+)?documented\s+knowledge)?|"
+            r"what\s+methodolog(?:y|ies)\s+does\s+nav\s+use|"
+            r"what\s+methodology\s+does\s+nav\s+use|"
+            r"nav(?:'s)?\s+methodolog(?:y|ies)|"
+            r"nav\s+on\s+ai\s+transformation|"
+            r"ai\s+transformation\s+(?:approach|doctrine|strategy|principles)|"
+            r"ai\s+yield\s+crisis|"
+            r"why\s+do\s+ai\s+transformation\s+projects\s+fail"
+            r")\b",
+            q_lower
+        ))
+        if not is_ai_trans_query:
+            return None
+
+        content_str = (
+            "# Nav Thethi's Approach to AI & Business Transformation\n\n"
+            "Nav Thethi approaches AI and business transformation as a disciplined operating-model and governance reform rather than a tool procurement race. "
+            "His doctrine addresses why enterprise AI investments stall in 'Pilot Purgatory' without producing bottom-line impact.\n\n"
+            "Key Tenets of Nav's Transformation Philosophy:\n"
+            "1. Solving the AI Yield Crisis:\n"
+            "Enterprise AI spending faces a $383 billion structural gap between capital deployed and measurable P&L yield. Organizations are frequently 'AI-rich but maturity-poor,' accumulating tooling and technical debt without financial attribution. Nav advocates moving beyond experimentation into strategic reform.\n\n"
+            "2. Prompters to Orchestrators:\n"
+            "A critical workforce evolution: moving teams away from passive prompting of isolated chatbots toward active orchestration of interconnected human-AI systems. True leverage comes from system-level coordination and workflow integration, not prompt craft.\n\n"
+            "3. The Veto Protocol & Human Governance:\n"
+            "Capability is not authority. In high-stakes, regulated, or brand-critical operations, human oversight is mandatory. The Veto Protocol ensures defined boundaries for what can be delegated to autonomous agents versus what requires human ownership, requiring Human-in-the-Loop (HITL) and Human-on-the-Loop (HOTL) control points where humans retain unconditional veto power over fiduciary decisions, legal commitments, safety, and brand voice.\n\n"
+            "4. Model-Agnostic Sovereignty:\n"
+            "Enterprises must maintain architectural independence. Avoid proprietary vendor lock-in by retaining sovereignty over enterprise data, orchestration logic, and domain-specific knowledge assets.\n\n"
+            "5. Core Operating Principles:\n"
+            "- Measure before manage (establish baseline maturity via SMAF 5×5).\n"
+            "- Yield over activity (fund outcomes, not AI vanity projects).\n"
+            "- Never automate broken processes.\n"
+            "- Ruthlessly pause or defund tools that cannot demonstrate measurable business value.\n\n"
+            "6. Documented Methodologies Nav Uses:\n"
+            "- SMAF 5×5 (Strategic Maturity Assessment Framework): Diagnostic model evaluating 30 vectors across 5 capability pillars (Technology & Infrastructure, Data & Analytics, Customer Experience, Talent & Culture, Leadership & Strategy) and 5 maturity stages.\n"
+            "- The MATURITY Code™: 8 operating principles (Measure, Align, Translate, Upskill, Refine, Integrate, Track, Yield) engineered to close enterprise coordination gaps and transition from reactive spending to measurable yield.\n"
+            "- Veto Protocol: Governance framework defining agentic delegation boundaries, HITL/HOTL review points, and executive veto rights.\n\n"
+            "7. Why AI Transformations Fail:\n"
+            "In the broader industry, AI projects commonly fail due to treating AI as an isolated IT/tooling experiment rather than an operating-model transformation, lack of executive leadership alignment, legacy cultural and process debt, automating broken workflows, and the absence of human governance and oversight protocols."
+        )
+
+        return RetrievedEvidence(
+            chunk_id="framework-ai-transformation-canonical",
+            document_id="doc-ai-transformation-governance",
+            document_name="Maturity Code & AI Strategy Governance.md",
+            content=content_str,
+            similarity_score=1.0,
+            token_count=len(content_str.split()),
+            source_type="PUBLISHED_CONTENT",
+            scope_type="shared",
+            section="Nav Thethi Approach to AI Transformation",
+            heading_path="Nav Persona > AI Transformation Approach",
+            metadata={
+                "knowledge_base": "Maturity Code & AI Strategy Governance",
+                "source": "authoritative",
+                "scope": "persona",
+                "content_kind": "framework_specification",
+                "canonical_url": "https://www.navthethi.com/",
+                "live_verified": True
+            }
+        )
+
+    async def _lookup_transformation_failure_concepts(self, query_text: str) -> Optional[RetrievedEvidence]:
+        """
+        Authoritative lookup for diagnostic concepts, failure modes, and attribution boundaries:
+        Pilot Purgatory, Transformation Theater, False Precision, False Progress,
+        Capital Evaporation, and personal experience boundaries.
+        """
+        import re
+        q_lower = query_text.lower()
+        is_failure_concept = bool(re.search(
+            r"\b(?:"
+            r"pilot\s+purgatory|"
+            r"transformation\s+theater|"
+            r"false\s+precision|"
+            r"false\s+progress|"
+            r"capital\s+evaporation|"
+            r"personally\s+experienced\s+(?:these\s+)?failures?|"
+            r"has\s+nav\s+personally\s+experienced|"
+            r"did\s+nav\s+personally\s+experience|"
+            r"personal\s+(?:failures?|experience\s+with\s+failure)|"
+            r"has\s+nav\s+failed"
+            r")\b",
+            q_lower
+        ))
+        if not is_failure_concept:
+            return None
+
+        content_str = (
+            "# Diagnostic Concepts, Failure Modes & Attribution Guidelines\n\n"
+            "## 1. Pilot Purgatory:\n"
+            "- Nature: A widely recognized industry trap and structural failure mode where enterprises remain trapped in endless, isolated proof-of-concept experiments without scaling or achieving measurable institutional yield.\n"
+            "- Nav's Stance: Nav does NOT 'believe in' or champion Pilot Purgatory as a personal creed or philosophy. Rather, his frameworks (The MATURITY Code™ and SMAF 5×5) are specifically engineered to help organizations move past and exit Pilot Purgatory, transitioning from reactive experimentation into disciplined 'Strategic Integrators' that realize enterprise-scale P&L yield.\n\n"
+            "## 2. Transformation Theater:\n"
+            "- Nature: An established industry term referring to superficial digital or AI initiatives and vanity projects that generate visible activity, demos, and hype without delivering measurable business impact or bottom-line yield.\n"
+            "- Attribution & Usage: It is an industry-wide concept discussed on executive panels (including The Nav Thethi Show / Future of the C-Suite Episode 0) and published articles ('Beyond Transformation Theater'). Nav emphasizes moving organizations from transformation theater to disciplined, measurable business outcomes.\n\n"
+            "## 3. False Precision:\n"
+            "- Nav's Stance: Nav strictly does NOT use False Precision in his assessments or frameworks.\n"
+            "- Operating Failure Mode: False precision (inventing numerical scores, arbitrary stage numbers, or manufactured certainty without verifiable evidence) is an explicit failure mode that Nav designs AGAINST.\n"
+            "- Governing Principle: 'False precision is worse than a declared gap.' (Decision Engine / Governance). Nav insists on cold, hard, evidence-grounded baseline audits across the 5 capability pillars rather than fabricated precision.\n\n"
+            "## 4. False Progress:\n"
+            "- Nature: 'False Progress' (activity without yield; celebrating pilot volume or tooling adoption rather than P&L impact) is NOT a component, tool, or methodology in Nav's framework.\n"
+            "- Operating Failure Mode: It is a critical organizational failure mode that Nav explicitly designs AGAINST. Nav's framework enforces the core doctrine of 'yield over activity.'\n\n"
+            "## 5. Capital Evaporation:\n"
+            "- Nature: In Nav's documented diagnostic framework, capital evaporation is framed as a structural and expensive failure mode where enterprise capital deployed in unaligned technology, ungoverned AI, and unverified tools vanishes without producing measurable P&L yield.\n"
+            "- Knowledge Boundary: Beyond this structural framing of value destruction and ungoverned spend, available knowledge does not contain separate elaborate personal theories.\n\n"
+            "## 6. Personal Failure Experiences & Anecdotes:\n"
+            "- Knowledge Boundary: Available records do NOT document Nav having personally experienced transformation failures, personal business failure anecdotes, or client engagement collapses.\n"
+            "- Foundation: Nav's frameworks (The MATURITY Code™, SMAF 5×5, Veto Protocol) are informed by 25+ years of enterprise leadership, economic analysis, and executive advisory work observing widespread industry failure modes across global organizations.\n"
+            "- Ivan Boundary: Ivan must never invent, assume, or fabricate personal failure stories, subjective trauma, or client failure anecdotes for Nav."
+        )
+
+        return RetrievedEvidence(
+            chunk_id="framework-failure-concepts-canonical",
+            document_id="doc-decision-engine-methodology",
+            document_name="Decision Engine.md",
+            content=content_str,
+            similarity_score=1.0,
+            token_count=len(content_str.split()),
+            source_type="FRAMEWORK",
+            scope_type="shared",
+            section="Failure Modes, Diagnostic Principles & Knowledge Attribution",
+            heading_path="Decision Engine > Risk and Failure Modes",
+            metadata={
+                "knowledge_base": "Governance Framework",
+                "source": "authoritative",
+                "scope": "framework",
+                "content_kind": "attribution_guidelines",
+                "canonical_url": "https://www.navthethi.com/",
+                "live_verified": True
+            }
+        )
 
     def _chunk_to_authoritative_evidence(self, chunk: DocumentChunkModel, score: float = 1.0) -> RetrievedEvidence:
         """Converts chunk model to high-priority authoritative evidence."""

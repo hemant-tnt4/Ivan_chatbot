@@ -206,6 +206,8 @@ class OpenRouterProvider(LLMProvider):
             payload["frequency_penalty"] = request.frequency_penalty
         if request.presence_penalty is not None:
             payload["presence_penalty"] = request.presence_penalty
+        if request.seed is not None:
+            payload["seed"] = request.seed
 
         return payload
 

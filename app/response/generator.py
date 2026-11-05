@@ -1,3 +1,4 @@
+import inspect
 """Response generator for Phase 8."""
 
 from typing import Optional
@@ -6,6 +7,7 @@ from app.llm.gateway import LLMGateway
 from app.llm.schemas import LLMResponse
 from app.response.prompt_loader import PromptLoader
 from app.response.prompt_builder import ResponsePromptBuilder
+from app.intelligence.schemas import IntentType
 from app.response.schemas import (
     ResponseGenerationRequest,
     ResponseGenerationResult
@@ -60,6 +62,56 @@ class ResponseGenerator:
 
         logger.info("ResponseGenerator initialized with canonical Ivan prompt")
 
+    def _resolve_generation_parameters(self, request: ResponseGenerationRequest) -> tuple[float, Optional[int]]:
+        """
+        Determines temperature and seed based on query characteristics.
+        For factual/persona/company/framework/credibility/metrics queries, uses low temperature (0.1)
+        and deterministic seed (42) to guarantee consistent responses across conversations.
+        """
+        if request.temperature is not None:
+            return request.temperature, (request.seed if request.seed is not None else 42)
+
+        if isinstance(request.metadata, dict) and "temperature" in request.metadata:
+            try:
+                temp = float(request.metadata["temperature"])
+                seed = int(request.metadata.get("seed", 42)) if request.metadata.get("seed") is not None else 42
+                return temp, seed
+            except (ValueError, TypeError):
+                pass
+
+        q_lower = (request.current_user_message or "").lower()
+        intent_type = getattr(request.intent_result, "intent_type", None)
+
+        has_credibility_meta = bool(
+            request.intent_result
+            and getattr(request.intent_result, "metadata", None)
+            and request.intent_result.metadata.get("credibility_inquiry")
+        )
+        is_factual = (
+            intent_type in (
+                IntentType.PERSONA,
+                IntentType.COMPANY,
+                IntentType.FRAMEWORK,
+                IntentType.ASSESSMENT_BENCHMARK,
+                IntentType.ASSESSMENT_METHODOLOGY,
+            )
+            or has_credibility_meta
+            or any(kw in q_lower for kw in [
+                "background", "who is nav", "who are you", "what is tnt4",
+                "what is the maturity code", "maturity code", "tnt4",
+                "what makes nav credible", "testimonials", "endorsements",
+                "what does nav say about ai transformation", "ai transformation",
+                "ai yield crisis", "assessment metrics", "explain assessment metrics",
+                "veto readiness", "veto protocol", "smaf", "philosophy", "methodology",
+                "methodologies", "pilot purgatory", "transformation theater",
+                "false precision", "false progress", "capital evaporation",
+                "personally experienced", "nav's approach", "documented knowledge"
+            ])
+        )
+        target_temp = 0.1 if is_factual else 0.7
+        target_seed = request.seed if request.seed is not None else 42
+        return target_temp, target_seed
+
     async def generate(self, request: ResponseGenerationRequest) -> ResponseGenerationResult:
         """
         Generate Ivan's response for the given request.
@@ -87,12 +139,26 @@ class ResponseGenerator:
             request.metadata.get("max_tokens") if isinstance(request.metadata, dict) else None
         )
 
-        # Call the LLM Gateway
-        llm_response: LLMResponse = await self.llm_gateway.generate(
-            messages=messages,
-            max_tokens=req_max_tokens,
-            request_id=request.request_id
-        )
+        # Resolve deterministic temperature and seed for consistency
+        eff_temperature, eff_seed = self._resolve_generation_parameters(request)
+
+        # Call the LLM Gateway with signature-safe parameter passing
+        gen_kwargs = {
+            "messages": messages,
+            "max_tokens": req_max_tokens,
+            "request_id": request.request_id,
+        }
+        try:
+            sig = inspect.signature(self.llm_gateway.generate)
+            if "temperature" in sig.parameters:
+                gen_kwargs["temperature"] = eff_temperature
+            if "seed" in sig.parameters:
+                gen_kwargs["seed"] = eff_seed
+        except Exception:
+            gen_kwargs["temperature"] = eff_temperature
+            gen_kwargs["seed"] = eff_seed
+
+        llm_response: LLMResponse = await self.llm_gateway.generate(**gen_kwargs)
 
         if llm_response.finish_reason == "length":
             logger.warning(
@@ -155,10 +221,22 @@ class ResponseGenerator:
             request.metadata.get("max_tokens") if isinstance(request.metadata, dict) else None
         )
 
-        async for token in self.llm_gateway.stream(
-            messages=messages,
-            max_tokens=req_max_tokens,
-            request_id=request.request_id
-        ):
+        eff_temperature, eff_seed = self._resolve_generation_parameters(request)
+        stream_kwargs = {
+            "messages": messages,
+            "max_tokens": req_max_tokens,
+            "request_id": request.request_id,
+        }
+        try:
+            sig = inspect.signature(self.llm_gateway.stream)
+            if "temperature" in sig.parameters:
+                stream_kwargs["temperature"] = eff_temperature
+            if "seed" in sig.parameters:
+                stream_kwargs["seed"] = eff_seed
+        except Exception:
+            stream_kwargs["temperature"] = eff_temperature
+            stream_kwargs["seed"] = eff_seed
+
+        async for token in self.llm_gateway.stream(**stream_kwargs):
             yield token
 

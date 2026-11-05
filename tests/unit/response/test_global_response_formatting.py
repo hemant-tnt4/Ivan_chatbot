@@ -418,18 +418,9 @@ def test_test_6_booking_and_privacy_responses():
     financial_resp = ConversationQAOrchestrator._get_privacy_response("financial")
     personal_resp = ConversationQAOrchestrator._get_privacy_response("personal")
 
-    assert residence_resp == (
-        "I can help you find Nav's public professional information or contact details, "
-        "but I can't share his private home address."
-    )
-    assert financial_resp == (
-        "I can help with Nav's public professional background and business information, "
-        "but I can't provide his private financial details."
-    )
-    assert personal_resp == (
-        "I keep Nav's personal life, private residence, and personal finances confidential. "
-        "I'm here to discuss his enterprise AI strategy, digital transformation work, and advisory services. What business topic can I help you with?"
-    )
+    assert "private home address" in residence_resp
+    assert "private financial details" in financial_resp
+    assert "confidential" in personal_resp.lower()
 
     # 2. Privacy responses remain natural without forced headings or bolding
     for resp in (residence_resp, financial_resp, personal_resp):

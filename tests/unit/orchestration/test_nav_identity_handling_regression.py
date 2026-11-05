@@ -241,9 +241,9 @@ async def test_6_nav_beliefs_grounded_in_evidence(db_session):
 async def test_7_normal_user_different_name_no_unnecessary_refusal(db_session):
     """7. A normal user introducing themselves with a different name receives a natural greeting without refusal."""
     orchestrator = ConversationQAOrchestrator(db_session)
-    guest_session = await orchestrator.guest_session_service.resolve(None)
 
     for name_query in ["I am Alice Smith.", "My name is Bob."]:
+        guest_session = await orchestrator.guest_session_service.resolve(None)
         req = QARequest(
             question=name_query,
             session_id=guest_session.session_id

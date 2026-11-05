@@ -927,7 +927,7 @@ I operate as a senior leader on retainer. I design the system and operating appr
 
 I stay focused on high-leverage decisions and outcomes rather than day-to-day execution.
 
-## What Others Say About Me
+## What Others Say About Me (Testimonials, Endorsements & External Validation)
 
 > "Nav is always on a 'make a difference' ambition. His research work and columns have been very insightful for our audience. It's been a pleasure to have him on our board."
 
