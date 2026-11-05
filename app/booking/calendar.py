@@ -46,6 +46,17 @@ class CalendarEventNotFound(CalendarError):
 class CalendarUnavailableError(CalendarError):
     """Google Calendar could not complete the request."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        provider_status: int | None = None,
+        provider_code: str | None = None,
+    ):
+        super().__init__(message)
+        self.provider_status = provider_status
+        self.provider_code = provider_code
+
 
 class CalendarProvider(Protocol):
     def get_timezone(self) -> str: ...
@@ -381,6 +392,9 @@ class GoogleCalendarProvider:
             raise CalendarRateLimitError(
                 "Google Calendar rate limit was reached."
             ) from error
+        details = cls._provider_error_details(error)
         raise CalendarUnavailableError(
-            "Google Calendar is temporarily unavailable."
+            "Google Calendar is temporarily unavailable.",
+            provider_status=details["provider_status"],
+            provider_code=details["provider_code"],
         ) from error

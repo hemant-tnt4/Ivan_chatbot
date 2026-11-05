@@ -114,18 +114,51 @@ class KBRouter:
             if KnownTopic.NAV_PERSONA not in topics:
                 topics.append(KnownTopic.NAV_PERSONA)
 
-        if re.search(r"\b(?:tnt4|tnt4 company|the company)\b", q_lower):
+        tnt4_reference = bool(re.search(r"\b(?:tnt4|tnt4 company|the company)\b", q_lower))
+        your_organization_reference = bool(re.search(
+            r"\byour (?:ai[- ]first )?(?:team|company|organization|office|employees)\b",
+            q_lower,
+        ))
+        company_structure_question = bool(re.search(
+            r"\b(?:ai[- ]first|team structur(?:e|ed)|team composition|team size|headcount|employee count|"
+            r"how many (?:employees|people)|number of employees|distributed|remote|colocated|co-located|"
+            r"office setup|office location|office address|corporate tour|virtual tour)\b",
+            q_lower,
+        ))
+        nav_meeting_inquiry = bool(re.search(
+            r"\b(?:meet|meeting|see|visit|connect)\s+(?:with\s+)?nav\b",
+            q_lower,
+        ))
+        is_digital_twin_advisory = bool(
+            re.search(r"\bdigital twin\b", q_lower)
+            and re.search(r"\b(?:advisory|assessment|readiness|organization|enterprise|build|deploy|implement|help)\b", q_lower)
+        )
+        is_ai_delegation_assessment = bool(re.search(
+            r"\b(?:ai delegation suitability|delegation readiness|suitable for ai delegation)\b",
+            q_lower,
+        ))
+        if (
+            tnt4_reference
+            or (your_organization_reference and company_structure_question)
+            or re.search(r"\b(?:corporate tour|virtual tour)\b", q_lower)
+            or nav_meeting_inquiry
+        ):
             topics.append(KnownTopic.TNT4)
         if (
-            re.search(r"\b(?:smaf|strategic maturity|maturity assessment|the assessment|the framework|cross-pillar|program library|veto protocol readiness)\b", q_lower)
+            re.search(r"\b(?:smaf|strategic maturity|maturity assessment|the assessment|the framework|cross-pillar|program library|veto protocol readiness|veto readiness score)\b", q_lower)
             or (re.search(r"\b(?:maturity)\b", q_lower) and re.search(r"\b(?:assess|assessed|framework)\b", q_lower))
             or (re.search(r"\b(?:assessment)\b", q_lower) and not re.search(r"\b(?:risk assessment|threat assessment)\b", q_lower))
             or re.search(r"\b(?:what does the framework evaluate|how are the assessment results interpreted)\b", q_lower)
+            or is_digital_twin_advisory
+            or is_ai_delegation_assessment
         ):
             topics.append(KnownTopic.SMAF)
         if re.search(r"\b(?:maturity code|the maturity code)\b", q_lower):
             topics.append(KnownTopic.MATURITY_CODE)
-        if re.search(r"\b(?:ai governance|governance|responsible ai|veto protocol|veto)\b", q_lower):
+        if is_digital_twin_advisory or re.search(
+            r"\b(?:ai governance|governance|responsible ai|veto protocol|veto|human oversight|human ownership|ai delegation|delegation boundaries)\b",
+            q_lower,
+        ):
             topics.append(KnownTopic.AI_GOVERNANCE)
         if re.search(r"\b(?:digital transformation)\b", q_lower):
             topics.append(KnownTopic.DIGITAL_TRANSFORMATION)
@@ -245,6 +278,12 @@ class KBRouter:
             t.value in all_topic_strings for t in inferred
         ):
             all_topic_strings.extend([t.value for t in inferred])
+        if (
+            KnownTopic.TNT4 in inferred
+            and re.search(r"\b(?:meet|meeting|see|visit|connect)\s+(?:with\s+)?nav\b", intent.query, re.IGNORECASE)
+            and KnownTopic.TNT4.value not in all_topic_strings
+        ):
+            all_topic_strings.append(KnownTopic.TNT4.value)
 
         for topic_str in all_topic_strings:
             try:

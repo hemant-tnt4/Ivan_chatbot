@@ -2156,11 +2156,22 @@ class Retriever:
 
     async def _lookup_tnt4_company(self, query_text: str) -> Optional[RetrievedEvidence]:
         """
-        Authoritative lookup for TNT4 Inc. company overview, positioning,
-        four core principles, and executive mandate.
+        Authoritative lookup for TNT4 Inc. company overview, operating model,
+        positioning, four core principles, and executive mandate.
         """
         import re
         q_lower = query_text.lower()
+        company_reference = bool(re.search(
+            r"\b(?:tnt4|the company|your (?:ai[- ]first )?(?:team|company|organization|office|employees))\b",
+            q_lower,
+        ))
+        company_structure_question = bool(re.search(
+            r"\b(?:ai[- ]first|operating\s+model|how\s+does\s+tnt4\s+operate|"
+            r"team\s+structur(?:e|ed)|team\s+composition|team\s+size|headcount|"
+            r"employee\s+count|how\s+many\s+(?:employees|people)|number\s+of\s+employees|"
+            r"distributed|remote|colocated|co-located|office\s+(?:setup|location|address))\b",
+            q_lower,
+        ))
         is_tnt4_query = bool(re.search(
             r"\b(?:"
             r"what\s+is\s+tnt4(?:\s+inc)?|"
@@ -2169,10 +2180,11 @@ class Retriever:
             r"about\s+tnt4|"
             r"tnt4\s+company|"
             r"tnt4\s+overview|"
-            r"tnt4\s+inc"
+            r"tnt4\s+inc|corporate\s+tour|virtual\s+tour|"
+            r"(?:meet|meeting|see|visit|connect)\s+(?:with\s+)?nav"
             r")\b",
             q_lower
-        ))
+        ) or (company_reference and company_structure_question))
         if not is_tnt4_query:
             return None
 
@@ -2186,6 +2198,11 @@ class Retriever:
             "- Seat: San Francisco / San Mateo, California\n"
             "- Corporate Website: [navthethi.com](https://www.navthethi.com/)\n"
             "- Company LinkedIn: [ TNT4](https://www.linkedin.com/company/TheNavThethi)\n\n"
+            "AI-First Operating Model:\n"
+            "- AI agents and workflows perform a substantial share of day-to-day work; people orchestrate with direction, judgment, and oversight. Ivan is one of TNT4's AI agents.\n"
+            "- Operational capacity is not measured by employee headcount alone. No employee count, employee identities, or specific office address is established here.\n"
+            "- TNT4 includes AI-savvy people at entry and mid-career levels, and teams do not need to be physically colocated.\n"
+            "- Nav lives in the San Francisco Bay Area and is happy to meet. Ivan can offer a virtual corporate tour.\n\n"
             "The Four Interlocking Principles (The Name TNT4):\n"
             "1. Green Sustainability: Integrating environmental stewardship into core business logic as a design constraint and source of long-horizon value, not a PR overlay.\n"
             "2. Financial Economics: Driving value through fiscal discipline, capital efficiency, and P&L attribution, recovering value lost to Pilot Purgatory and ungoverned spend.\n"

@@ -33,14 +33,16 @@ import pytest_asyncio
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.booking.calendar import CalendarError
+from app.booking.calendar import CalendarError, CalendarUnavailableError
 from app.booking.reservations import (
     RESERVATION_RELEASED,
     SlotReservationConflict,
+    mark_reservation_processing,
     reserve_slot,
+    sweep_expired_reservations,
 )
 from app.booking.schemas import BookingStatus
-from app.booking.service import AppointmentBookingService
+from app.booking.service import AppointmentBookingService, SlotUnavailable
 from app.core.config import settings
 from app.db.models import (
     AppointmentModel,
@@ -153,8 +155,9 @@ async def tracker():
 class FakeCalendar:
     """Minimal in-memory calendar provider."""
 
-    def __init__(self, fail_create: bool = False):
+    def __init__(self, fail_create: bool = False, busy_periods=None):
         self.fail_create = fail_create
+        self.busy_periods = busy_periods or []
         self.events = {}
         self.create_calls = 0
 
@@ -162,7 +165,7 @@ class FakeCalendar:
         return "America/Los_Angeles"
 
     def get_busy_periods(self, start, end):
-        return []
+        return self.busy_periods
 
     def create_event(self, payload):
         self.create_calls += 1
@@ -234,6 +237,92 @@ async def test_same_slot_reserved_by_two_bookings_concurrently(tracker):
 
 
 @pytest.mark.asyncio
+async def test_different_slots_can_be_reserved_concurrently(tracker):
+    start, end = _random_slot_time()
+    other_start = start + timedelta(days=7)
+    other_end = other_start + timedelta(minutes=30)
+
+    async def reserve(tag, slot_start, slot_end):
+        engine = create_async_engine(settings.DATABASE_URL, pool_pre_ping=True)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with factory() as session:
+            async with session.begin():
+                booking = await _seed_booking(session, tag, tracker)
+                await reserve_slot(
+                    session, booking.id, slot_start, slot_end, "America/Los_Angeles"
+                )
+        await engine.dispose()
+        return tag
+
+    assert await asyncio.gather(
+        reserve("different-A", start, end),
+        reserve("different-B", other_start, other_end),
+    ) == ["different-A", "different-B"]
+
+
+@pytest.mark.asyncio
+async def test_processing_reservation_does_not_expire_during_calendar_recovery(tracker):
+    start, end = _random_slot_time()
+    engine = create_async_engine(settings.DATABASE_URL)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with factory() as session:
+            async with session.begin():
+                booking = await _seed_booking(session, "processing-hold", tracker)
+                await reserve_slot(
+                    session, booking.id, start, end, "America/Los_Angeles"
+                )
+                await mark_reservation_processing(
+                    session, booking.id, start, end, "stable-event-id"
+                )
+                await session.execute(
+                    SlotReservationModel.__table__.update()
+                    .where(SlotReservationModel.booking_id == booking.id)
+                    .values(expires_at=datetime.now(timezone.utc) - timedelta(minutes=1))
+                )
+                await sweep_expired_reservations(session)
+
+            async with session.begin():
+                with pytest.raises(SlotReservationConflict):
+                    rival = await _seed_booking(session, "processing-rival", tracker)
+                    await reserve_slot(
+                        session, rival.id, start, end, "America/Los_Angeles"
+                    )
+    finally:
+        await engine.dispose()
+        await tracker.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_expired_temporary_reservation_can_be_taken_again(tracker):
+    start, end = _random_slot_time()
+    engine = create_async_engine(settings.DATABASE_URL)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with factory() as session:
+            async with session.begin():
+                booking = await _seed_booking(session, "expired-hold", tracker)
+                await reserve_slot(
+                    session, booking.id, start, end, "America/Los_Angeles"
+                )
+                await session.execute(
+                    SlotReservationModel.__table__.update()
+                    .where(SlotReservationModel.booking_id == booking.id)
+                    .values(expires_at=datetime.now(timezone.utc) - timedelta(minutes=1))
+                )
+                await sweep_expired_reservations(session)
+
+            async with session.begin():
+                successor = await _seed_booking(session, "expired-successor", tracker)
+                await reserve_slot(
+                    session, successor.id, start, end, "America/Los_Angeles"
+                )
+    finally:
+        await engine.dispose()
+        await tracker.cleanup()
+
+
+@pytest.mark.asyncio
 async def test_overlapping_but_not_identical_interval_rejected(tracker):
     """10:00–10:30 held -> 10:15–10:45 rejected (overlap, not identical start)."""
     start, end = _random_slot_time()
@@ -265,6 +354,48 @@ async def test_overlapping_but_not_identical_interval_rejected(tracker):
             )
     finally:
         await session.close()
+        await engine.dispose()
+        await tracker.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_failed_reselection_savepoint_preserves_previous_hold(tracker):
+    start, end = _random_slot_time()
+    alternative_start = end + timedelta(minutes=30)
+    alternative_end = alternative_start + timedelta(minutes=30)
+    engine = create_async_engine(settings.DATABASE_URL)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with factory() as session:
+            async with session.begin():
+                blocker = await _seed_booking(session, "savepoint-blocker", tracker)
+                challenger = await _seed_booking(session, "savepoint-challenger", tracker)
+                await reserve_slot(
+                    session, blocker.id, start, end, "America/Los_Angeles"
+                )
+                await reserve_slot(
+                    session,
+                    challenger.id,
+                    alternative_start,
+                    alternative_end,
+                    "America/Los_Angeles",
+                )
+                with pytest.raises(SlotReservationConflict):
+                    await reserve_slot(
+                        session, challenger.id, start, end, "America/Los_Angeles"
+                    )
+
+                existing = (
+                    await session.execute(
+                        select(SlotReservationModel).where(
+                            SlotReservationModel.booking_id == challenger.id,
+                            SlotReservationModel.status == "active",
+                        )
+                    )
+                ).scalar_one()
+                assert existing.start_time == alternative_start
+                assert existing.end_time == alternative_end
+    finally:
         await engine.dispose()
         await tracker.cleanup()
 
@@ -431,6 +562,281 @@ async def test_calendar_failure_releases_hold_and_marks_booking_failed(tracker):
             ).scalars().all()
             assert rows, "expected reservation rows for the failed booking attempt"
             assert all(r.status == RESERVATION_RELEASED for r in rows)
+    finally:
+        await session.close()
+        await engine.dispose()
+        await tracker.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_calendar_timeout_reconciles_existing_event(tracker):
+    start, end = _random_slot_time()
+    engine = create_async_engine(settings.DATABASE_URL)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    session = factory()
+    try:
+        async with session.begin():
+            booking = await _seed_booking(session, "gcal-timeout", tracker, start, end)
+
+        class TimeoutAfterCreateCalendar(FakeCalendar):
+            def create_event(self, payload):
+                super().create_event(payload)
+                raise CalendarUnavailableError(
+                    "simulated timeout after insert", provider_status=504
+                )
+
+        calendar = TimeoutAfterCreateCalendar()
+        service = AppointmentBookingService(session, calendar_provider=calendar)
+        service._get_owned_booking = _mocked_owned_booking_factory(booking)
+        service._require_email_verification = AsyncMock(return_value=None)
+        service._missing_fields = staticmethod(lambda b: [])
+        service._get_operating_timezone = AsyncMock(return_value="America/Los_Angeles")
+        service.get_availability = AsyncMock(
+            return_value=SimpleNamespace(
+                booking_id=booking.id,
+                date=None,
+                timezone="America/Los_Angeles",
+                slots=[SimpleNamespace(start=start, end=end)],
+            )
+        )
+
+        booked = await service.book_selected_slot(
+            booking.id,
+            booking.conversation_id,
+            f"sess_{booking.id.hex[:12]}",
+            start,
+            "America/Los_Angeles",
+        )
+        assert booked.status == BookingStatus.CONFIRMED.value
+        assert calendar.create_calls == 1
+
+        await session.commit()
+        async with factory() as check:
+            reservation = (
+                await check.execute(
+                    select(SlotReservationModel).where(
+                        SlotReservationModel.booking_id == booking.id
+                    )
+                )
+            ).scalar_one()
+            assert reservation.status == "confirmed"
+            assert reservation.calendar_event_id == booked.calendar_event_id
+    finally:
+        await session.close()
+        await engine.dispose()
+        await tracker.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_timeout_keeps_slot_held_until_retry(tracker):
+    start, end = _random_slot_time()
+    engine = create_async_engine(settings.DATABASE_URL)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    session = factory()
+    try:
+        async with session.begin():
+            booking = await _seed_booking(session, "gcal-timeout-retry", tracker, start, end)
+        booking_id = booking.id
+        conversation_id = booking.conversation_id
+
+        class TimeoutOnceCalendar(FakeCalendar):
+            def create_event(self, payload):
+                self.create_calls += 1
+                if self.create_calls == 1:
+                    raise CalendarUnavailableError("simulated read timeout")
+                event_id = payload.get("id") or uuid.uuid4().hex
+                self.events[event_id] = payload
+                return {
+                    "id": event_id,
+                    "start": payload["start"],
+                    "end": payload["end"],
+                }
+
+        calendar = TimeoutOnceCalendar()
+        service = AppointmentBookingService(session, calendar_provider=calendar)
+        service._get_owned_booking = _mocked_owned_booking_factory(booking)
+        service._require_email_verification = AsyncMock(return_value=None)
+        service._missing_fields = staticmethod(lambda b: [])
+        service._get_operating_timezone = AsyncMock(return_value="America/Los_Angeles")
+        service.get_availability = AsyncMock(
+            return_value=SimpleNamespace(
+                booking_id=booking_id,
+                date=None,
+                timezone="America/Los_Angeles",
+                slots=[SimpleNamespace(start=start, end=end)],
+            )
+        )
+        args = (
+            booking_id,
+            conversation_id,
+            f"sess_{booking_id.hex[:12]}",
+            start,
+            "America/Los_Angeles",
+        )
+
+        with pytest.raises(CalendarUnavailableError):
+            await service.book_selected_slot(*args)
+        await session.commit()
+
+        async with factory() as check:
+            reservation = (
+                await check.execute(
+                    select(SlotReservationModel).where(
+                        SlotReservationModel.booking_id == booking_id
+                    )
+                )
+            ).scalar_one()
+            assert reservation.status == "processing"
+
+        async with factory() as rival_session:
+            async with rival_session.begin():
+                rival = await _seed_booking(rival_session, "gcal-timeout-rival", tracker)
+                with pytest.raises(SlotReservationConflict):
+                    await reserve_slot(
+                        rival_session, rival.id, start, end, "America/Los_Angeles"
+                    )
+
+        recovered = await service.book_selected_slot(*args)
+        assert recovered.status == BookingStatus.CONFIRMED.value
+        assert calendar.create_calls == 2
+        assert len(calendar.events) == 1
+    finally:
+        await session.close()
+        await engine.dispose()
+        await tracker.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_database_confirmation_failure_recovers_existing_calendar_event(tracker):
+    start, end = _random_slot_time()
+    engine = create_async_engine(settings.DATABASE_URL)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    session = factory()
+    try:
+        async with session.begin():
+            booking = await _seed_booking(session, "db-confirm-fail", tracker, start, end)
+        booking_id = booking.id
+        conversation_id = booking.conversation_id
+
+        calendar = FakeCalendar()
+        service = AppointmentBookingService(session, calendar_provider=calendar)
+        service._get_owned_booking = _mocked_owned_booking_factory(booking)
+        service._require_email_verification = AsyncMock(return_value=None)
+        service._missing_fields = staticmethod(lambda b: [])
+        service._get_operating_timezone = AsyncMock(return_value="America/Los_Angeles")
+        service.get_availability = AsyncMock(
+            return_value=SimpleNamespace(
+                booking_id=booking.id,
+                date=None,
+                timezone="America/Los_Angeles",
+                slots=[SimpleNamespace(start=start, end=end)],
+            )
+        )
+
+        original_commit = session.commit
+        commit_calls = 0
+
+        async def fail_confirmation_commit():
+            nonlocal commit_calls
+            commit_calls += 1
+            if commit_calls == 2:
+                raise RuntimeError("simulated database commit failure")
+            await original_commit()
+
+        session.commit = fail_confirmation_commit
+        with pytest.raises(CalendarError, match="created but confirmation"):
+            await service.book_selected_slot(
+                booking_id,
+                conversation_id,
+                f"sess_{booking_id.hex[:12]}",
+                start,
+                "America/Los_Angeles",
+            )
+        assert calendar.create_calls == 1
+        assert commit_calls == 2
+
+        await session.close()
+        async with factory() as retry_session:
+            retry_booking = await retry_session.get(AppointmentModel, booking_id)
+            retry_service = AppointmentBookingService(
+                retry_session, calendar_provider=calendar
+            )
+            retry_service._get_owned_booking = _mocked_owned_booking_factory(retry_booking)
+            retry_service._require_email_verification = AsyncMock(return_value=None)
+            retry_service._missing_fields = staticmethod(lambda b: [])
+            retry_service._get_operating_timezone = AsyncMock(
+                return_value="America/Los_Angeles"
+            )
+            recovered = await retry_service.book_selected_slot(
+                booking_id,
+                conversation_id,
+                f"sess_{booking_id.hex[:12]}",
+                start,
+                "America/Los_Angeles",
+            )
+            assert recovered.status == BookingStatus.CONFIRMED.value
+            assert calendar.create_calls == 1
+            await retry_session.commit()
+
+        async with factory() as check:
+            reservation = (
+                await check.execute(
+                    select(SlotReservationModel).where(
+                        SlotReservationModel.booking_id == booking_id
+                    )
+                )
+            ).scalar_one()
+            assert reservation.status == "confirmed"
+    finally:
+        await session.close()
+        await engine.dispose()
+        await tracker.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_calendar_conflict_revalidation_releases_processing_hold(tracker):
+    start, end = _random_slot_time()
+    engine = create_async_engine(settings.DATABASE_URL)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    session = factory()
+    try:
+        async with session.begin():
+            booking = await _seed_booking(session, "gcal-conflict", tracker, start, end)
+
+        calendar = FakeCalendar(busy_periods=[(start, end)])
+        service = AppointmentBookingService(session, calendar_provider=calendar)
+        service._get_owned_booking = _mocked_owned_booking_factory(booking)
+        service._require_email_verification = AsyncMock(return_value=None)
+        service._missing_fields = staticmethod(lambda b: [])
+        service._get_operating_timezone = AsyncMock(return_value="America/Los_Angeles")
+        service.get_availability = AsyncMock(
+            return_value=SimpleNamespace(
+                booking_id=booking.id,
+                date=None,
+                timezone="America/Los_Angeles",
+                slots=[SimpleNamespace(start=start, end=end)],
+            )
+        )
+
+        with pytest.raises(SlotUnavailable):
+            await service.book_selected_slot(
+                booking.id,
+                booking.conversation_id,
+                f"sess_{booking.id.hex[:12]}",
+                start,
+                "America/Los_Angeles",
+            )
+        assert calendar.create_calls == 0
+
+        async with factory() as check:
+            reservation = (
+                await check.execute(
+                    select(SlotReservationModel).where(
+                        SlotReservationModel.booking_id == booking.id
+                    )
+                )
+            ).scalar_one()
+            assert reservation.status == RESERVATION_RELEASED
     finally:
         await session.close()
         await engine.dispose()

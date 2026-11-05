@@ -366,3 +366,88 @@ def test_tnt4_routes_to_company_kb(router):
     assert "Company" in routing.knowledge_base_filters
     assert "FACTUAL" in routing.source_types
     assert routing.fallback_used is False
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "How is TNT4's AI-first team structured?",
+        "Explain TNT4 team structure?",
+        "What is TNT4's team structure?",
+        "How does TNT4 operate?",
+        "How many people work at TNT4?",
+        "How many employees does TNT4 have?",
+        "Is TNT4 an AI-first company?",
+        "Can I take a virtual tour of TNT4?",
+        "How many employees does your company have?",
+        "What is TNT4's office address?",
+        "Can I get a virtual corporate tour?",
+        "Is your team remote or colocated?",
+        "Can I meet Nav in the Bay Area?",
+    ],
+)
+def test_tnt4_structure_and_tour_queries_route_to_company(router, query):
+    intent = IntentResult(
+        intent_type=IntentType.COMPANY,
+        query=query,
+        confidence=0.9,
+    )
+
+    routing = router.route(intent)
+
+    assert "Company" in routing.knowledge_base_filters
+
+
+def test_nav_meeting_inquiry_adds_company_facts_to_persona_routing(router):
+    intent = IntentResult(
+        intent_type=IntentType.PERSONA,
+        query="Can I meet Nav in the Bay Area?",
+        topics=["nav_persona"],
+        selected_knowledge_bases=["Nav Persona"],
+        confidence=0.9,
+    )
+
+    routing = router.route(intent, available_knowledge_bases=["Nav Persona", "Company"])
+
+    assert "Nav Persona" in routing.knowledge_base_filters
+    assert "Company" in routing.knowledge_base_filters
+
+
+def test_digital_twin_advisory_routes_to_assessment_and_governance_sources(router):
+    query = "How can we build a digital twin advisory capability and assess AI delegation?"
+    intent = IntentResult(
+        intent_type=IntentType.STRATEGIC,
+        query=query,
+        confidence=0.9,
+    )
+
+    routing = router.route(intent)
+
+    assert "SMAF Framework" in routing.knowledge_base_filters
+    assert "Governance Framework" in routing.knowledge_base_filters
+    assert "Company" in routing.knowledge_base_filters
+
+
+def test_veto_readiness_score_routes_to_assessment_and_governance(router):
+    intent = IntentResult(
+        intent_type=IntentType.ASSESSMENT_METHODOLOGY,
+        query="What does the Veto Readiness Score measure?",
+        confidence=0.9,
+    )
+
+    routing = router.route(intent)
+
+    assert "SMAF Framework" in routing.knowledge_base_filters
+    assert "Governance Framework" in routing.knowledge_base_filters
+
+
+def test_digital_twin_identity_question_does_not_infer_advisory_topics(router):
+    intent = IntentResult(
+        intent_type=IntentType.PERSONA,
+        query="Whose digital twin are you?",
+        confidence=0.9,
+    )
+
+    routing = router.route(intent)
+
+    assert routing.metadata["known_topics"] == []

@@ -572,6 +572,8 @@ class ResponsePromptBuilder:
                 "- Positioning: Executive education and strategic architecture house founded by Nav Thethi.\n"
                 "- Seat & Leadership: San Francisco / San Mateo, California. Founder: Nav Thethi (Chief Maturity Architect & Digital Economist).\n"
                 "- Mandate: Navigates corporate maturity codes across Digital, AI, CX, and GTM so leadership can close the Coordination Gap, retire maturity debt, and convert technology spend into measurable P&L yield.\n"
+                "- AI-First Operating Model: AI agents and workflows perform a substantial share of day-to-day work; people orchestrate with direction, judgment, and oversight. Ivan is one of TNT4's AI agents. Do not invent headcount, employee identities, or office addresses.\n"
+                "- Teams need not be physically colocated. Nav lives in the San Francisco Bay Area and is happy to meet; Ivan can offer a virtual corporate tour.\n"
                 "- The Four Interlocking Principles (The Name TNT4):\n"
                 "  1. Green Sustainability: Integrating environmental stewardship into core business logic as a design constraint and source of long-horizon value, not a PR overlay.\n"
                 "  2. Financial Economics: Driving value through fiscal discipline, capital efficiency, and P&L attribution, recovering value lost to Pilot Purgatory and ungoverned spend.\n"

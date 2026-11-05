@@ -32,6 +32,8 @@ from app.booking.calendar import (
     CalendarError,
     CalendarEventNotFound,
     CalendarNotConfigured,
+    CalendarRateLimitError,
+    CalendarUnavailableError,
     CalendarProvider,
     GoogleCalendarProvider,
 )
@@ -46,9 +48,9 @@ from app.booking.schemas import (
 from app.conversation.guest_sessions import hash_session_token
 from app.booking.reservations import (
     SlotReservationConflict,
-    activate_reservation,
     confirm_reservation,
     get_consumable_reservation,
+    mark_reservation_processing,
     release_reservations,
     reserve_slot,
     reserved_ranges,
@@ -1556,6 +1558,8 @@ class AppointmentBookingService:
                 wants_call = True
 
             if wants_call is None and self.CANCEL_PATTERN.search(user_message):
+                if booking.state == BookingState.BOOKING_IN_PROGRESS.value:
+                    return self._defer_cancel_until_calendar_reconciles(booking)
                 booking.status = BookingStatus.CANCELLED.value
                 booking.state = BookingState.CANCELLED.value
                 if self._reservations_available():
@@ -1790,6 +1794,8 @@ class AppointmentBookingService:
 
         # Check for user cancellation across all active booking states
         if response_cat == BookingResponseCategory.BOOKING_CANCELLATION:
+            if booking.state == BookingState.BOOKING_IN_PROGRESS.value:
+                return self._defer_cancel_until_calendar_reconciles(booking)
             booking.status = BookingStatus.CANCELLED.value
             booking.state = BookingState.CANCELLED.value
             if self._reservations_available():
@@ -1805,6 +1811,8 @@ class AppointmentBookingService:
 
         # Check for privacy refusal across all active booking states
         if response_cat == BookingResponseCategory.PRIVACY_REFUSAL:
+            if booking.state == BookingState.BOOKING_IN_PROGRESS.value:
+                return self._defer_cancel_until_calendar_reconciles(booking)
             booking.status = BookingStatus.CANCELLED.value
             booking.state = BookingState.CANCELLED.value
             if self._reservations_available():
@@ -2587,6 +2595,20 @@ class AppointmentBookingService:
         enabled = getattr(self.config, "APPOINTMENT_SLOT_RESERVATION_ENABLED", True)
         return bool(enabled) and isinstance(self.session, AsyncSession)
 
+    def _defer_cancel_until_calendar_reconciles(
+        self, booking: AppointmentModel
+    ) -> tuple[str, dict]:
+        logger.warning(
+            "Cancellation deferred while Calendar create outcome is unresolved "
+            "(booking_id=%s, event_id=%s)",
+            booking.id,
+            booking.calendar_event_id,
+        )
+        return (
+            "Your appointment request is still being confirmed. Please ask me to cancel again shortly.",
+            self._chat_metadata(booking, "booking_in_progress"),
+        )
+
     def _slot_taken_response(
         self,
         booking: AppointmentModel,
@@ -2777,12 +2799,52 @@ class AppointmentBookingService:
             except CalendarEventNotFound:
                 pass
             else:
-                booking.start_time = self._event_datetime(existing_event, "start")
-                booking.end_time = self._event_datetime(existing_event, "end")
+                event_start = self._event_datetime(existing_event, "start")
+                event_end = self._event_datetime(existing_event, "end")
+                if self._reservations_available():
+                    try:
+                        reservation = await get_consumable_reservation(
+                            self.session, booking.id, event_start, event_end
+                        )
+                        if reservation is None:
+                            await reserve_slot(
+                                self.session,
+                                booking.id,
+                                event_start,
+                                event_end,
+                                booking.timezone or await self._get_operating_timezone(),
+                                expires_in_seconds=self.config.APPOINTMENT_RESERVATION_EXPIRY_SECONDS,
+                            )
+                        await confirm_reservation(self.session, booking.id, event_id)
+                    except SlotReservationConflict as exc:
+                        await self.session.rollback()
+                        logger.exception(
+                            "Google event exists but its interval conflicts with "
+                            "another active reservation (booking_id=%s, event_id=%s)",
+                            booking.id,
+                            event_id,
+                        )
+                        raise CalendarError(
+                            "The existing calendar event could not be reconciled safely."
+                        ) from exc
+                booking.start_time = event_start
+                booking.end_time = event_end
                 booking.status = BookingStatus.CONFIRMED.value
                 booking.state = BookingState.BOOKED.value
                 booking.timezone = await self._get_operating_timezone()
-                await self.session.commit()
+                try:
+                    await self.session.commit()
+                except Exception as exc:
+                    logger.exception(
+                        "Existing Google event was found but database reconciliation "
+                        "failed (booking_id=%s, event_id=%s)",
+                        booking.id,
+                        event_id,
+                    )
+                    await self.session.rollback()
+                    raise CalendarError(
+                        "The existing calendar event needs confirmation retry."
+                    ) from exc
                 return booking
 
         operating_timezone = await self._get_operating_timezone()
@@ -2842,7 +2904,6 @@ class AppointmentBookingService:
                 None
             )
             if selected_slot is None:
-                await self.session.rollback()
                 refreshed = await self.get_availability(
                     booking_id,
                     conversation_id,
@@ -2868,7 +2929,6 @@ class AppointmentBookingService:
                         expires_in_seconds=self.config.APPOINTMENT_RESERVATION_EXPIRY_SECONDS,
                     )
                 except SlotReservationConflict:
-                    await self.session.rollback()
                     refreshed = await self.get_availability(
                         booking_id,
                         conversation_id,
@@ -2884,6 +2944,24 @@ class AppointmentBookingService:
         booking.end_time = selected_end
         booking.timezone = selected_timezone
         booking.calendar_event_id = event_id
+        if self._reservations_available():
+            if not await mark_reservation_processing(
+                self.session,
+                booking.id,
+                selected_start,
+                selected_end,
+                event_id,
+            ):
+                # A valid in-flight reservation is already non-expiring.
+                if hold is None or getattr(hold, "status", None) != "processing":
+                    logger.error(
+                        "Cannot protect booking during Calendar creation: "
+                        "reservation missing (booking_id=%s)",
+                        booking.id,
+                    )
+                    raise CalendarError(
+                        "The appointment slot could not be secured. Please retry."
+                    )
         await self.session.commit()
 
         # Retrieve attendee call preference from conversation metadata if present
@@ -2893,46 +2971,89 @@ class AppointmentBookingService:
         if isinstance(conv_meta, dict):
             wants_phone_call = conv_meta.get("wants_phone_call")
 
+        # Recheck Google immediately before insertion to catch external calendar
+        # changes made after availability was displayed. The DB exclusion
+        # constraint remains the authority for concurrent Ivan bookings.
+        busy_periods = await asyncio.to_thread(
+            self.calendar.get_busy_periods, selected_start, selected_end
+        )
+        if any(
+            intervals_overlap(selected_start, selected_end, busy_start, busy_end)
+            for busy_start, busy_end in busy_periods
+        ):
+            refreshed = await self.get_availability(
+                booking_id,
+                conversation_id,
+                requested_date=selected_start.astimezone(requested_zone).date(),
+                session_id=session_id,
+                slot_duration=slot_dur,
+            )
+            if self._reservations_available():
+                await release_reservations(
+                    self.session, booking.id, include_processing=True
+                )
+            booking.status = BookingStatus.FAILED.value
+            booking.state = BookingState.BOOKING_FAILED.value
+            await self.session.commit()
+            raise SlotUnavailable(refreshed)
+
         try:
             event = await asyncio.to_thread(
                 self.calendar.create_event,
                 self._event_payload(booking, event_id, wants_phone_call=wants_phone_call, config=self.config)
             )
-        except CalendarError:
-            if self._reservations_available():
-                # Release the hold so the interval becomes bookable again.
-                await release_reservations(self.session, booking.id)
+        except CalendarError as create_error:
+            # A timeout can occur after Google has created the event. Look it
+            # up by the stable ID before deciding whether the slot is free.
+            try:
+                event = await asyncio.to_thread(self.calendar.get_event, event_id)
+            except CalendarEventNotFound:
+                if self._calendar_error_is_ambiguous(create_error):
+                    logger.warning(
+                        "Calendar create outcome is uncertain; keeping the "
+                        "processing reservation (booking_id=%s, event_id=%s)",
+                        booking.id,
+                        event_id,
+                    )
+                    raise create_error
+                if self._reservations_available():
+                    await release_reservations(
+                        self.session, booking.id, include_processing=True
+                    )
+                booking.status = BookingStatus.FAILED.value
+                booking.state = BookingState.BOOKING_FAILED.value
                 await self.session.commit()
-            booking.status = BookingStatus.FAILED.value
-            booking.state = BookingState.BOOKING_FAILED.value
-            await self.session.commit()
-            raise
+                raise
+            except CalendarError:
+                logger.exception(
+                    "Unable to reconcile Calendar create failure; retaining "
+                    "processing reservation (booking_id=%s, event_id=%s)",
+                    booking.id,
+                    event_id,
+                )
+                raise create_error
 
         booking.calendar_event_id = event.get("id", event_id)
         booking.status = BookingStatus.CONFIRMED.value
         booking.state = BookingState.BOOKED.value
         if self._reservations_available():
-            if hold is not None:
-                await confirm_reservation(
-                    self.session, booking.id, event.get("id", event_id)
-                )
-            else:
-                # Best-effort durable record for flows finalized without a
-                # prior temporary hold.
-                try:
-                    await activate_reservation(
-                        self.session,
-                        booking.id,
-                        selected_start,
-                        selected_end,
-                        selected_timezone,
-                        calendar_event_id=event.get("id", event_id),
-                    )
-                except Exception:
-                    logger.exception(
-                        "Deferred reservation record failed for booking_id=%s", booking.id
-                    )
-        await self.session.commit()
+            await confirm_reservation(
+                self.session, booking.id, event.get("id", event_id)
+            )
+        try:
+            await self.session.commit()
+        except Exception as exc:
+            logger.exception(
+                "Calendar event exists but booking confirmation commit failed; "
+                "processing reservation retained for retry "
+                "(booking_id=%s, event_id=%s)",
+                booking.id,
+                event_id,
+            )
+            await self.session.rollback()
+            raise CalendarError(
+                "The calendar event was created but confirmation needs retry."
+            ) from exc
         return booking
 
     async def cancel_booking(
@@ -3037,8 +3158,9 @@ class AppointmentBookingService:
         # Reservation lifecycle: release the old hold, then take the new
         # interval under the EXCLUDE constraint before touching Google. Any
         # overlap (another user's hold or confirmed appointment) aborts here.
+        # The old confirmed interval is replaced inside reserve_slot's
+        # savepoint so a conflict restores it without rolling back this session.
         if self._reservations_available():
-            await release_reservations(self.session, booking.id, include_confirmed=True)
             try:
                 await reserve_slot(
                     self.session,
@@ -3047,6 +3169,7 @@ class AppointmentBookingService:
                     localized_end,
                     timezone_name,
                     expires_in_seconds=self.config.APPOINTMENT_RESERVATION_EXPIRY_SECONDS,
+                    replace_confirmed=True,
                 )
             except SlotReservationConflict as exc:
                 # reserve_slot already rolled back its own failed savepoint
@@ -3086,6 +3209,16 @@ class AppointmentBookingService:
         if parsed.tzinfo is None or parsed.utcoffset() is None:
             raise CalendarError("Google Calendar returned a timezone-naive event.")
         return parsed
+
+    @staticmethod
+    def _calendar_error_is_ambiguous(error: CalendarError) -> bool:
+        """Whether an event insert may have succeeded despite the error."""
+        if isinstance(error, CalendarRateLimitError):
+            return True
+        if isinstance(error, CalendarUnavailableError):
+            status = error.provider_status
+            return status is None or status in (408, 429) or status >= 500
+        return False
 
     async def get_owned_booking(
         self,

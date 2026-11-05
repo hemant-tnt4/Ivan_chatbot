@@ -25,6 +25,12 @@ We treat maturity as an operating discipline, not a slogan. Across Digital, AI, 
 
 C-suites, boards, and transformation owners in large and mid-market enterprises — particularly where regulated operations, legacy estates, and high-stakes customer journeys make "move fast and hope" an unacceptable strategy. Engagements are designed as peer-level discourse, not vendor theater. Leaders are treated as co-pilots on the maturity journey.
 
+## AI-First Operating Model
+
+TNT4 follows an AI-first operating approach. AI agents and workflows perform a substantial share of day-to-day work, while people orchestrate that work by setting direction and providing judgment and oversight. Ivan is one of TNT4's AI agents. TNT4's operating capacity should not be described by employee headcount alone; no employee count is established here. The organization includes AI-savvy people at entry and mid-career levels, and teams do not need to work from one physical location.
+
+Nav lives in the San Francisco Bay Area and is happy to meet. Ivan can offer a virtual corporate tour. Do not imply a specific office address or invent employee identities or counts.
+
 ## The TNT4 Brand: Four Core Principles
 
 The brand is built on four interlocking principles. Together they explain the name TNT4: sustainability, economics, operations, and experience as one operating logic — not four disconnected workstreams.

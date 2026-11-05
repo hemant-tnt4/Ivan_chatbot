@@ -51,6 +51,7 @@ INTENT_ANALYSIS_SYSTEM_PROMPT = """You are an intent analyzer for a conversation
 - Classify questions about the user's own assessment scores, personal maturity stage, pillar breakdown, or requests for their report/results/PDF link as personal_assessment and requires_knowledge=false.
 - Classify questions asking to compare the user's score/results against industry benchmarks, averages, or peer companies as assessment_benchmark and requires_knowledge=false.
 - Classify general questions about how the assessment works, its methodology, or calculation concepts as assessment_methodology and requires_knowledge=true.
+- For organizational digital-twin advisory or AI delegation readiness questions, use an existing explanatory, strategic, framework, or assessment_methodology intent and select relevant Company, SMAF Framework, and Governance Framework sources from the supplied catalog. Do not imply that an assessment builds or deploys a digital twin.
 - Classify questions about where or how to access, take, complete, or fill the assessment (e.g. "Where can I fill the Strategic Maturity Assessment?", "Where can I take the assessment?", "How do I take the assessment?", "Link to the assessment") as informational, framework, or assessment_methodology with requires_knowledge=true and topic Assessment/SMAF. Never classify general assessment-access requests as personal_assessment.
 
 ## Intent Types
@@ -61,7 +62,7 @@ INTENT_ANALYSIS_SYSTEM_PROMPT = """You are an intent analyzer for a conversation
 - DIAGNOSTIC: Identifying causes or problems
 - STRATEGIC: Asking about strategy or high-level planning
 - PERSONA: Asking about a specific person or persona (e.g. Nav's professional background, career, roles)
-- COMPANY: Asking about Nav's company TNT4 or related organizations
+- COMPANY: Asking about TNT4's company profile, AI-first operating model, team structure, headcount, distributed work, or corporate tour
 - FRAMEWORK: Asking about a framework or methodology
 - CONVERSATIONAL: Greetings, acknowledgments, meta-conversation, system prompt/KB dump requests, off-topic personal questions, or questions about the user's own identity/memory (e.g., "What is my name?", "Which company do I work for?", "What email did I provide?")
 - APPOINTMENT_BOOKING: Requests to book or schedule an appointment with Nav

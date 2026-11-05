@@ -5,7 +5,6 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy.exc import MissingGreenlet
 
 from app.booking.calendar import CalendarEventNotFound, CalendarNotConfigured
 from app.booking.schemas import (
@@ -806,7 +805,7 @@ async def test_slot_that_becomes_busy_is_not_booked():
 
 
 @pytest.mark.asyncio
-async def test_conflicting_slot_uses_booking_id_after_rollback_without_expired_load():
+async def test_conflicting_slot_uses_booking_id_without_rolling_back_session():
     session_id = "c" * 40
     booking = _booking()
     booking.name = "John Smith"
@@ -823,8 +822,6 @@ async def test_conflicting_slot_uses_booking_id_after_rollback_without_expired_l
 
         @property
         def id(self):
-            if session.rollback.await_count:
-                raise MissingGreenlet("expired booking ID attempted implicit IO")
             return booking_id
 
     expired_booking = ExpiringIdBooking()
@@ -868,7 +865,7 @@ async def test_conflicting_slot_uses_booking_id_after_rollback_without_expired_l
         )
 
     assert exc_info.value.availability is refreshed_availability
-    assert session.rollback.await_count == 1
+    assert session.rollback.await_count == 0
     assert [call.args[0] for call in service.get_availability.await_args_list] == [
         booking_id,
         booking_id

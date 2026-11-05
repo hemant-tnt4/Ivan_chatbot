@@ -307,7 +307,7 @@ class SlotReservationModel(Base):
     final Google Calendar event creation.
 
     DB-level concurrency protection: an EXCLUDE (GiST) constraint guarantees
-    that no two ACTIVE or CONFIRMED reservations ever overlap in time. A
+    that no two ACTIVE, PROCESSING, or CONFIRMED reservations ever overlap in time. A
     released/expired reservation (status not in the active statuses) never
     conflicts, which is how a released interval becomes bookable again.
     """
@@ -323,8 +323,8 @@ class SlotReservationModel(Base):
     end_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     timezone: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
-    # Wall-clock expiry for the reservation while status='active'. Released or
-    # confirmed reservations ignore this field.
+    # Wall-clock expiry for temporary active holds. Processing and confirmed
+    # reservations ignore this field.
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     calendar_event_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -336,17 +336,17 @@ class SlotReservationModel(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('active', 'confirmed', 'released', 'expired')",
+            "status IN ('active', 'processing', 'confirmed', 'released', 'expired')",
             name="chk_slot_reservations_status"
         ),
-        # DB-level guard against double bookings: no two active/confirmed
+        # DB-level guard against double bookings: no two active/processing/confirmed
         # reservations may overlap in time. Interval overlap uses a half-open
         # tstzrange so back-to-back slots are allowed but true overlaps are
         # rejected by PostgreSQL itself, not just application-level checks.
         ExcludeConstraint(
             (text("tstzrange(start_time, end_time, '[)')"), "&&"),
             name="excl_slot_reservations_no_overlap",
-            where=text("status IN ('active', 'confirmed')"),
+            where=text("status IN ('active', 'processing', 'confirmed')"),
         ),
         Index("ix_slot_reservations_status_expires", "status", "expires_at"),
         Index("ix_slot_reservations_booking_status", "booking_id", "status"),
