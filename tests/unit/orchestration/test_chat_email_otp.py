@@ -15,11 +15,12 @@ from app.orchestration.qa_orchestrator import ConversationQAOrchestrator
 from app.orchestration.schemas import QARequest, QAResponse, QAPipelineMetadata, QAStatus
 
 
-def _chat_state(question, booking, *, metadata=None):
+def _chat_state(question, booking, *, metadata=None, recent_messages=None):
     context = SimpleNamespace(
         conversation_id=str(booking.conversation_id),
         session_id="opaque-session",
         metadata=dict(metadata or {}),
+        recent_messages=list(recent_messages or []),
     )
     session = MagicMock()
     result = MagicMock()
@@ -126,6 +127,8 @@ async def test_chat_otp_errors_allow_safe_retry_or_resend(monkeypatch, code, mes
     assert message in response.answer.lower()
     assert response.metadata["appointment_booking"]["state"] == "email_verification_pending"
     assert "123456" not in orchestrator._persist_conversation.await_args.args[1]
+    if code == "code_expired":
+        assert response.answer == orchestrator.CHAT_OTP_EXPIRED_RESEND_CONFIRMATION
 
 
 @pytest.mark.asyncio
@@ -175,6 +178,148 @@ async def test_resend_uses_same_session_appointment_and_email(monkeypatch):
     service.send_for_appointment.assert_awaited_once_with(
         "opaque-session", booking.id, booking.email, resend=True
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer", ["Yes", "yeah!", "Sure", "OK", "go ahead", "please do", "yes please"]
+)
+async def test_affirmative_to_exact_expired_code_question_resends_for_bound_appointment(monkeypatch, answer):
+    booking = SimpleNamespace(
+        id=uuid.uuid4(), conversation_id=uuid.uuid4(), email="user@example.com", issue="AI strategy"
+    )
+    orchestrator, request, context, guest = _chat_state(
+        answer,
+        booking,
+        metadata={"email_verification_pending": True},
+        recent_messages=[SimpleNamespace(
+            role="assistant", content=ConversationQAOrchestrator.CHAT_OTP_EXPIRED_RESEND_CONFIRMATION
+        )],
+    )
+    service = MagicMock()
+    service.get_verification_for_appointment = AsyncMock(return_value=SimpleNamespace(
+        verified_at=None, expires_at=datetime.now(timezone.utc) - timedelta(seconds=1)
+    ))
+    service.send_for_appointment = AsyncMock()
+    monkeypatch.setattr("app.orchestration.qa_orchestrator.EmailOTPService", lambda _: service)
+
+    response = await orchestrator._handle_chat_email_otp(request, context, guest, QAPipelineMetadata())
+
+    assert "sent a new 6-digit code" in response.answer.lower()
+    service.get_verification_for_appointment.assert_awaited_once_with(
+        guest.session_id, booking.id, booking.email
+    )
+    service.send_for_appointment.assert_awaited_once_with(
+        guest.session_id, booking.id, booking.email, resend=True
+    )
+
+
+@pytest.mark.asyncio
+async def test_negative_to_exact_expired_code_question_declines_without_resending(monkeypatch):
+    booking = SimpleNamespace(
+        id=uuid.uuid4(), conversation_id=uuid.uuid4(), email="user@example.com", issue="AI strategy"
+    )
+    orchestrator, request, context, guest = _chat_state(
+        "No thanks",
+        booking,
+        metadata={"email_verification_pending": True},
+        recent_messages=[SimpleNamespace(
+            role="assistant", content=ConversationQAOrchestrator.CHAT_OTP_EXPIRED_RESEND_CONFIRMATION
+        )],
+    )
+    service = MagicMock()
+    service.get_verification_for_appointment = AsyncMock(return_value=SimpleNamespace(
+        verified_at=None, expires_at=datetime.now(timezone.utc) - timedelta(seconds=1)
+    ))
+    service.send_for_appointment = AsyncMock()
+    monkeypatch.setattr("app.orchestration.qa_orchestrator.EmailOTPService", lambda _: service)
+
+    response = await orchestrator._handle_chat_email_otp(request, context, guest, QAPipelineMetadata())
+
+    assert "won't send a new code" in response.answer.lower()
+    service.send_for_appointment.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_expired_code_confirmation_uses_same_guarded_handler_in_unary_and_streaming(monkeypatch, streaming):
+    booking = SimpleNamespace(
+        id=uuid.uuid4(), conversation_id=uuid.uuid4(), email="user@example.com", issue="AI strategy"
+    )
+    orchestrator, _, context, guest = _chat_state(
+        "Yes",
+        booking,
+        metadata={"email_verification_pending": True},
+        recent_messages=[SimpleNamespace(
+            role="assistant", content=ConversationQAOrchestrator.CHAT_OTP_EXPIRED_RESEND_CONFIRMATION
+        )],
+    )
+    service = MagicMock()
+    service.get_verification_for_appointment = AsyncMock(return_value=SimpleNamespace(
+        verified_at=None, expires_at=datetime.now(timezone.utc) - timedelta(seconds=1)
+    ))
+    service.send_for_appointment = AsyncMock()
+    monkeypatch.setattr("app.orchestration.qa_orchestrator.EmailOTPService", lambda _: service)
+    orchestrator.guest_session_service.resolve = AsyncMock(return_value=guest)
+    orchestrator._load_conversation_context = AsyncMock(return_value=context)
+
+    request = QARequest(
+        question="Yes", conversation_id=context.conversation_id, session_id=guest.session_id
+    )
+    if streaming:
+        events = [event async for event in orchestrator.answer_stream(request)]
+        answer = events[-1]["answer"]
+        assert events[0] == {"type": "token", "token": answer}
+    else:
+        response = await orchestrator.answer(request)
+        answer = response.answer
+
+    assert "sent a new 6-digit code" in answer.lower()
+    service.send_for_appointment.assert_awaited_once_with(
+        guest.session_id, booking.id, booking.email, resend=True
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "state", ["no_prompt", "wrong_role", "no_pending_marker", "unexpired", "verified", "missing_record"]
+)
+async def test_short_affirmative_does_not_resend_without_valid_expired_confirmation_state(monkeypatch, state):
+    booking = SimpleNamespace(
+        id=uuid.uuid4(), conversation_id=uuid.uuid4(), email="user@example.com", issue="AI strategy"
+    )
+    recent_messages = []
+    if state != "no_prompt":
+        recent_messages = [SimpleNamespace(
+            role="user" if state == "wrong_role" else "assistant",
+            content=ConversationQAOrchestrator.CHAT_OTP_EXPIRED_RESEND_CONFIRMATION,
+        )]
+    metadata = {"email_verification_pending": state != "no_pending_marker"}
+    orchestrator, request, context, guest = _chat_state(
+        "Yes", booking, metadata=metadata, recent_messages=recent_messages
+    )
+    expiry = (
+        datetime.now(timezone.utc) + timedelta(minutes=1)
+        if state == "unexpired"
+        else datetime.now(timezone.utc) - timedelta(seconds=1)
+    )
+    verification = None if state == "missing_record" else SimpleNamespace(
+        verified_at=datetime.now(timezone.utc) if state == "verified" else None,
+        expires_at=expiry,
+    )
+    service = MagicMock()
+    service.get_verification_for_appointment = AsyncMock(return_value=verification)
+    service.send_for_appointment = AsyncMock()
+    monkeypatch.setattr("app.orchestration.qa_orchestrator.EmailOTPService", lambda _: service)
+
+    response = await orchestrator._handle_chat_email_otp(request, context, guest, QAPipelineMetadata())
+
+    if state in {"no_prompt", "wrong_role"}:
+        # Existing pending-verification behavior still asks the user for the code.
+        assert "enter the 6-digit code" in response.answer.lower()
+    else:
+        assert response is None
+    service.send_for_appointment.assert_not_awaited()
 
 
 def test_exact_email_authorization_response_is_routed_even_if_legacy_state_is_generic():

@@ -138,6 +138,17 @@ class ConversationQAOrchestrator:
         r"(?:the\s+)?(?:email\s+)?(?:otp|verification\s+code|code)\b",
         re.IGNORECASE,
     )
+    CHAT_OTP_EXPIRED_RESEND_CONFIRMATION = (
+        "That verification code has expired. Would you like me to send a new verification code? Reply yes or no."
+    )
+    CHAT_OTP_RESEND_AFFIRMATIVE_PATTERN = re.compile(
+        r"(?:yes|yeah|yep|yup|sure|ok|okay|go ahead|please do|yes please|send it)[.!]?",
+        re.IGNORECASE,
+    )
+    CHAT_OTP_RESEND_NEGATIVE_PATTERN = re.compile(
+        r"(?:no|nope|no thanks|no thank you|not now|don't|do not)[.!]?",
+        re.IGNORECASE,
+    )
 
     _INFORMATIONAL_INQUIRY_PATTERN = re.compile(
         r"\b(?:"
@@ -1216,11 +1227,32 @@ class ConversationQAOrchestrator:
         explicit_otp_intent = bool(self.CHAT_OTP_INTENT_PATTERN.search(question))
         resend_requested = bool(self.CHAT_OTP_RESEND_PATTERN.search(question))
         metadata = dict(getattr(conversation_context, "metadata", None) or {})
+        latest_message = (getattr(conversation_context, "recent_messages", None) or [None])[-1]
+        latest_role = getattr(latest_message, "role", None)
+        latest_role = getattr(latest_role, "value", latest_role)
+        latest_content = (getattr(latest_message, "content", "") or "").strip()
+        expired_confirmation_context = (
+            latest_role == MessageRole.ASSISTANT.value
+            and latest_content == self.CHAT_OTP_EXPIRED_RESEND_CONFIRMATION
+        )
+        contextual_resend = bool(
+            expired_confirmation_context
+            and (
+                self.CHAT_OTP_RESEND_AFFIRMATIVE_PATTERN.fullmatch(question.strip())
+                or self.CHAT_OTP_RESEND_NEGATIVE_PATTERN.fullmatch(question.strip())
+            )
+        )
         availability_ack_while_verifying = bool(
             metadata.get("email_verification_pending")
             and AppointmentBookingService.is_availability_confirmation_message(question)
         )
-        if code is None and not explicit_otp_intent and not resend_requested and not availability_ack_while_verifying:
+        if (
+            code is None
+            and not explicit_otp_intent
+            and not resend_requested
+            and not availability_ack_while_verifying
+            and not contextual_resend
+        ):
             return None
 
         conversation_id = getattr(conversation_context, "conversation_id", None)
@@ -1250,6 +1282,44 @@ class ConversationQAOrchestrator:
                 verification = None
 
         is_pending_verification = bool(verification and verification.verified_at is None)
+        if contextual_resend:
+            now = datetime.now(timezone.utc)
+            expires_at = verification.expires_at if verification is not None else None
+            if (
+                not metadata.get("email_verification_pending")
+                or booking is None
+                or verification is None
+                or verification.verified_at is not None
+                or expires_at is None
+                or expires_at > now
+            ):
+                # A short affirmative/negative is meaningful only for the exact
+                # persisted expiry prompt and its still-bound, expired OTP.
+                return None
+            if self.CHAT_OTP_RESEND_NEGATIVE_PATTERN.fullmatch(question.strip()):
+                reply = "Okay, I won't send a new code. You can ask for one later if you change your mind."
+                return await self._persist_chat_otp_reply(
+                    conversation_id, "[email verification resend declined]", reply,
+                    conversation_context, metadata, pipeline_metadata, "email_verification_pending",
+                    booking_id=booking.id,
+                )
+            try:
+                await EmailOTPService(self.session).send_for_appointment(
+                    guest_session.session_id, booking.id, booking.email, resend=True
+                )
+            except EmailOTPError as exc:
+                reply = self._chat_otp_error_message(exc.code)
+            else:
+                reply = (
+                    f"I've sent a new 6-digit code to {booking.email}. Enter it here, "
+                    "or send a different email address if that one is wrong."
+                )
+                metadata["email_verification_pending"] = True
+            return await self._persist_chat_otp_reply(
+                conversation_id, "[email verification resend confirmed]", reply,
+                conversation_context, metadata, pipeline_metadata, "email_verification_pending",
+                booking_id=booking.id,
+            )
         # Older conversation metadata may still say verification is pending
         # after the persisted OTP record has been verified. In that case an
         # availability acknowledgment belongs to the booking workflow.
@@ -1369,7 +1439,7 @@ class ConversationQAOrchestrator:
         if code == "code_invalid":
             return "That verification code is incorrect. Please check the email and try again."
         if code == "code_expired":
-            return "That verification code has expired. Ask me to resend a code, then send the new six-digit code here."
+            return ConversationQAOrchestrator.CHAT_OTP_EXPIRED_RESEND_CONFIRMATION
         if code == "attempts_exceeded":
             return "Too many incorrect attempts were made. Please ask me to resend a verification code."
         if code == "resend_cooldown":

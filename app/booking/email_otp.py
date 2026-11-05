@@ -137,11 +137,12 @@ class EmailOTPService:
             if parsed_logo and parsed_logo.scheme == "https" and parsed_logo.netloc
             else ""
         )
+        # Updated fallback text color to white (#ffffff) to contrast with the new dark blue header
         logo_block = (
             f'<img src="{safe_logo_url}" width="116" height="24" alt="TNT4 | Ivan" '
             'style="display:block;width:116px;height:auto;max-width:100%;border:0">'
             if safe_logo_url
-            else '<span style="margin:0;color:#153c46;font-size:13px;line-height:20px;font-weight:bold;letter-spacing:1.4px">TNT4 <span style="color:#789196">|</span> IVAN</span>'
+            else '<span style="margin:0;color:#ffffff;font-size:13px;line-height:20px;font-weight:bold;letter-spacing:1.4px">TNT4 <span style="color:#789196">|</span> IVAN</span>'
         )
         link_block = ""
         instruction = "Please use the verification code below to verify your email address in chat:"
@@ -159,10 +160,14 @@ class EmailOTPService:
 <body style="margin:0;padding:0;background-color:#f1f3f3;font-family:Arial,Helvetica,sans-serif;color:#263336;-webkit-text-size-adjust:100%;">
 <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" style="background-color:#f1f3f3;border-collapse:collapse"><tr><td align="center" style="padding:32px 12px">
 <table role="presentation" class="email-shell" border="0" cellspacing="0" cellpadding="0" style="width:100%;max-width:560px;background-color:#ffffff;border-collapse:collapse">
-<tr><td height="5" style="height:5px;padding:0;background-color:#ffcc00;font-size:0;line-height:5px">&nbsp;</td></tr>
-<tr><td class="email-pad" style="padding:30px 40px 12px">
+<!-- Updated top bar to exact yellow hex: #FFDB1A -->
+<tr><td height="5" style="height:5px;padding:0;background-color:#FFDB1A;font-size:0;line-height:5px">&nbsp;</td></tr>
+<!-- Added isolated header row with exact blue background: #002157 -->
+<tr><td class="email-pad" style="background-color:#002157;padding:24px 40px;">
 <p style="margin:0">{logo_block}</p>
-<h1 class="mobile-heading" style="margin:24px 0 18px;color:#1d2c30;font-size:27px;line-height:34px;font-weight:700">Verify your email address</h1>
+</td></tr>
+<tr><td class="email-pad" style="padding:30px 40px 12px">
+<h1 class="mobile-heading" style="margin:0 0 18px;color:#1d2c30;font-size:27px;line-height:34px;font-weight:700">Verify your email address</h1>
 <p style="margin:0 0 14px;font-size:15px;line-height:24px;color:#435256">Hello,</p>
 <p style="margin:0 0 14px;font-size:15px;line-height:24px;color:#435256">You requested an appointment with Nav Thethi. {instruction}</p>
 </td></tr>
@@ -185,14 +190,14 @@ class EmailOTPService:
     async def send(self, session_id: str, raw_email: str, *, resend: bool = False) -> None:
         email = normalize_email(raw_email)
         booking, token_hash = await self._resolve_booking(session_id, email)
-        await self._send_for_booking(booking, token_hash, email)
+        await self._send_for_booking(booking, token_hash, email, resend=resend)
 
     async def send_for_appointment(
         self, session_id: str, booking_id: uuid.UUID, raw_email: str, *, resend: bool = False
     ) -> None:
         email = normalize_email(raw_email)
         booking, token_hash = await self._resolve_booking_by_id(session_id, booking_id, email)
-        await self._send_for_booking(booking, token_hash, email)
+        await self._send_for_booking(booking, token_hash, email, resend=resend)
 
     async def get_verification_for_appointment(
         self, session_id: str, booking_id: uuid.UUID, raw_email: str
@@ -210,7 +215,9 @@ class EmailOTPService:
             return None
         return row
 
-    async def _send_for_booking(self, booking: AppointmentModel, token_hash: str, email: str) -> None:
+    async def _send_for_booking(
+        self, booking: AppointmentModel, token_hash: str, email: str, *, resend: bool = False
+    ) -> None:
         row_result = await self.session.execute(
             select(EmailOTPVerificationModel).where(EmailOTPVerificationModel.booking_id == booking.id).with_for_update()
         )
@@ -218,6 +225,7 @@ class EmailOTPService:
         now = datetime.now(timezone.utc)
         if row and row.email != email:
             row.verified_at = None
+        # Explicit resend requests still obey the same cooldown as initial sends.
         if row and row.email == email and now - row.created_at < timedelta(seconds=self.config.EMAIL_OTP_RESEND_COOLDOWN):
             raise EmailOTPError("resend_cooldown", "Please wait before requesting another code.", 429)
         otp = f"{secrets.randbelow(10 ** self.config.EMAIL_OTP_LENGTH):0{self.config.EMAIL_OTP_LENGTH}d}"

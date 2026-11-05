@@ -97,6 +97,78 @@ async def test_appointment_bound_verification_resolves_exact_session_booking_and
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("resend", [False, True])
+async def test_send_for_appointment_preserves_cooldown_even_for_resend(resend):
+    now = datetime.now(timezone.utc)
+    row = SimpleNamespace(
+        email="user@example.com", created_at=now - timedelta(seconds=10),
+        verified_at=None, otp_hash="existing-hash", otp_salt="a" * 32,
+    )
+    db = AsyncMock()
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = row
+    db.execute.return_value = result
+    config = Settings(
+        _env_file=None,
+        BREVO_API_KEY="test-key",
+        EMAIL_FROM_ADDRESS="ivan@example.com",
+        EMAIL_OTP_RESEND_COOLDOWN=60,
+    )
+    provider = MagicMock()
+    provider.send_transactional_email = AsyncMock()
+    svc = EmailOTPService(db, provider=provider, config=config)
+    booking = SimpleNamespace(id=uuid.uuid4())
+    svc._resolve_booking_by_id = AsyncMock(return_value=(booking, "session-hash"))
+
+    with pytest.raises(EmailOTPError, match="wait") as error:
+        await svc.send_for_appointment("opaque-session", booking.id, "user@example.com", resend=resend)
+
+    assert error.value.code == "resend_cooldown"
+    provider.send_transactional_email.assert_not_awaited()
+    db.flush.assert_not_awaited()
+    db.commit.assert_not_awaited()
+    assert row.otp_hash == "existing-hash"
+
+
+@pytest.mark.asyncio
+async def test_expired_appointment_code_can_be_rotated_after_cooldown():
+    now = datetime.now(timezone.utc)
+    old_hash = _hash_otp("004281", "a" * 32)
+    row = SimpleNamespace(
+        email="user@example.com", created_at=now - timedelta(minutes=2),
+        verified_at=None, otp_hash=old_hash, otp_salt="a" * 32,
+        expires_at=now - timedelta(seconds=1), attempts=4, session_hash="old-session",
+    )
+    db = AsyncMock()
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = row
+    db.execute.return_value = result
+    config = Settings(
+        _env_file=None,
+        BREVO_API_KEY="test-key",
+        EMAIL_FROM_ADDRESS="ivan@example.com",
+        EMAIL_OTP_RESEND_COOLDOWN=60,
+    )
+    provider = MagicMock()
+    provider.send_transactional_email = AsyncMock(return_value=True)
+    svc = EmailOTPService(db, provider=provider, config=config)
+    booking = SimpleNamespace(id=uuid.uuid4())
+    svc._resolve_booking_by_id = AsyncMock(return_value=(booking, "session-hash"))
+
+    await svc.send_for_appointment("opaque-session", booking.id, "user@example.com", resend=True)
+
+    assert row.otp_hash != old_hash
+    assert row.session_hash == "session-hash"
+    assert row.attempts == 0
+    assert row.verified_at is None
+    assert row.expires_at > datetime.now(timezone.utc)
+    assert row.created_at > now
+    provider.send_transactional_email.assert_awaited_once()
+    db.flush.assert_awaited_once()
+    db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("changes, error", [
     ({"expires_at": datetime.now(timezone.utc) - timedelta(seconds=1)}, "expired"),
     ({"attempts": 5}, "Too many"),
