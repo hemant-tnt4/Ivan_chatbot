@@ -13,6 +13,7 @@ let conversationId = null;
 let sessionId = null;
 let isRequestPending = false;
 let bookingInactivityTimer = null;
+const BOOKING_INACTIVITY_TIMEOUT_MS = 90_000;
 // Keep verification codes out of the streaming URL query string. This changes
 // transport only; the backend still decides whether a chat message is an OTP.
 const SIX_DIGIT_CODE_PATTERN = /\b\d{6}\b/;
@@ -454,7 +455,7 @@ function handleBookingInactivityTimer(eventOrData) {
     if (isAskingDetails) {
         bookingInactivityTimer = setTimeout(() => {
             triggerInactivityTimeout();
-        }, 35000);
+        }, BOOKING_INACTIVITY_TIMEOUT_MS);
     }
 }
 

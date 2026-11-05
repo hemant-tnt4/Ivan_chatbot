@@ -1,9 +1,9 @@
 """Tests covering Appointment Booking Rules 19, 20, and 21.
 
-Rule 19: Inactivity Timer (35s) -> 3 slots:
+Rule 19: Inactivity Timer (90s) -> 3 slots:
   - 1 slot within next 5 business days (30 min duration).
   - 2 slots after 15 days (45 min duration each, <= 3 business days apart).
-Rule 20: Responsive User (<= 35s) -> 4 slots:
+Rule 20: Responsive User (within 90s) -> 4 slots:
   - All after 15 days, 45 min duration each, 1 per day across 4 distinct days.
 Rule 21: Post-slot selection verification:
   - Email verification is triggered AFTER slot selection.
@@ -144,7 +144,7 @@ def _configure_session(session, booking, *, session_id="test-sess", email_verifi
 
 
 # ---------------------------------------------------------------------------
-# Rule 19: Inactivity Timer (35s) Tests
+# Rule 19: Inactivity Timer (90s) Tests
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
@@ -210,7 +210,7 @@ async def test_rule_19_inactivity_timeout_chat_trigger():
 
 
 # ---------------------------------------------------------------------------
-# Rule 20: Responsive User (<= 35s) Tests
+# Rule 20: Responsive User (within 90s) Tests
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio

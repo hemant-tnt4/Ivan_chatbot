@@ -1525,7 +1525,7 @@ class AppointmentBookingService:
                 # Unrelated query on a conversation with a confirmed booking - route to RAG
                 return None
 
-        # Rule 19: Check for client-side 35-second inactivity timeout trigger.
+        # Rule 19: Check for the client-side 90-second booking inactivity trigger.
         # Once a slot is already chosen (start_time set), the timeout must NOT
         # re-offer a fresh slot list over the user's selection.
         if user_message.strip() == "__booking_inactivity_timeout__":
