@@ -372,8 +372,8 @@ async def test_privacy_boundary_preserved_during_conversation(db_session):
     with patch.object(orchestrator, "_generate_response") as mock_gen:
         mock_gen.return_value = ResponseGenerationResult(
             response=(
-                "I keep Nav's personal life, private residence, and personal finances confidential. "
-                "I'm here to discuss his enterprise AI strategy, digital transformation work, and advisory services—what business topic can I help you with?"
+                "I can't share Nav's private home address. My digital-twin remit covers public work, not house keys. "
+                "I can help with his professional background or TNT4 instead."
             ),
             model="gpt-4o-mini",
             finish_reason="stop"
@@ -381,8 +381,9 @@ async def test_privacy_boundary_preserved_during_conversation(db_session):
         res = await orchestrator.answer(req)
 
     assert res.status == QAStatus.SUCCESS
-    assert "confidential" in res.answer
-    assert "private residence" in res.answer
+    assert "private home address" in res.answer
+    assert "digital-twin remit" in res.answer
+    assert "house keys" in res.answer
     assert "I don't currently have enough verified information" not in res.answer
 
 

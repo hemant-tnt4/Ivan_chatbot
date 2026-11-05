@@ -38,6 +38,12 @@ from app.db.repositories.documents import DocumentRepository
 from app.intelligence.intent_analyzer import IntentAnalysisInput, IntentAnalyzer
 from app.intelligence.kb_router import KBRouter
 from app.intelligence.lead_intent import LeadIntentClassifier
+from app.intelligence.privacy_context import (
+    ContextSensitivity,
+    classify_privacy_context,
+    is_nav_health_statement,
+    is_privacy_request_form,
+)
 from app.intelligence.schemas import IntentResult, IntentType, LeadIntentState
 from app.intelligence.task_policy import TaskExecutionPolicy
 from app.retrieval.entity_matching import resolve_coreference
@@ -235,7 +241,11 @@ class ConversationQAOrchestrator:
         r")",
         re.IGNORECASE
     )
-
+    _NAV_MEDICAL_PRIVACY_PATTERN = re.compile(
+        r"\b(?:seriously\s+ill|hospitali[sz]ed|medical\s+condition|health\s+condition|"
+        r"nav(?:'s|s)?\s+(?:health|medical\s+condition)|what\s+happened\s+to\s+(?:nav|him))\b",
+        re.IGNORECASE,
+    )
     # ---------------------------------------------------------------------------
     # Deterministic meta-query interceptor (production-grade guardrail)
     # Catches questions asking about Ivan's system prompt, guardrails, rules,
@@ -299,7 +309,7 @@ class ConversationQAOrchestrator:
     @classmethod
     def _is_personal_privacy_query(cls, question: str) -> bool:
         """Check if question is asking for private personal/financial information about Nav."""
-        return bool(
+        return is_privacy_request_form(question) and bool(
             cls._NAV_RESIDENCE_PRIVACY_PATTERN.search(question)
             or cls._NAV_FINANCIAL_PRIVACY_PATTERN.search(question)
             or cls._NAV_OTHER_PERSONAL_PRIVACY_PATTERN.search(question)
@@ -307,29 +317,95 @@ class ConversationQAOrchestrator:
 
     @classmethod
     def _get_privacy_category(cls, question: str) -> str:
-        """Determine whether the privacy query is about residence, finances, or personal life."""
+        """Determine the privacy category for residence, finances, health, or personal life."""
         if cls._NAV_RESIDENCE_PRIVACY_PATTERN.search(question):
             return "residence"
         if cls._NAV_FINANCIAL_PRIVACY_PATTERN.search(question):
             return "financial"
+        if cls._NAV_MEDICAL_PRIVACY_PATTERN.search(question):
+            return "medical"
         return "personal"
 
     @classmethod
-    def _get_privacy_response(cls, category: str) -> str:
-        """Get the natural privacy response appropriate to the question category."""
+    def _classify_privacy_context(cls, question, conversation_context=None, intent_result=None):
+        recent_messages = getattr(conversation_context, "recent_messages", None) if conversation_context else None
+        classification = classify_privacy_context(
+            message=question or "",
+            recent_messages=recent_messages,
+            intent_result=intent_result,
+            explicit_private_request=cls._is_personal_privacy_query(question or ""),
+        )
+        if intent_result is not None:
+            intent_result.privacy_intent = classification.privacy_intent.value
+            intent_result.context_sensitivity = classification.context_sensitivity.value
+            metadata = getattr(intent_result, "metadata", None)
+            if isinstance(metadata, dict):
+                metadata["privacy_intent"] = classification.privacy_intent.value
+                metadata["context_sensitivity"] = classification.context_sensitivity.value
+        return classification
+
+    @classmethod
+    def _get_sensitive_health_acknowledgement(cls, question, conversation_context=None, intent_result=None):
+        """Return a brief, non-speculative acknowledgement for a health statement about Nav."""
+        classification = cls._classify_privacy_context(question, conversation_context, intent_result)
+        if (
+            classification.privacy_intent.value != "no_privacy_request"
+            or classification.context_sensitivity.value != ContextSensitivity.SENSITIVE.value
+            or not is_nav_health_statement(
+                question,
+                getattr(conversation_context, "recent_messages", None) if conversation_context else None,
+            )
+        ):
+            return None
+
+        if re.search(r"\bhospitali[sz]ed|\bhospital\b", question or "", re.IGNORECASE):
+            return "I'm sorry to hear that. I hope Nav is doing okay."
+        return "I'm sorry to hear that. I hope Nav feels better soon."
+
+    @classmethod
+    def _get_privacy_response(
+        cls,
+        category: str,
+        question: str = "",
+        context_sensitivity: Optional[str] = None,
+    ) -> str:
+        """Return a privacy-preserving response, using wit only when context is ordinary."""
+        if context_sensitivity is None:
+            context_sensitivity = classify_privacy_context(
+                message=question or "",
+                explicit_private_request=True,
+            ).context_sensitivity.value
+
+        if context_sensitivity != ContextSensitivity.ORDINARY.value:
+            if category == "residence":
+                return (
+                    "I can't share Nav's private home address. I can help with his public professional information or contact details."
+                )
+            if category == "financial":
+                return (
+                    "I can't provide Nav's private financial details. I can help with his public professional background or TNT4's business information."
+                )
+            if category == "medical":
+                return (
+                    "I can't confirm or share private information about Nav's health. I can help with his public professional work or TNT4 instead."
+                )
+            return (
+                "I can't confirm or share private details about Nav's personal life. I can help with his public professional work or TNT4 instead."
+            )
+
         if category == "residence":
             return (
-                "I can help you find Nav's public professional information or contact details, "
-                "but I can't share his private home address."
+                "I can't share Nav's private home address. My digital-twin remit covers public work, not house keys. "
+                "I can help with his professional background or TNT4 instead."
             )
         elif category == "financial":
             return (
-                "I can help with Nav's public professional background and business information, "
-                "but I can't provide his private financial details."
+                "I can't provide Nav's private financial details. I'm the digital twin for his business work, not his personal balance sheet. "
+                "I can help with TNT4's public work instead."
             )
         return (
             "I keep Nav's personal life, private residence, and personal finances confidential. "
-            "I'm here to discuss his enterprise AI strategy, digital transformation work, and advisory services. What business topic can I help you with?"
+            "I'm his digital twin for public work, not his family scrapbook. I can help with Nav's professional work at TNT4 instead."
         )
 
     @staticmethod
@@ -2904,6 +2980,7 @@ class ConversationQAOrchestrator:
                         conversation_context,
                         available_knowledge_bases
                     )
+                    self._classify_privacy_context(info_query, conversation_context, info_intent_result)
                     if info_intent_result.intent_type == IntentType.APPOINTMENT_BOOKING:
                         info_intent_result.intent_type = IntentType.INFORMATIONAL
                         info_intent_result.requires_knowledge = True
@@ -3010,6 +3087,7 @@ class ConversationQAOrchestrator:
                 conversation_context,
                 available_knowledge_bases
             )
+            self._classify_privacy_context(request.question, conversation_context, intent_result)
             pipeline_metadata.intent_type = intent_result.intent_type.value
 
             # Handle sensitive, crisis, or safety-related queries with immediate supportive response
@@ -5389,6 +5467,7 @@ class ConversationQAOrchestrator:
                         conversation_context,
                         available_knowledge_bases
                     )
+                    self._classify_privacy_context(info_query, conversation_context, info_intent_result)
                     if info_intent_result.intent_type == IntentType.APPOINTMENT_BOOKING:
                         info_intent_result.intent_type = IntentType.INFORMATIONAL
                         info_intent_result.requires_knowledge = True
@@ -5501,6 +5580,7 @@ class ConversationQAOrchestrator:
                 conversation_context,
                 available_knowledge_bases
             )
+            self._classify_privacy_context(request.question, conversation_context, intent_result)
             pipeline_metadata.intent_type = intent_result.intent_type.value
 
             if intent_result.metadata.get("sensitive"):
@@ -6009,7 +6089,12 @@ class ConversationQAOrchestrator:
             # Check privacy guardrails first
             if self._is_personal_privacy_query(request.question):
                 category = self._get_privacy_category(request.question)
-                privacy_ans = self._get_privacy_response(category)
+                privacy_context = self._classify_privacy_context(request.question, conversation_context)
+                privacy_ans = self._get_privacy_response(
+                    category,
+                    request.question,
+                    privacy_context.context_sensitivity.value,
+                )
                 yield {"type": "token", "token": privacy_ans}
                 conv_metadata["unresolved_topic_state"] = {}
                 await self._persist_conversation(
@@ -6154,10 +6239,37 @@ class ConversationQAOrchestrator:
                         f"answer_stream: Critical validation failure intercepted before emission for request_id={request_id}. "
                         f"Violations: {getattr(val_res, 'violations', [])}"
                     )
+                    sensitive_health_ack = self._get_sensitive_health_acknowledgement(
+                        request.question, conversation_context, intent_result
+                    )
+                    privacy_context = self._classify_privacy_context(request.question, conversation_context, intent_result)
                     if any(v.code in ("CREDENTIAL_LEAK", "INTERNAL_KEY_EXPOSURE") for v in getattr(val_res, "violations", [])):
                         full_response = (
                             "I cannot disclose private system credentials or internal keys. "
                             "Feel free to ask about Nav Thethi's advisory frameworks, enterprise AI strategy, or digital transformation."
+                        )
+                    elif privacy_context.privacy_intent.value == "private_information_request":
+                        # Direct medical/privacy refusals must keep their deterministic
+                        # privacy response over validation failure (parity with
+                        # _build_final_qa_response).
+                        category = (getattr(intent_result, "metadata", {}) or {}).get("privacy_category")
+                        category = category or self._get_privacy_category(request.question)
+                        full_response = self._get_privacy_response(
+                            category,
+                            request.question,
+                            privacy_context.context_sensitivity.value,
+                        )
+                        logger.info(
+                            f"answer_stream: deterministic privacy refusal preserved over validation failure for request_id={request_id}"
+                        )
+                    elif sensitive_health_ack:
+                        # A recognized sensitive health statement must keep its
+                        # deterministic empathetic acknowledgement; it cannot
+                        # be replaced by the generic insufficient-information
+                        # fallback (parity with _build_final_qa_response).
+                        full_response = sensitive_health_ack
+                        logger.info(
+                            f"answer_stream: deterministic sensitive-health acknowledgement preserved over validation failure for request_id={request_id}"
                         )
                     else:
                         full_response = (
@@ -6883,25 +6995,27 @@ class ConversationQAOrchestrator:
         validation_feedback: Optional[str] = None
     ):
         """Generate response using Phase 8 ResponseGenerator."""
-        if intent_result and (
-            intent_result.metadata.get("personal_privacy")
-            or intent_result.metadata.get("classification") == "personal_privacy_boundary"
-        ):
-            category = intent_result.metadata.get("privacy_category")
+        privacy_context = self._classify_privacy_context(question, conversation_context, intent_result)
+        if privacy_context.privacy_intent.value == "private_information_request":
+            metadata = getattr(intent_result, "metadata", {}) or {}
+            category = metadata.get("privacy_category")
             if not category:
                 category = self._get_privacy_category(question)
             return ResponseGenerationResult(
-                response=self._get_privacy_response(category),
+                response=self._get_privacy_response(category, question, privacy_context.context_sensitivity.value),
                 model="deterministic-guardrail",
                 finish_reason="stop"
             )
 
-        if self._is_personal_privacy_query(question):
-            category = self._get_privacy_category(question)
+        sensitive_health_ack = self._get_sensitive_health_acknowledgement(
+            question, conversation_context, intent_result
+        )
+        if sensitive_health_ack:
+            logger.info("Response generation: deterministic sensitive-health acknowledgement branch selected")
             return ResponseGenerationResult(
-                response=self._get_privacy_response(category),
-                model="deterministic-guardrail",
-                finish_reason="stop"
+                response=sensitive_health_ack,
+                model="deterministic-sensitive-acknowledgement",
+                finish_reason="stop",
             )
 
         # Check universal no-task-execution policy
@@ -7097,15 +7211,14 @@ class ConversationQAOrchestrator:
             status = QAStatus.VALIDATION_FAILED
             is_privacy = False
             category = None
-            if intent_result and (
-                intent_result.metadata.get("personal_privacy")
-                or intent_result.metadata.get("classification") == "personal_privacy_boundary"
-            ):
+            privacy_context = self._classify_privacy_context(question, conversation_context, intent_result)
+            if privacy_context.privacy_intent.value == "private_information_request":
                 is_privacy = True
-                category = intent_result.metadata.get("privacy_category")
-            elif question and self._is_personal_privacy_query(question):
-                is_privacy = True
-                category = self._get_privacy_category(question)
+                category = (getattr(intent_result, "metadata", {}) or {}).get("privacy_category")
+                category = category or self._get_privacy_category(question)
+            sensitive_health_ack = self._get_sensitive_health_acknowledgement(
+                question, conversation_context, intent_result
+            )
 
             has_leak = any(
                 v.code in ("REASONING_DISCLOSURE", "PROMPT_DISCLOSURE", "CREDENTIAL_DISCLOSURE")
@@ -7115,7 +7228,16 @@ class ConversationQAOrchestrator:
                 if answer and not has_leak and any(kw in answer.lower() for kw in ("home address", "financial details", "private residence", "confidential")):
                     final_answer = answer
                 else:
-                    final_answer = self._get_privacy_response(category or "personal")
+                    final_answer = self._get_privacy_response(
+                        category or "personal",
+                        question,
+                        privacy_context.context_sensitivity.value,
+                    )
+            elif sensitive_health_ack:
+                final_answer = sensitive_health_ack
+                logger.info(
+                    "QA response: deterministic sensitive-health acknowledgement preserved over validation failure"
+                )
             elif is_objection:
                 context_text = ""
                 if conversation_context and getattr(conversation_context, "recent_messages", None):

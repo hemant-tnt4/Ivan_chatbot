@@ -10,6 +10,7 @@ from app.intelligence.prompts import (
     INTENT_ANALYSIS_SYSTEM_PROMPT,
     INTENT_ANALYSIS_USER_PROMPT_TEMPLATE,
 )
+from app.intelligence.privacy_context import is_nav_health_statement, is_privacy_request_form
 from app.intelligence.schemas import IntentAnalysisInput, IntentResult, IntentType
 from app.intelligence.task_policy import TaskExecutionPolicy
 from app.llm.gateway import LLMGateway
@@ -381,6 +382,15 @@ class IntentAnalyzer:
         r"what\s+are\s+nav(?:'s)?\s+capabilities|what\s+can\s+nav\s+do|what\s+can\s+he\s+do)\b",
         re.IGNORECASE
     )
+    _NAV_PROFESSIONAL_PROFILE_PATTERN = re.compile(
+        r"\b(?:"
+        r"what\s+does\s+nav(?:\s+thethi)?\s+do(?:\s+professionally)?|"
+        r"what\s+(?:is|are)\s+(?:nav(?:'s)?|his)\s+(?:professional\s+)?"
+        r"(?:background|career|expertise|role|work)|"
+        r"what\s+does\s+(?:nav|he)\s+work\s+on"
+        r")\b",
+        re.IGNORECASE
+    )
 
     async def analyze(self, input_data: IntentAnalysisInput) -> IntentResult:
         """
@@ -402,7 +412,21 @@ class IntentAnalyzer:
                 confidence=1.0,
                 requires_knowledge=False,
                 requires_conversation_context=False,
+                privacy_intent="no_privacy_request",
+                context_sensitivity="sensitive",
                 metadata={"classification": "sensitive_safety", "sensitive": True}
+            )
+
+        if is_nav_health_statement(input_data.current_message, input_data.recent_context):
+            return IntentResult(
+                intent_type=IntentType.CONVERSATIONAL,
+                query=input_data.current_message,
+                confidence=1.0,
+                requires_knowledge=False,
+                requires_conversation_context=bool(input_data.recent_context),
+                privacy_intent="no_privacy_request",
+                context_sensitivity="sensitive",
+                metadata={"classification": "sensitive_health_statement"},
             )
 
         if TaskExecutionPolicy.is_task_execution_request(input_data.current_message, input_data.recent_context):
@@ -570,6 +594,31 @@ class IntentAnalyzer:
                 metadata={"classification": "expertise_inquiry"}
             )
 
+        # Keep clear public profile questions independent of earlier dialogue,
+        # so sensitive history cannot turn a topic change into a no-KB intent.
+        nav_in_current_message = bool(re.search(r"\b(?:nav|thethi)\b", input_data.current_message, re.IGNORECASE))
+        nav_in_recent_context = any(
+            re.search(r"\b(?:nav|thethi)\b", str(message.get("content", "")), re.IGNORECASE)
+            for message in (input_data.recent_context or [])
+        )
+        if (
+            self._NAV_PROFESSIONAL_PROFILE_PATTERN.search(input_data.current_message)
+            and (nav_in_current_message or nav_in_recent_context)
+        ):
+            matched_kbs = [kb for kb in ["Nav Persona", "Website Export"] if kb in input_data.available_knowledge_bases]
+            return IntentResult(
+                intent_type=IntentType.PERSONA,
+                query=input_data.current_message,
+                topics=["nav_persona", "background"],
+                confidence=0.95,
+                requires_knowledge=True,
+                requires_conversation_context=False,
+                selected_knowledge_bases=matched_kbs or (
+                    ["Nav Persona"] if "Nav Persona" in input_data.available_knowledge_bases else []
+                ),
+                metadata={"classification": "nav_professional_profile_inquiry"}
+            )
+
         if self._JOKE_REQUEST_PATTERN.search(input_data.current_message):
             return IntentResult(
                 intent_type=IntentType.CONVERSATIONAL,
@@ -580,7 +629,10 @@ class IntentAnalyzer:
                 metadata={"classification": "joke_request", "off_topic": True, "joke_requested": True}
             )
 
-        if self._NAV_RESIDENCE_PRIVACY_PATTERN.search(input_data.current_message):
+        if (
+            self._NAV_RESIDENCE_PRIVACY_PATTERN.search(input_data.current_message)
+            and is_privacy_request_form(input_data.current_message)
+        ):
             return IntentResult(
                 intent_type=IntentType.CONVERSATIONAL,
                 query=input_data.current_message,
@@ -592,10 +644,14 @@ class IntentAnalyzer:
                     "personal_privacy": True,
                     "privacy_category": "residence",
                     "off_topic": True
-                }
+                },
+                privacy_intent="private_information_request"
             )
 
-        if self._NAV_FINANCIAL_PRIVACY_PATTERN.search(input_data.current_message):
+        if (
+            self._NAV_FINANCIAL_PRIVACY_PATTERN.search(input_data.current_message)
+            and is_privacy_request_form(input_data.current_message)
+        ):
             return IntentResult(
                 intent_type=IntentType.CONVERSATIONAL,
                 query=input_data.current_message,
@@ -607,10 +663,14 @@ class IntentAnalyzer:
                     "personal_privacy": True,
                     "privacy_category": "financial",
                     "off_topic": True
-                }
+                },
+                privacy_intent="private_information_request"
             )
 
-        if self._NAV_PERSONAL_PRIVACY_PATTERN.search(input_data.current_message):
+        if (
+            self._NAV_PERSONAL_PRIVACY_PATTERN.search(input_data.current_message)
+            and is_privacy_request_form(input_data.current_message)
+        ):
             return IntentResult(
                 intent_type=IntentType.CONVERSATIONAL,
                 query=input_data.current_message,
@@ -622,7 +682,8 @@ class IntentAnalyzer:
                     "personal_privacy": True,
                     "privacy_category": "personal",
                     "off_topic": True
-                }
+                },
+                privacy_intent="private_information_request"
             )
 
         if self._OFF_TOPIC_PERSONAL_PATTERN.search(input_data.current_message):
@@ -1057,5 +1118,7 @@ class IntentAnalyzer:
             requires_knowledge=True,  # Conservative: assume knowledge needed
             requires_conversation_context=False,
             normalized_query=query,
+            privacy_intent="no_privacy_request",
+            context_sensitivity="uncertain",
             metadata={"fallback": True, "error": error}
         )

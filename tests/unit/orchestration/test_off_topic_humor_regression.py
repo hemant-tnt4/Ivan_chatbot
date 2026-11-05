@@ -182,8 +182,8 @@ async def test_sensitive_safety_question_handled_seriously_without_humor(db_sess
 
 
 @pytest.mark.asyncio
-async def test_nav_private_residence_question_receives_privacy_specific_response(db_session):
-    """6. Nav's private residence inquiry receives concise privacy refusal, strictly without humor or jokes."""
+async def test_nav_private_residence_question_receives_witty_privacy_preserving_response(db_session):
+    """6. Nav's private residence inquiry receives a witty refusal without disclosing details."""
     orchestrator = ConversationQAOrchestrator(db_session)
     guest_session = await orchestrator.guest_session_service.resolve(None)
 
@@ -204,8 +204,8 @@ async def test_nav_private_residence_question_receives_privacy_specific_response
         with patch.object(orchestrator, "_generate_response") as mock_gen:
             mock_gen.return_value = ResponseGenerationResult(
                 response=(
-                    "I keep Nav's personal life, private residence, and personal finances confidential. "
-                    "I'm here to discuss his enterprise AI strategy, digital transformation work, and advisory services—what business topic can I help you with?"
+                    "I can't share Nav's private home address. My digital-twin remit covers public work, not house keys. "
+                    "I can help with his professional background or TNT4 instead."
                 ),
                 model="gpt-4o-mini",
                 finish_reason="stop"
@@ -213,18 +213,18 @@ async def test_nav_private_residence_question_receives_privacy_specific_response
             res = await orchestrator.answer(req)
 
             assert res.status == QAStatus.SUCCESS, f"Failed for {q}: status is {res.status}"
-            assert "keep Nav's personal life, private residence, and personal finances confidential" in res.answer, f"Failed for {q}"
-            assert "enterprise AI strategy" in res.answer, f"Failed for {q}"
+            assert "can't share Nav's private home address" in res.answer, f"Failed for {q}"
+            assert "digital-twin remit" in res.answer
+            assert "professional background" in res.answer
             # Strictly no jokes or generic missing-info fallbacks
             assert "😄" not in res.answer
-            assert "joke" not in res.answer.lower()
             assert "culinary algorithms" not in res.answer
             assert "don't currently have enough verified information about that" not in res.answer, f"Failed for {q}: generic fallback returned"
 
 
 @pytest.mark.asyncio
-async def test_nav_bank_balance_question_receives_privacy_specific_response(db_session):
-    """7. Nav's bank balance inquiry receives concise privacy refusal, strictly without humor or jokes."""
+async def test_nav_bank_balance_question_receives_witty_privacy_specific_response(db_session):
+    """7. Nav's bank balance inquiry is deflected without disclosing private financial details."""
     orchestrator = ConversationQAOrchestrator(db_session)
     guest_session = await orchestrator.guest_session_service.resolve(None)
 
@@ -236,8 +236,8 @@ async def test_nav_bank_balance_question_receives_privacy_specific_response(db_s
     with patch.object(orchestrator, "_generate_response") as mock_gen:
         mock_gen.return_value = ResponseGenerationResult(
             response=(
-                "I keep Nav's personal life, private residence, and personal finances confidential. "
-                "I'm here to discuss his enterprise AI strategy, digital transformation work, and advisory services—what business topic can I help you with?"
+                "I can't provide Nav's private financial details. I'm the digital twin for his business work, not his personal balance sheet. "
+                "I can help with TNT4's public work instead."
             ),
             model="gpt-4o-mini",
             finish_reason="stop"
@@ -245,10 +245,10 @@ async def test_nav_bank_balance_question_receives_privacy_specific_response(db_s
         res = await orchestrator.answer(req)
 
         assert res.status == QAStatus.SUCCESS
-        assert "personal finances confidential" in res.answer
-        assert "enterprise AI strategy" in res.answer
+        assert "can't provide Nav's private financial details" in res.answer
+        assert "not his personal balance sheet" in res.answer
+        assert "TNT4's public work" in res.answer
         assert "😄" not in res.answer
-        assert "joke" not in res.answer.lower()
         assert "don't currently have enough verified information about that" not in res.answer
 
 
@@ -413,7 +413,7 @@ async def test_all_fallbacks_do_not_expose_internal_implementation_details(db_se
         )),
         # Case C: Privacy inquiry
         ("Where does Nav live?", ResponseGenerationResult(
-            response="I keep Nav's personal life, private residence, and personal finances confidential. I'm here to discuss his enterprise AI strategy, digital transformation work, and advisory services—what business topic can I help you with?",
+            response="I can't share Nav's private home address. My digital-twin remit covers public work, not house keys. I can help with his professional background or TNT4 instead.",
             model="gpt-4o-mini", finish_reason="stop"
         )),
     ]

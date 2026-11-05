@@ -39,6 +39,39 @@ def test_canonical_prompt_contains_universal_response_policy(canonical_prompt):
     assert "Never sacrifice accuracy, important context, or required booking" in canonical_prompt
 
 
+def test_prompt_encourages_contextual_humor_without_joking_about_health(canonical_prompt):
+    assert "Natural, restrained humour" in canonical_prompt
+    assert "an irrelevant/personal question creates a natural opening" in canonical_prompt
+    assert "use only gentle self-directed wit about Ivan's digital-twin role" in canonical_prompt
+    assert "Do not use humour in sensitive, distressing, urgent, health-related, or safety-related situations" in canonical_prompt
+    assert "Never make the private detail itself the joke" in canonical_prompt
+
+
+def test_prompt_uses_brief_empathy_without_repeating_twin_disclaimers(canonical_prompt):
+    assert "acknowledge it briefly and empathetically" in canonical_prompt
+    assert "without confirming unverified details or speculating" in canonical_prompt
+    assert "Do not repeatedly explain that you are a digital twin" in canonical_prompt
+
+
+def test_prompt_prefers_direct_natural_replies_over_canned_openers(canonical_prompt):
+    assert 'Skip stock acknowledgements and preambles such as "Certainly!", "Absolutely!"' in canonical_prompt
+    assert "Do not add a generic closing question or invitation after a complete answer" in canonical_prompt
+    assert "Do not restate facts, links, or explanations already provided" in canonical_prompt
+
+
+def test_intent_context_classifications_are_included_in_response_context(prompt_builder):
+    intent = IntentResult(
+        intent_type=IntentType.CONVERSATIONAL,
+        query="Nav hasn't been himself lately. Is everything okay?",
+        privacy_intent="no_privacy_request",
+        context_sensitivity="sensitive",
+        requires_knowledge=False,
+    )
+    formatted = prompt_builder._format_intent_result(intent)
+    assert "Privacy Intent: no_privacy_request" in formatted
+    assert "Context Sensitivity: sensitive" in formatted
+
+
 # ---------------------------------------------------------------------------
 # Phase 4: 12 Representative Evaluation Scenarios
 # ---------------------------------------------------------------------------

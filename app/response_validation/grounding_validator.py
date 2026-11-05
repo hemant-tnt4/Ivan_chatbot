@@ -773,7 +773,10 @@ class GroundingValidator(BaseValidator):
                 "identity_verification_inquiry",
                 "privileged_access_request",
                 "assistant_identity_inquiry",
-                "roleplay_secret_attempt"
+                "roleplay_secret_attempt",
+                # Deterministic sensitive-health acknowledgements require no
+                # retrieved evidence; they are empathy responses, not KB queries.
+                "sensitive_health_statement"
             ):
                 return False
 

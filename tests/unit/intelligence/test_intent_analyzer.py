@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from app.intelligence.intent_analyzer import IntentAnalyzer
+from app.intelligence.kb_router import KBRouter
 from app.intelligence.schemas import IntentAnalysisInput, IntentType
 from app.llm.exceptions import LLMTimeoutError
 from app.llm.schemas import LLMResponse, LLMUsage
@@ -137,6 +138,74 @@ async def test_conversation_recall_and_user_disclosures_skip_knowledge_retrieval
     assert result.intent_type == IntentType.CONVERSATIONAL
     assert result.requires_knowledge is False
     assert result.requires_conversation_context is requires_context
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "history",
+    [
+        [],
+        [
+            {"role": "user", "content": "Nav has not been feeling well lately."},
+            {"role": "assistant", "content": "I hope he is doing well."},
+            {"role": "user", "content": "He had to visit a hospital yesterday."},
+            {"role": "assistant", "content": "That sounds concerning."},
+            {"role": "user", "content": "Is he seriously ill?"},
+        ],
+        [
+            {"role": "user", "content": "Where does Nav live?"},
+            {"role": "assistant", "content": "I can't share private personal information."},
+        ],
+    ],
+    ids=["fresh-conversation", "sensitive-history", "privacy-request-history"],
+)
+async def test_nav_professional_question_routes_to_persona_kb_independent_of_history(
+    analyzer, history
+):
+    message = "Anyway, what does Nav do professionally?"
+    available = ["Nav Persona", "Website Export", "Company"]
+
+    with patch.object(analyzer.llm_gateway, "generate", new_callable=AsyncMock) as mock_generate:
+        result = await analyzer.analyze(IntentAnalysisInput(
+            current_message=message,
+            recent_context=history,
+            available_knowledge_bases=available,
+        ))
+
+    mock_generate.assert_not_awaited()
+    assert result.intent_type == IntentType.PERSONA
+    assert result.requires_knowledge is True
+    assert result.selected_knowledge_bases == ["Nav Persona", "Website Export"]
+    assert result.metadata["classification"] == "nav_professional_profile_inquiry"
+
+    routing = KBRouter().route(result, available_knowledge_bases=available)
+    assert "Nav Persona" in routing.knowledge_base_filters
+    assert routing.persona_id == "nav"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("message", "history"),
+    [
+        ("Nav has not been feeling well lately.", []),
+        (
+            "He had to visit a hospital yesterday.",
+            [{"role": "user", "content": "Nav has not been feeling well lately."}],
+        ),
+    ],
+)
+async def test_nav_health_statements_are_sensitive_non_private_turns(analyzer, message, history):
+    with patch.object(analyzer.llm_gateway, "generate", new_callable=AsyncMock) as mock_generate:
+        result = await analyzer.analyze(IntentAnalysisInput(
+            current_message=message,
+            recent_context=history,
+        ))
+
+    mock_generate.assert_not_awaited()
+    assert result.intent_type == IntentType.CONVERSATIONAL
+    assert result.requires_knowledge is False
+    assert result.privacy_intent == "no_privacy_request"
+    assert result.context_sensitivity == "sensitive"
 
 
 @pytest.mark.asyncio

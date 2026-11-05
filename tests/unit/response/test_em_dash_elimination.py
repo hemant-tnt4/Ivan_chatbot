@@ -194,9 +194,29 @@ async def test_scenario_8_streaming_responses():
         "Nav Thethi specializes in enterprise AI strategy\u2014",
         "focusing on the AI Yield Crisis\u2014to convert spend into P&L yield."
     ]
-    sanitized_tokens = [sanitize_em_dashes(t) for t in raw_tokens]
-    for token in sanitized_tokens:
-        assert "\u2014" not in token
+    # The orchestrator assembles generated chunks before sanitation and emits
+    # the final sanitized answer, so the displayed stream and final answer match.
+    assembled = "".join(raw_tokens)
+    streamed_answer = sanitize_em_dashes(assembled)
+    final_answer = QAResponse(answer=assembled, status=QAStatus.SUCCESS).answer
+    assert streamed_answer == final_answer
+    assert "\u2014" not in streamed_answer
+    assert sanitize_em_dashes(streamed_answer) == streamed_answer
+
+
+def test_sanitizer_preserves_other_dash_characters_and_url_destinations():
+    raw = (
+        "Use [the reference](https://example.com/a\u2014b?q=x\u2014y) or "
+        "https://example.com/a\u2014b. Keep AI-first and Q1–Q4 unchanged."
+    )
+
+    result = sanitize_em_dashes(raw)
+
+    assert "\u2014" not in result
+    assert "[the reference](https://example.com/a%E2%80%94b?q=x%E2%80%94y)" in result
+    assert "https://example.com/a%E2%80%94b" in result
+    assert "AI-first" in result
+    assert "Q1–Q4" in result
 
 
 # ---------------------------------------------------------------------------

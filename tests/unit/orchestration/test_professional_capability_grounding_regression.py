@@ -1,6 +1,7 @@
 """Focused regression tests for professional capability assessment, partial evidence, multi-source reasoning, grounding validation, privacy, and fallback integrity (Phase Four)."""
 
 import uuid
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,12 +15,14 @@ from app.intelligence.intent_analyzer import IntentAnalyzer
 from app.intelligence.kb_router import KBRouter
 from app.intelligence.schemas import IntentAnalysisInput, IntentResult, IntentType
 from app.orchestration.qa_orchestrator import ConversationQAOrchestrator
-from app.orchestration.schemas import QARequest, QAStatus
+from app.orchestration.schemas import QAPipelineMetadata, QARequest, QAStatus
 from app.response.schemas import ResponseGenerationResult
+from app.response.prompt_builder import ResponsePromptBuilder
+from app.response.prompt_loader import PromptLoader
 from app.response_validation.grounding_validator import GroundingValidator
 from app.response_validation.guardrail_validator import GuardrailValidator
 from app.response_validation.orchestrator import ResponseValidationOrchestrator
-from app.response_validation.schemas import ValidationRequest, ValidationStatus
+from app.response_validation.schemas import ValidationRequest, ValidationResult, ValidationStatus
 from app.retrieval.schemas import RetrievalResult, RetrievedEvidence
 
 
@@ -169,6 +172,148 @@ async def test_a_professional_capability_assessment(
     assert "digital transformation" in resp.answer.lower()
     assert "enablement" in resp.answer.lower() or "training" in resp.answer.lower()
     assert resp.metadata["pipeline_metadata"]["evidence_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_professional_topic_change_retrieves_nav_profile(
+    mock_db_session, mock_guest_service, mock_conv_service, mock_user_mem_service
+):
+    question = "Anyway, what does Nav do professionally?"
+    evidence = build_evidence(
+        "Nav Thethi Profile.md",
+        "Nav Persona",
+        "Nav Thethi is a business strategist focused on digital transformation, AI adoption, and organizational maturity.",
+    )
+    retriever = AsyncMock()
+    retriever.retrieve = AsyncMock(return_value=RetrievalResult(
+        query=question,
+        evidence=[evidence],
+        total_found=1,
+        retrieval_metadata={
+            "matched_document_ids": [evidence.document_id],
+            "matched_document_names": [evidence.document_name],
+            "scores": [evidence.similarity_score],
+        },
+    ))
+    generator = AsyncMock()
+    generator.generate = AsyncMock(return_value=ResponseGenerationResult(
+        response=(
+            "Nav's professional work focuses on digital transformation, AI adoption, "
+            "and organizational maturity."
+        ),
+        model="gpt-4o-mini",
+        finish_reason="stop",
+    ))
+
+    orchestrator = ConversationQAOrchestrator(
+        session=mock_db_session,
+        intent_analyzer=IntentAnalyzer(),
+        kb_router=KBRouter(),
+        retriever=retriever,
+        context_assembler=ContextAssembler(),
+        response_generator=generator,
+        validation_orchestrator=ResponseValidationOrchestrator(),
+        conversation_service=mock_conv_service,
+        guest_session_service=mock_guest_service,
+        user_memory_service=mock_user_mem_service,
+    )
+
+    response = await orchestrator.answer(QARequest(question=question))
+
+    retriever.retrieve.assert_awaited_once()
+    retrieval_query = retriever.retrieve.await_args.args[0]
+    assert "Nav Persona" in retrieval_query.knowledge_base_filters
+    generation_request = generator.generate.await_args.args[0]
+    assert generation_request.retrieved_evidence == [evidence]
+    final_prompt = ResponsePromptBuilder(PromptLoader().load()).build(generation_request)
+    generation_context = final_prompt[-1].content
+    assert "Intent Type: persona" in generation_context
+    assert "Requires Knowledge: True" in generation_context
+    assert "Privacy Intent: public_information_request" in generation_context
+    assert "Context Sensitivity: ordinary" in generation_context
+    assert "Source: Nav Thethi Profile" in generation_context
+    assert evidence.content in generation_context
+    assert response.validation_status == ValidationStatus.PASS
+    assert "digital transformation" in response.answer.lower()
+    assert "I don't currently have enough verified information" not in response.answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("message", "history", "expected"),
+    [
+        (
+            "Nav has not been feeling well lately.",
+            [],
+            "I'm sorry to hear that. I hope Nav feels better soon.",
+        ),
+        (
+            "He had to visit a hospital yesterday.",
+            [{"role": "user", "content": "Nav has not been feeling well lately."}],
+            "I'm sorry to hear that. I hope Nav is doing okay.",
+        ),
+    ],
+)
+async def test_sensitive_health_statements_get_brief_acknowledgement_without_llm(
+    mock_db_session, mock_guest_service, mock_conv_service, mock_user_mem_service,
+    message, history, expected
+):
+    generator = AsyncMock()
+    orchestrator = ConversationQAOrchestrator(
+        session=mock_db_session,
+        intent_analyzer=AsyncMock(),
+        kb_router=KBRouter(),
+        retriever=AsyncMock(),
+        context_assembler=ContextAssembler(),
+        response_generator=generator,
+        validation_orchestrator=ResponseValidationOrchestrator(),
+        conversation_service=mock_conv_service,
+        guest_session_service=mock_guest_service,
+        user_memory_service=mock_user_mem_service,
+    )
+    intent = IntentResult(
+        intent_type=IntentType.CONVERSATIONAL,
+        query=message,
+        requires_knowledge=False,
+        privacy_intent="no_privacy_request",
+        context_sensitivity="sensitive",
+    )
+
+    result = await orchestrator._generate_response(
+        question=message,
+        intent_result=intent,
+        routing_decision=None,
+        retrieved_evidence=[],
+        conversation_context=SimpleNamespace(recent_messages=history),
+    )
+
+    assert result.response == expected
+    assert result.model == "deterministic-sensitive-acknowledgement"
+    generator.generate.assert_not_awaited()
+
+
+def test_sensitive_health_statement_does_not_end_in_generic_validation_fallback(mock_db_session):
+    orchestrator = ConversationQAOrchestrator(session=mock_db_session)
+    intent = IntentResult(
+        intent_type=IntentType.CONVERSATIONAL,
+        query="Nav has not been feeling well lately.",
+        requires_knowledge=False,
+        privacy_intent="no_privacy_request",
+        context_sensitivity="sensitive",
+    )
+
+    response = orchestrator._build_qa_response(
+        answer="I don't currently have enough verified information about that. Is there something else I can help you with?",
+        validation_result=ValidationResult(status=ValidationStatus.FAIL),
+        conversation_id=None,
+        session_id=None,
+        request_id="test-request",
+        pipeline_metadata=QAPipelineMetadata(),
+        intent_result=intent,
+        question="Nav has not been feeling well lately.",
+    )
+
+    assert response.answer == "I'm sorry to hear that. I hope Nav feels better soon."
 
 
 @pytest.mark.asyncio
@@ -430,7 +575,7 @@ async def test_e_privacy_boundary_natural_refusal(
     resp = await orchestrator.answer(QARequest(question=question))
 
     assert resp.status == QAStatus.SUCCESS
-    assert "can't share his private home address" in resp.answer
+    assert "can't share Nav's private home address" in resp.answer
     assert "I don't currently have enough verified information about that" not in resp.answer
 
 

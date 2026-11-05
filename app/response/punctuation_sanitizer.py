@@ -59,7 +59,8 @@ def sanitize_em_dashes(text: Optional[str]) -> str:
 
     def _protect_link_url(m: re.Match) -> str:
         anchor = m.group(1)
-        url = m.group(2).replace("\u2014", "-")
+        # Percent-encoding preserves the Unicode destination instead of changing the URL.
+        url = m.group(2).replace("\u2014", "%E2%80%94")
         url_placeholders.append(url)
         return f"[{anchor}](\x00URL_{len(url_placeholders) - 1}\x00)"
 
@@ -67,7 +68,7 @@ def sanitize_em_dashes(text: Optional[str]) -> str:
 
     # Protect raw URLs
     def _protect_raw_url(m: re.Match) -> str:
-        url = m.group(0).replace("\u2014", "-")
+        url = m.group(0).replace("\u2014", "%E2%80%94")
         url_placeholders.append(url)
         return f"\x00URL_{len(url_placeholders) - 1}\x00"
 
@@ -100,7 +101,7 @@ def sanitize_em_dashes(text: Optional[str]) -> str:
                 return f" ({inner}), {trailer}"
             return f" ({inner}) {trailer}"
 
-        pattern_paired = r"(?<=[^\n\.\?!—])\s*\u2014\s*([^—\.\?!]+?)\s*\u2014\s*([a-zA-Z0-9])"
+        pattern_paired = r"(?<=[^\n\.\?!\u2014])\s*\u2014\s*([^\u2014\.\?!]+?)\s*\u2014\s*([a-zA-Z0-9])"
         cur = re.sub(pattern_paired, _replace_paired, cur)
 
         # 3. Before conversational question transitions:
@@ -113,7 +114,7 @@ def sanitize_em_dashes(text: Optional[str]) -> str:
                 return f"{pre} {q_word}{rest}"
             return f"{pre}, {q_word}{rest}"
 
-        pattern_q = r'([^\.\?!—]+?)\s*\u2014\s*(what|how|why|where|when|who|which|can|could|would|should|is|are|do|does)\b([^\.\?!]*\?)'
+        pattern_q = r'([^\.\?!\u2014]+?)\s*\u2014\s*(what|how|why|where|when|who|which|can|could|would|should|is|are|do|does)\b([^\.\?!]*\?)'
         cur = re.sub(pattern_q, _replace_question, cur, flags=re.IGNORECASE)
 
         # 4. List item headers / label definitions:
@@ -128,7 +129,7 @@ def sanitize_em_dashes(text: Optional[str]) -> str:
                 return f"{bullet}{title} {rest}"
             return f"{bullet}{title}: {rest}"
 
-        pattern_bullet = r'^(\s*(?:[-*•]|\d+\.|\#{1,6})\s+)(.+?)\s*\u2014\s*([A-Za-z0-9])'
+        pattern_bullet = r'^(\s*(?:[-*\u2022]|\d+\.|\#{1,6})\s+)(.+?)\s*\u2014\s*([A-Za-z0-9])'
         cur = re.sub(pattern_bullet, _replace_header_def, cur)
 
         # 5. Episode / title citations followed by description:
@@ -140,7 +141,7 @@ def sanitize_em_dashes(text: Optional[str]) -> str:
                 return f"{pre}. {after}"
             return f"{pre}: {after}"
 
-        pattern_citation = r'((?:Episode|Webinar|Session)\s+\d+[^—\n]+?[\)\]"\'])\s*\u2014\s*([A-Za-z0-9])'
+        pattern_citation = r'((?:Episode|Webinar|Session)\s+\d+[^\u2014\n]+?[\)\]"\'])\s*\u2014\s*([A-Za-z0-9])'
         cur = re.sub(pattern_citation, _replace_episode_citation, cur, flags=re.IGNORECASE)
 
         # 6. Introducing a breakdown / list / diagnostic options:
@@ -153,7 +154,7 @@ def sanitize_em_dashes(text: Optional[str]) -> str:
                 return f"{pre}: {intro_word}{rest}"
             return f"{pre}, {intro_word}{rest}"
 
-        pattern_breakdown = r'([^\.\?!—]+?)\s*\u2014\s*(handling|identifying|such as|namely|focusing|evaluating)\b(.*)'
+        pattern_breakdown = r'([^\.\?!\u2014]+?)\s*\u2014\s*(handling|identifying|such as|namely|focusing|evaluating)\b(.*)'
         cur = re.sub(pattern_breakdown, _replace_intro_breakdown, cur, flags=re.IGNORECASE)
 
         # 7. Independent clauses starting with subject pronouns or imperatives:
@@ -176,7 +177,7 @@ def sanitize_em_dashes(text: Optional[str]) -> str:
                 punct = "," if not (pre and pre[-1] in ",.?!") else ""
                 return f"{pre}{punct} {word}{rest}"
 
-        pattern_clause = r'([^\.\?!—]+?)\s*\u2014\s*([A-Za-z]+)(\b.*)'
+        pattern_clause = r'([^\.\?!\u2014]+?)\s*\u2014\s*([A-Za-z]+)(\b.*)'
         cur = re.sub(pattern_clause, _replace_clause, cur)
 
         # 8. Clean up any remaining em dash

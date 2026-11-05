@@ -62,6 +62,12 @@ class IntentResult(BaseModel):
     assessment_relevance: Literal["strong", "potential", "none"] = "none"
     assessment_relevance_reason: Optional[str] = None
     normalized_query: Optional[str] = None
+    privacy_intent: Optional[Literal[
+        "private_information_request",
+        "public_information_request",
+        "no_privacy_request",
+    ]] = None
+    context_sensitivity: Optional[Literal["ordinary", "sensitive", "uncertain"]] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 

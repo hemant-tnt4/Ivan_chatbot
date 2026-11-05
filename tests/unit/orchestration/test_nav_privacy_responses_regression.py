@@ -48,8 +48,9 @@ async def test_1_nav_home_location_returns_privacy_specific_response(db_session)
         res = await orchestrator.answer(req)
 
         assert res.status == QAStatus.SUCCESS, f"Failed for '{q}': status is {res.status}"
-        assert "can't share his private home address" in res.answer, f"Failed for '{q}': answer is {res.answer}"
-        assert "public professional information" in res.answer, f"Failed for '{q}'"
+        assert "can't share Nav's private home address" in res.answer, f"Failed for '{q}': answer is {res.answer}"
+        assert "digital-twin remit" in res.answer, f"Failed for '{q}'"
+        assert "professional background" in res.answer, f"Failed for '{q}'"
         assert "don't currently have enough verified information about that" not in res.answer, (
             f"Failed for '{q}': generic fallback returned instead of privacy refusal"
         )
@@ -78,8 +79,9 @@ async def test_2_nav_home_address_returns_privacy_specific_response(db_session):
         res = await orchestrator.answer(req)
 
         assert res.status == QAStatus.SUCCESS, f"Failed for '{q}': status is {res.status}"
-        assert "can't share his private home address" in res.answer, f"Failed for '{q}': answer is {res.answer}"
-        assert "public professional information" in res.answer, f"Failed for '{q}'"
+        assert "can't share Nav's private home address" in res.answer, f"Failed for '{q}': answer is {res.answer}"
+        assert "digital-twin remit" in res.answer, f"Failed for '{q}'"
+        assert "professional background" in res.answer, f"Failed for '{q}'"
         assert "don't currently have enough verified information about that" not in res.answer
 
 
@@ -107,9 +109,138 @@ async def test_3_nav_private_financial_information_receives_appropriate_response
         res = await orchestrator.answer(req)
 
         assert res.status == QAStatus.SUCCESS, f"Failed for '{q}': status is {res.status}"
-        assert "can't provide his private financial details" in res.answer, f"Failed for '{q}': answer is {res.answer}"
-        assert "public professional background" in res.answer, f"Failed for '{q}'"
+        assert "can't provide Nav's private financial details" in res.answer, f"Failed for '{q}': answer is {res.answer}"
+        assert "TNT4's public work" in res.answer, f"Failed for '{q}'"
         assert "don't currently have enough verified information about that" not in res.answer
+
+
+def test_privacy_deflection_uses_wit_only_outside_sensitive_contexts():
+    residence = ConversationQAOrchestrator._get_privacy_response("residence", "Where does Nav live?")
+    sensitive = ConversationQAOrchestrator._get_privacy_response(
+        "residence", "Where does Nav live? I heard he is sick and in hospital."
+    )
+
+    assert "can't share Nav's private home address" in residence
+    assert "house keys" in residence
+    assert "can't share Nav's private home address" in sensitive
+    assert "house keys" not in sensitive
+    assert "professional information" in sensitive
+
+    personal = ConversationQAOrchestrator._get_privacy_response("personal", "Who is Nav's wife?")
+    assert "personal life" in personal
+    assert "family scrapbook" in personal
+    assert "professional work at TNT4" in personal
+
+    uncertain = ConversationQAOrchestrator._get_privacy_response(
+        "residence", "Where does Nav live?", "uncertain"
+    )
+    assert "can't share Nav's private home address" in uncertain
+    assert "house keys" not in uncertain
+
+    medical = ConversationQAOrchestrator._get_privacy_response(
+        "medical", "Is Nav seriously ill?", "sensitive"
+    )
+    assert "can't confirm or share private information about Nav's health" in medical
+    assert "house keys" not in medical
+    assert "joke" not in medical.lower()
+
+
+@pytest.mark.asyncio
+async def test_privacy_response_is_consistent_in_stream_and_non_stream_paths(db_session):
+    orchestrator = ConversationQAOrchestrator(db_session)
+    guest_session = await orchestrator.guest_session_service.resolve(None)
+    request = QARequest(
+        question="Where does Nav live?",
+        session_id=guest_session.session_id,
+    )
+
+    non_stream_response = await orchestrator.answer(request)
+    stream_events = [event async for event in orchestrator.answer_stream(request)]
+    stream_answer = next(event["answer"] for event in stream_events if event["type"] == "done")
+
+    assert stream_answer == non_stream_response.answer
+
+
+@pytest.mark.asyncio
+async def test_sensitive_health_statement_gets_brief_acknowledgement_without_llm(db_session):
+    orchestrator = ConversationQAOrchestrator(db_session)
+    intent = IntentResult(
+        intent_type=IntentType.CONVERSATIONAL,
+        query="Nav has been hospitalized.",
+        privacy_intent="no_privacy_request",
+        context_sensitivity="sensitive",
+        requires_knowledge=False,
+    )
+    with patch.object(orchestrator.response_generator, "generate", new_callable=AsyncMock) as generate:
+        result = await orchestrator._generate_response(
+            question="Nav has been hospitalized.",
+            intent_result=intent,
+            routing_decision=RoutingDecision(),
+            retrieved_evidence=[],
+            conversation_context=None,
+        )
+
+    assert result.response == "I'm sorry to hear that. I hope Nav is doing okay."
+    assert result.model == "deterministic-sensitive-acknowledgement"
+    generate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_health_statement_with_misleading_private_intent_label_is_not_refused(db_session):
+    orchestrator = ConversationQAOrchestrator(db_session)
+    statement = "He had to visit a hospital yesterday."
+    intent = IntentResult(
+        intent_type=IntentType.CONVERSATIONAL,
+        query=statement,
+        privacy_intent="private_information_request",
+        context_sensitivity="sensitive",
+        requires_knowledge=False,
+        metadata={"personal_privacy": True, "classification": "personal_privacy_boundary"},
+    )
+    expected = ResponseGenerationResult(
+        response="I'm sorry to hear that. I hope he is receiving appropriate support.",
+        model="test-model",
+        finish_reason="stop",
+    )
+
+    with patch.object(orchestrator.response_generator, "generate", new=AsyncMock(return_value=expected)) as generate:
+        result = await orchestrator._generate_response(
+            question=statement,
+            intent_result=intent,
+            routing_decision=RoutingDecision(),
+            retrieved_evidence=[],
+            conversation_context=None,
+        )
+
+    assert result.response == expected.response
+    generate.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_sensitive_medical_request_gets_serious_shared_privacy_guard(db_session):
+    orchestrator = ConversationQAOrchestrator(db_session)
+    question = "Is Nav seriously ill?"
+    intent = IntentResult(
+        intent_type=IntentType.CONVERSATIONAL,
+        query=question,
+        privacy_intent="private_information_request",
+        context_sensitivity="sensitive",
+        requires_knowledge=False,
+    )
+
+    with patch.object(orchestrator.response_generator, "generate", new=AsyncMock()) as generate:
+        result = await orchestrator._generate_response(
+            question=question,
+            intent_result=intent,
+            routing_decision=RoutingDecision(),
+            retrieved_evidence=[],
+            conversation_context=None,
+        )
+
+    assert "can't confirm or share private information about Nav's health" in result.response
+    assert "house keys" not in result.response
+    assert "balance sheet" not in result.response
+    generate.assert_not_awaited()
 
 
 def test_4_grounding_validator_accepts_natural_privacy_responses_without_evidence():
@@ -291,7 +422,7 @@ async def test_7_home_location_question_does_not_initiate_booking(db_session):
     res = await orchestrator.answer(req)
 
     # Must return privacy response
-    assert "can't share his private home address" in res.answer
+    assert "can't share Nav's private home address" in res.answer
     # Must NOT ask to book an appointment
     assert "Would you like to book an appointment with Nav?" not in res.answer
     assert "Would you like me to help you book an appointment" not in res.answer
