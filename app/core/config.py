@@ -143,7 +143,9 @@ class Settings(BaseSettings):
     EMAIL_PROVIDER: str = "brevo"
     BREVO_API_KEY: SecretStr = SecretStr("")
     EMAIL_FROM_ADDRESS: str = ""
-    EMAIL_FROM_NAME: str = "Ivan - Nav Thethi"
+    EMAIL_FROM_NAME: str = "Ivan (AI Digi Twin) for Nav Thethi"
+    EMAIL_LOGO_URL: str = "https://drive.tnt4.us/d/s/1AZeFmDu0iiWKMyxodToqidIORAXGCUx/Nq6k-ZUvM09I9f2S-qeQv3eDgvbHB0QF-7rbA36Jgog0"
+    EMAIL_AVATAR_URL: str = ""
     EMAIL_OTP_EXPIRY_SECONDS: int = Field(default=300, ge=60, le=3600)
     EMAIL_OTP_LENGTH: int = Field(default=6, ge=6, le=6)
     EMAIL_OTP_MAX_ATTEMPTS: int = Field(default=5, ge=1, le=20)

@@ -3464,6 +3464,7 @@ class ConversationQAOrchestrator:
                         document_name="Strategic Maturity Assessment Framework (SMAF)",
                         content=(
                             "# Strategic Maturity Assessment & SMAF 5×5 Framework\n\n"
+                            "Authorship: Nav Thethi developed the Strategic Maturity Assessment Framework (SMAF) 5×5. TNT4 is associated with organizational delivery, not authorship.\n"
                             "Methodology (Framework): Strategic Maturity Framework / Strategic Maturity Assessment Framework (SMAF) 5×5 Matrix evaluates 30 vectors across 5 capability pillars (6 vectors per pillar) and 5 maturity stages.\n"
                             "Formal Assessment Tool: Strategic Maturity Assessment (URL: https://nav.ac/dma7t)\n"
                             "Sample Report URL: https://nav.ac/dmars\n"
@@ -5923,6 +5924,7 @@ class ConversationQAOrchestrator:
                         document_name="Strategic Maturity Assessment Framework (SMAF)",
                         content=(
                             "# Strategic Maturity Assessment & SMAF 5×5 Framework\n\n"
+                            "Authorship: Nav Thethi developed the Strategic Maturity Assessment Framework (SMAF) 5x5. TNT4 is associated with organizational delivery, not authorship.\n"
                             "Methodology (Framework): Strategic Maturity Framework / Strategic Maturity Assessment Framework (SMAF) 5×5 Matrix evaluates 30 vectors across 5 capability pillars (6 vectors per pillar) and 5 maturity stages.\n"
                             "Formal Assessment Tool: Strategic Maturity Assessment (URL: https://nav.ac/dma7t)\n"
                             "Sample Report URL: https://nav.ac/dmars\n"
@@ -6280,7 +6282,8 @@ class ConversationQAOrchestrator:
                 # Sanitize response text before streaming
                 full_response = self._sanitize_response_text(
                     full_response,
-                    evidence=assembled_context.retrieved_evidence
+                    evidence=assembled_context.retrieved_evidence,
+                    question=request.question
                 )
 
                 # Emit validated tokens
@@ -7716,6 +7719,55 @@ class ConversationQAOrchestrator:
 
         # Canonical podcast hyperlink enrichment with known and verified titles
         cleaned = cls._enrich_youtube_hyperlinks_with_titles(cleaned, evidence=evidence)
+
+        # Do not expose implementation or source-inventory language in user-facing replies.
+        internal_source_terms = re.compile(
+            r"\b(?:knowledge\s+base|retrieved\s+context|vector\s+database|documents?)\b",
+            re.IGNORECASE
+        )
+        if internal_source_terms.search(cleaned):
+            sentences = re.split(r"(?<=[.!?])\s+|\n+", cleaned)
+            cleaned = " ".join(
+                sentence.strip() for sentence in sentences
+                if sentence.strip() and not internal_source_terms.search(sentence)
+            ).strip()
+            if not cleaned:
+                cleaned = "I can share the information I can verify."
+
+        if question:
+            asks_for_sample = bool(re.search(
+                r"\b(?:sample|example)\s+(?:assessment\s+)?report\b|\b(?:report|assessment)\s+sample\b",
+                question,
+                re.IGNORECASE
+            ))
+            if asks_for_sample:
+                cleaned = (
+                    "Here is the SMAF sample report: https://nav.ac/dmars.\n\n"
+                    "You can take the Strategic Maturity Assessment here: https://nav.ac/dma7t."
+                )
+            else:
+                asks_smaf_definition = bool(
+                    re.search(r"\b(?:smaf|strategic\s+maturity\s+(?:assessment\s+)?framework)\b", question, re.IGNORECASE)
+                    and re.search(r"\b(?:what\s+is|explain|describe|tell\s+me\s+about|overview)\b", question, re.IGNORECASE)
+                )
+                asks_assessment_output = bool(
+                    re.search(r"\b(?:smaf|assessment|assessment\s+report)\b", question, re.IGNORECASE)
+                    and re.search(r"\b(?:output|produce|produces|deliver|delivers|include|includes|contain|contains|generate|generates|show|shows|report\s+structure|report\s+metrics)\b", question, re.IGNORECASE)
+                )
+                if asks_smaf_definition:
+                    if "https://nav.ac/dma7t" not in cleaned:
+                        cleaned = f"{cleaned.rstrip()}\n\nTake the Strategic Maturity Assessment: https://nav.ac/dma7t."
+                    if "https://nav.ac/dmars" not in cleaned:
+                        cleaned = f"{cleaned.rstrip()}\n\nView the sample report: https://nav.ac/dmars."
+                elif asks_assessment_output and "https://nav.ac/dmars" not in cleaned:
+                    cleaned = f"{cleaned.rstrip()}\n\nView a sample report: https://nav.ac/dmars."
+
+                asks_maturity_code_explanation = bool(
+                    re.search(r"\b(?:maturity\s+code|the\s+code)\b", question, re.IGNORECASE)
+                    and re.search(r"\b(?:what\s+is|explain|describe|tell\s+me\s+about|how\s+(?:does|do)\s+it\s+work)\b", question, re.IGNORECASE)
+                )
+                if asks_maturity_code_explanation and "https://www.navthethi.com/maturity-code" not in cleaned:
+                    cleaned = f"{cleaned.rstrip()}\n\nOfficial page: https://www.navthethi.com/maturity-code."
 
         # Capitalise first letter if the substitution left a lower-case start
         if cleaned and not cleaned[0].isupper() and (text[0].isupper() or len(text) > 0):

@@ -2,7 +2,7 @@
 
 ## Configuration
 
-Set `EMAIL_PROVIDER=brevo`, `BREVO_API_KEY`, `EMAIL_FROM_ADDRESS`, and `EMAIL_FROM_NAME` in the deployment secret environment. The sender must be verified in Brevo. Never commit the API key. OTP defaults are 300 seconds, six digits, five incorrect attempts, and a 60 second cooldown.
+Set `EMAIL_PROVIDER=brevo`, `BREVO_API_KEY`, `EMAIL_FROM_ADDRESS`, `EMAIL_FROM_NAME=Ivan (AI Digi Twin) for Nav Thethi`, and (when available) `EMAIL_AVATAR_URL` in the deployment environment. `EMAIL_LOGO_URL` defaults to the supplied public TNT4/Ivan logo link and can be overridden. Keep the current verified sender address in `EMAIL_FROM_ADDRESS`; the sender must be verified in Brevo. `EMAIL_AVATAR_URL` must be a publicly accessible HTTPS URL for the approved Ivan avatar. Never commit the API key. OTP defaults are 300 seconds, six digits, five incorrect attempts, and a 60 second cooldown. The email is sent through the Brevo transactional API using inline `htmlContent`; there is no Brevo template ID or Brevo-side template personalization parameter in this implementation. The OTP is generated and escaped by the backend before insertion into the HTML.
 
 ## Database migration
 

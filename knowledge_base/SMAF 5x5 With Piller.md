@@ -1,5 +1,9 @@
 # SMAF 5×5 / Strategic Maturity
 
+## Authorship and organizational role
+
+Nav Thethi developed the Strategic Maturity Assessment Framework (SMAF) 5×5. TNT4 is associated with the framework through its organizational and delivery role; it is not the framework's creator.
+
 ## Purpose
 
 Unified knowledge for the Strategic Maturity Assessment Framework (SMAF) 5×5, combining the supplied pillar-specific knowledge bases into one source while removing repeated material.

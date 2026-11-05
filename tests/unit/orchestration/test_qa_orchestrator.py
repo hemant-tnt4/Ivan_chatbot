@@ -184,7 +184,11 @@ async def test_qa_orchestrator_happy_path(qa_orchestrator):
     result = await qa_orchestrator.answer(request)
     
     assert result.status == QAStatus.SUCCESS
-    assert result.answer == "SMAF is a framework for digital transformation."
+    assert result.answer == (
+        "SMAF is a framework for digital transformation.\n\n"
+        "Take the Strategic Maturity Assessment: https://nav.ac/dma7t.\n\n"
+        "View the sample report: https://nav.ac/dmars."
+    )
     assert result.validation_status == ValidationStatus.PASS
     assert result.is_successful is True
     assert result.metadata["pipeline_metadata"]["routing_decision"][
@@ -193,6 +197,15 @@ async def test_qa_orchestrator_happy_path(qa_orchestrator):
     assert result.metadata["pipeline_metadata"]["retrieval_metadata"][
         "matched_document_names"
     ] == ["SMAF 5x5 With Piller.md"]
+
+
+@pytest.mark.asyncio
+async def test_qa_orchestrator_streaming_smaf_definition_includes_both_links(qa_orchestrator):
+    events = [event async for event in qa_orchestrator.answer_stream(QARequest(question="What is SMAF?"))]
+    done = next(event for event in events if event.get("type") == "done")
+
+    assert "https://nav.ac/dma7t" in done["answer"]
+    assert "https://nav.ac/dmars" in done["answer"]
 
 
 @pytest.mark.asyncio
@@ -208,7 +221,11 @@ async def test_qa_orchestrator_validation_warning(qa_orchestrator, mock_validati
     result = await qa_orchestrator.answer(request)
     
     assert result.status == QAStatus.VALIDATION_WARNING
-    assert result.answer == "SMAF is a framework for digital transformation."
+    assert result.answer == (
+        "SMAF is a framework for digital transformation.\n\n"
+        "Take the Strategic Maturity Assessment: https://nav.ac/dma7t.\n\n"
+        "View the sample report: https://nav.ac/dmars."
+    )
     assert result.has_validation_warning is True
 
 

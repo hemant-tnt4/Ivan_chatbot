@@ -10,6 +10,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from html import escape
 from typing import Optional
+c from urllib.parse import urlsplit
 
 from email_validator import EmailNotValidError, validate_email
 from sqlalchemy import select
@@ -98,27 +99,88 @@ class EmailOTPService:
         return booking, token_hash
 
     @staticmethod
-    def _email_html(otp: str, link: Optional[str] = None) -> str:
+    def _email_html(
+        otp: str,
+        link: Optional[str] = None,
+        *,
+        expiry_seconds: int = 300,
+        logo_url: str = "",
+        avatar_url: str = "",
+    ) -> str:
         code = escape(otp)
+        expiry_minutes, remainder_seconds = divmod(expiry_seconds, 60)
+        if remainder_seconds:
+            expiry_copy = f"{expiry_seconds} seconds"
+        elif expiry_minutes == 1:
+            expiry_copy = "one minute"
+        else:
+            minute_words = {
+                2: "two", 3: "three", 4: "four", 5: "five", 6: "six",
+                7: "seven", 8: "eight", 9: "nine", 10: "ten",
+            }
+            expiry_copy = f"{minute_words.get(expiry_minutes, expiry_minutes)} minutes"
+
+        parsed_avatar = urlsplit(avatar_url.strip()) if avatar_url.strip() else None
+        safe_avatar_url = (
+            escape(avatar_url.strip(), quote=True)
+            if parsed_avatar and parsed_avatar.scheme == "https" and parsed_avatar.netloc
+            else ""
+        )
+        avatar = (
+            f'<img src="{safe_avatar_url}" width="40" height="40" alt="Ivan" '
+            'style="display:block;width:40px;height:40px;border:0;border-radius:50%;object-fit:cover">'
+            if safe_avatar_url else ""
+        )
+        parsed_logo = urlsplit(logo_url.strip()) if logo_url.strip() else None
+        safe_logo_url = (
+            escape(logo_url.strip(), quote=True)
+            if parsed_logo and parsed_logo.scheme == "https" and parsed_logo.netloc
+            else ""
+        )
+        logo_block = (
+            f'<img src="{safe_logo_url}" width="116" height="24" alt="TNT4 | Ivan" '
+            'style="display:block;width:116px;height:auto;max-width:100%;border:0">'
+            if safe_logo_url
+            else '<span style="margin:0;color:#153c46;font-size:13px;line-height:20px;font-weight:bold;letter-spacing:1.4px">TNT4 <span style="color:#789196">|</span> IVAN</span>'
+        )
         link_block = ""
         instruction = "Please use the verification code below to verify your email address in chat:"
         if link:
+            safe_link = escape(link, quote=True)
+            safe_link_text = escape(link)
             instruction = "You can verify your email by clicking the link below or by copying the OTP code:"
-            link_block = f"""<div style="text-align:center;margin:24px 0">
-  <a href="{escape(link)}" style="background:#2563eb;color:#ffffff;text-decoration:none;padding:12px 24px;border-radius:6px;font-size:16px;font-weight:bold;display:inline-block">Click here to verify email</a>
-</div>
-<p style="font-size:12px;color:#64748b;text-align:center;word-break:break-all">Or click this link directly:<br><a href="{escape(link)}" style="color:#2563eb">{escape(link)}</a></p>"""
-        return f"""<!doctype html><html><body style="margin:0;background:#f4f6f8;font-family:Arial,sans-serif;color:#17202a">
-<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" style="padding:32px 12px">
-<table role="presentation" width="100%" style="max-width:560px;background:#fff;border-radius:12px;padding:32px">
-<tr><td><p style="color:#52606d">Ivan · Nav Thethi's AI Digital Twin</p><h1 style="font-size:22px">Verify your email address</h1>
-<p>Hello,</p><p>You requested an appointment with Nav Thethi. {instruction}</p>
+            link_block = f"""<tr><td align="center" style="padding:8px 40px 0">
+<a href="{safe_link}" style="background-color:#153c46;color:#ffffff;text-decoration:none;padding:13px 22px;border-radius:4px;font-size:15px;font-weight:bold;display:inline-block">Verify email</a>
+<p style="font-size:12px;line-height:18px;color:#68777a;text-align:center;word-break:break-all;margin:14px 0 0">Or open this link:<br><a href="{safe_link}" style="color:#153c46">{safe_link_text}</a></p>
+</td></tr>"""
+        return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="x-apple-disable-message-reformatting"><title>Verify your email address</title>
+<style>@media only screen and (max-width:600px){{.email-shell{{width:100% !important}}.email-pad{{padding-left:22px !important;padding-right:22px !important}}.mobile-heading{{font-size:24px !important;line-height:30px !important}}.otp-code{{font-size:28px !important;letter-spacing:6px !important}}}}</style></head>
+<body style="margin:0;padding:0;background-color:#f1f3f3;font-family:Arial,Helvetica,sans-serif;color:#263336;-webkit-text-size-adjust:100%;">
+<table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" style="background-color:#f1f3f3;border-collapse:collapse"><tr><td align="center" style="padding:32px 12px">
+<table role="presentation" class="email-shell" border="0" cellspacing="0" cellpadding="0" style="width:100%;max-width:560px;background-color:#ffffff;border-collapse:collapse">
+<tr><td class="email-pad" style="padding:30px 40px 12px;border-top:5px solid #153c46">
+<p style="margin:0">{logo_block}</p>
+<h1 class="mobile-heading" style="margin:24px 0 18px;color:#1d2c30;font-size:27px;line-height:34px;font-weight:700">Verify your email address</h1>
+<p style="margin:0 0 14px;font-size:15px;line-height:24px;color:#435256">Hello,</p>
+<p style="margin:0 0 14px;font-size:15px;line-height:24px;color:#435256">You requested an appointment with Nav Thethi. {instruction}</p>
+</td></tr>
 {link_block}
-<p style="text-align:center;font-size:14px;color:#64748b;margin-top:20px">Verification Code (OTP):</p>
-<p style="font-size:32px;letter-spacing:8px;font-weight:bold;text-align:center;padding:16px;background:#f4f6f8">{code}</p>
-<p>This code expires in five minutes. Do not share it with anyone. If you did not request this appointment, you can ignore this email.</p>
-<p style="color:#687684;font-size:13px">Ivan · Nav Thethi's AI Digital Twin</p></td></tr></table></td></tr></table></body></html>"""
-
+<tr><td class="email-pad" style="padding:8px 40px 0">
+<p style="margin:12px 0 10px;text-align:center;font-size:13px;line-height:20px;color:#68777a">Your verification code</p>
+<table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" style="background-color:#f1f3f3;border-collapse:collapse"><tr><td align="center" class="otp-code" style="padding:18px 10px;color:#153c46;font-family:Arial,Helvetica,sans-serif;font-size:34px;line-height:42px;font-weight:bold;letter-spacing:9px">{code}</td></tr></table>
+<p style="margin:18px 0 0;font-size:14px;line-height:22px;color:#435256">This code expires in {expiry_copy}. Do not share it with anyone. If you did not request this appointment, you can ignore this email.</p>
+</td></tr>
+<tr><td class="email-pad" style="padding:26px 40px 28px">
+<table role="presentation" border="0" cellspacing="0" cellpadding="0"><tr><td valign="middle" style="padding-right:12px">{avatar}</td><td valign="middle" style="font-size:13px;line-height:19px;color:#435256"><strong style="font-size:15px;color:#1d2c30">Ivan</strong><br>AI Digi Twin &amp; Advisory Representative for <strong>Nav Thethi</strong><br>TNT4 Inc.</td></tr></table>
+</td></tr>
+<tr><td class="email-pad" style="padding:22px 40px 26px;background-color:#f6f7f7;border-top:1px solid #e2e7e7">
+<p style="margin:0 0 6px;font-size:12px;line-height:18px;font-weight:bold;color:#35464a">Privacy &amp; Security Notice:</p>
+<p style="margin:0 0 14px;font-size:12px;line-height:18px;color:#566569">This verification code was generated exclusively for your session to schedule an appointment with Nav Thethi. Your contact information and inputs are protected and never sold.</p>
+<p style="margin:0 0 14px;font-size:12px;line-height:18px;color:#566569">© 2026 TNT4 Inc. All rights reserved. Governing law: California, USA.</p>
+<p style="margin:0 0 14px;font-size:12px;line-height:18px;color:#566569">For data privacy inquiries or governance oversight, visit our <a href="https://www.navthethi.com/privacy" style="color:#153c46;text-decoration:underline">Privacy Policy</a> or contact <a href="mailto:privacy@navthethi.com" style="color:#153c46;text-decoration:underline">privacy@navthethi.com</a>.</p>
+<p style="margin:0;font-size:11px;line-height:17px;color:#68777a">Ivan is an autonomous AI representative operating under the TNT4 Veto Protocol framework. Final advisory engagements and calendar commitments remain subject to human review.</p>
+</td></tr></table></td></tr></table></body></html>"""
     async def send(self, session_id: str, raw_email: str, *, resend: bool = False) -> None:
         email = normalize_email(raw_email)
         booking, token_hash = await self._resolve_booking(session_id, email)
@@ -176,7 +238,16 @@ class EmailOTPService:
             row.created_at = now
         await self.session.flush()
         try:
-            await self.provider.send_transactional_email(email, "Verify your email address - Ivan", self._email_html(otp))
+            await self.provider.send_transactional_email(
+                email,
+                "Verify your email address - Ivan",
+                self._email_html(
+                    otp,
+                    expiry_seconds=self.config.EMAIL_OTP_EXPIRY_SECONDS,
+                    logo_url=self.config.EMAIL_LOGO_URL,
+                    avatar_url=self.config.EMAIL_AVATAR_URL,
+                ),
+            )
         except EmailDeliveryError as exc:
             # The undisclosed code remains unusable to the caller and is invalidated.
             row.expires_at = now

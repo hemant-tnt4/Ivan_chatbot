@@ -321,8 +321,8 @@ def test_loop_prevention_rules(canonical_prompt):
 def test_prompt_mandates_knowledge_base_acronym_grounding(canonical_prompt):
     """Verify prompt explicitly requires KB-established acronym meanings and forbids substitutions."""
     prompt_lower = canonical_prompt.lower()
-    assert "when defining acronyms or proprietary terms established in the retrieved knowledge base" in prompt_lower
-    assert "strictly use the definition and expansion from the knowledge base" in prompt_lower
+    assert "when defining acronyms or proprietary terms established in the source material" in prompt_lower
+    assert "use the verified definition" in prompt_lower
     assert "never substitute external, colloquial, or unsupported expansions" in prompt_lower
     assert "smaf = strategic maturity assessment framework" in prompt_lower
 

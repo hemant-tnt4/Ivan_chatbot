@@ -382,6 +382,11 @@ class IntentAnalyzer:
         r"what\s+are\s+nav(?:'s)?\s+capabilities|what\s+can\s+nav\s+do|what\s+can\s+he\s+do)\b",
         re.IGNORECASE
     )
+    _NAV_METRICS_INQUIRY_PATTERN = re.compile(
+        r"\b(?:metrics?|kpis?|key\s+performance\s+indicators?|measure\s+(?:success|results)|"
+        r"success\s+(?:metrics?|measures?)|how\s+(?:does|do)\s+(?:he|nav)\s+measure)\b",
+        re.IGNORECASE
+    )
     _NAV_PROFESSIONAL_PROFILE_PATTERN = re.compile(
         r"\b(?:"
         r"what\s+does\s+nav(?:\s+thethi)?\s+do(?:\s+professionally)?|"
@@ -592,6 +597,28 @@ class IntentAnalyzer:
                 requires_conversation_context=False,
                 selected_knowledge_bases=matched_kbs or (["Nav Persona"] if "Nav Persona" in input_data.available_knowledge_bases else []),
                 metadata={"classification": "expertise_inquiry"}
+            )
+
+        nav_in_current_message = bool(re.search(r"\b(?:nav|thethi|architect\s+bio)\b", input_data.current_message, re.IGNORECASE))
+        nav_in_recent_context = any(
+            re.search(r"\b(?:nav|thethi|architect\s+bio)\b", str(message.get("content", "")), re.IGNORECASE)
+            for message in (input_data.recent_context or [])
+        )
+        if self._NAV_METRICS_INQUIRY_PATTERN.search(input_data.current_message) and (nav_in_current_message or nav_in_recent_context):
+            matched_kbs = [kb for kb in ["Nav Persona"] if kb in input_data.available_knowledge_bases]
+            return IntentResult(
+                intent_type=IntentType.PERSONA,
+                query=input_data.current_message,
+                topics=["nav_persona", "expertise", "metrics"],
+                confidence=0.95,
+                requires_knowledge=True,
+                requires_conversation_context=bool(input_data.recent_context),
+                selected_knowledge_bases=matched_kbs,
+                normalized_query=(
+                    f"{input_data.current_message} Nav Thethi Architect Bio how we measure success "
+                    "CAC revenue pipeline growth marketing operations data infrastructure MQL SQL conversion"
+                ),
+                metadata={"classification": "nav_architect_bio_metrics_inquiry"}
             )
 
         # Keep clear public profile questions independent of earlier dialogue,

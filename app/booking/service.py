@@ -1208,6 +1208,53 @@ class AppointmentBookingService:
             self._chat_metadata(booking, "field_query_answered")
         )
 
+    ALREADY_PROVIDED_PATTERN = re.compile(
+        r"\balready\s+(?:gave|given|give|provided|sent|shared|told|entered|mentioned|typed)\b",
+        re.IGNORECASE,
+    )
+    _ALREADY_PROVIDED_FIELDS = (
+        ("name", "name", re.compile(r"\bname\b", re.IGNORECASE)),
+        ("email", "email address", re.compile(r"\b(?:e-?mail|mail)\b", re.IGNORECASE)),
+        ("phone", "phone number", re.compile(r"\b(?:phone|mobile|number)\b", re.IGNORECASE)),
+        (
+            "company_name",
+            "company name",
+            re.compile(r"\b(?:company|organi[sz]ation|firm)\b", re.IGNORECASE),
+        ),
+    )
+
+    def _handle_already_provided(
+        self, booking: AppointmentModel, user_message: str
+    ) -> Optional[tuple[str, dict]]:
+        """Answer 'I already gave you my name' from the saved booking record."""
+        if not self.ALREADY_PROVIDED_PATTERN.search(user_message):
+            return None
+        # A message that carries the data itself is an answer, not a complaint.
+        if self.EMAIL_PATTERN.search(user_message) or self.PHONE_PATTERN.search(user_message):
+            return None
+        missing = self._missing_fields(booking)
+        match = next((f for f in self._ALREADY_PROVIDED_FIELDS if f[2].search(user_message)), None)
+        if match is None:
+            first = next((f for f in missing if f != "issue"), None)
+            match = next((f for f in self._ALREADY_PROVIDED_FIELDS if f[0] == first), None)
+        if match is None:
+            return None
+        field, label, _ = match
+        value = getattr(booking, field, None)
+        if value:
+            reply = f"You're right, I have your {label} as {value}."
+            if missing:
+                reply += f" Let's continue: {self.FIELD_QUESTIONS[missing[0]]}"
+                return (
+                    reply,
+                    self._chat_metadata(booking, "collecting_details", missing, awaiting_personal_info=True),
+                )
+            return reply, self._chat_metadata(booking, "field_query_answered")
+        return (
+            f"Sorry about that, I don't have your {label} saved yet. {self.FIELD_QUESTIONS[field]}",
+            self._chat_metadata(booking, "collecting_details", missing, awaiting_personal_info=True),
+        )
+
     async def handle_chat_turn(
         self,
         conversation_id: uuid.UUID,
@@ -1316,6 +1363,11 @@ class AppointmentBookingService:
             if field_query_reply is not None:
                 await self.session.commit()
                 return field_query_reply
+
+            if booking.status == BookingStatus.PENDING.value:
+                already_reply = self._handle_already_provided(booking, user_message)
+                if already_reply is not None:
+                    return already_reply
 
         if booking is None:
             if not force_booking_intent:
@@ -1902,8 +1954,19 @@ class AppointmentBookingService:
         except InvalidBookingRequest as exc:
             await self.session.commit()
             await self._sync_user_memory(booking, conversation_id)
+            reply_text = (
+                self.phone_validation_message(exc.reason, include_retry=True)
+                if isinstance(exc, InvalidPhoneNumber)
+                else str(exc)
+            )
+            saved_labels = self._saved_field_labels(
+                details_before,
+                (booking.name, booking.email, booking.phone, booking.company_name, booking.issue),
+            )
+            if saved_labels:
+                reply_text = f"Thanks, I've saved your {saved_labels}. {reply_text}"
             return (
-                str(exc),
+                reply_text,
                 self._chat_metadata(booking, "collecting_details", self._missing_fields(booking))
             )
 
@@ -2335,8 +2398,8 @@ class AppointmentBookingService:
             question = self.FIELD_QUESTIONS[first_missing]
             return (
                 f"Great choice! I have reserved that time for you ({slot_str}, {dur} min). "
-                f"To finalize your appointment and send the invitation, I just need a few details: "
-                f"your full name, email address, company name, and mobile number. "
+                f"To finalize your appointment and send the invitation, I just need "
+                f"{self._describe_missing(missing)}. "
                 f"{question}",
                 self._chat_metadata(
                     booking,
@@ -3115,57 +3178,67 @@ class AppointmentBookingService:
         missing_before = self._missing_fields(booking)
         asked = lambda field: asked_field == field
 
+        deferred_error: Optional[InvalidBookingRequest] = None
+
         # 1. Email extraction
-        previous_email = booking.email
-        email_match = self.EMAIL_PATTERN.search(message)
-        if email_match:
-            try:
-                booking.email = validate_email(
-                    email_match.group(0),
-                    check_deliverability=False
-                ).normalized.lower()
-            except EmailNotValidError as exc:
-                raise InvalidBookingRequest(
-                    "That email address doesn’t look valid. Please enter a valid email."
-                ) from exc
-        if previous_email and booking.email and previous_email.lower() != booking.email.lower():
-            await self._invalidate_email_verification(booking)
-        elif booking.email is None and asked("email") and "@" in message:
-            candidate = message.strip()
-            try:
-                booking.email = validate_email(
-                    candidate,
-                    check_deliverability=False
-                ).normalized.lower()
-            except EmailNotValidError as exc:
-                raise InvalidBookingRequest(
-                    "That email address doesn’t look valid. Please enter a valid email."
-                ) from exc
+        try:
+            previous_email = booking.email
+            email_match = self.EMAIL_PATTERN.search(message)
+            if email_match:
+                try:
+                    booking.email = validate_email(
+                        email_match.group(0),
+                        check_deliverability=False
+                    ).normalized.lower()
+                except EmailNotValidError as exc:
+                    raise InvalidBookingRequest(
+                        "That email address doesn’t look valid. Please enter a valid email."
+                    ) from exc
+            if previous_email and booking.email and previous_email.lower() != booking.email.lower():
+                await self._invalidate_email_verification(booking)
+            elif booking.email is None and asked("email") and "@" in message:
+                candidate = message.strip()
+                try:
+                    booking.email = validate_email(
+                        candidate,
+                        check_deliverability=False
+                    ).normalized.lower()
+                except EmailNotValidError as exc:
+                    raise InvalidBookingRequest(
+                        "That email address doesn’t look valid. Please enter a valid email."
+                    ) from exc
+        except InvalidBookingRequest as exc:
+            # Keep going so valid fields in the same message are still saved.
+            deferred_error = deferred_error or exc
 
         # 2. Phone extraction
-        phone_match = self.PHONE_PATTERN.search(message)
-        if phone_match and len(phone_match.group(0).strip()) >= 7:
-            try:
-                self._set_valid_phone(booking, phone_match.group(0))
-            except InvalidPhoneNumber:
-                # A clearly detected but invalid phone deserves targeted feedback
-                # even when the user included it alongside other details.
-                raise
-            except InvalidBookingRequest:
-                if asked("phone"):
+        try:
+            phone_match = self.PHONE_PATTERN.search(message)
+            if phone_match and len(phone_match.group(0).strip()) >= 7:
+                try:
+                    self._set_valid_phone(booking, phone_match.group(0))
+                except InvalidPhoneNumber:
+                    # A clearly detected but invalid phone deserves targeted feedback
+                    # even when the user included it alongside other details.
                     raise
-        elif (
-            booking.phone is None
-            and asked("phone")
-            and re.search(r"\d", message)
-            and not self.INQUIRY_QUESTION_PATTERN.search(message)
-        ):
-            if re.fullmatch(r"\+?[\d\s().-]{7,20}", message.strip()):
-                self._set_valid_phone(booking, message.strip())
-            else:
-                raise InvalidBookingRequest(
-                    "That doesn't look like a phone number. Please include the number with its country/ISD code, e.g. +1 415 555 2671."
-                )
+                except InvalidBookingRequest:
+                    if asked("phone"):
+                        raise
+            elif (
+                booking.phone is None
+                and asked("phone")
+                and re.search(r"\d", message)
+                and not self.INQUIRY_QUESTION_PATTERN.search(message)
+            ):
+                if re.fullmatch(r"\+?[\d\s().-]{7,20}", message.strip()):
+                    self._set_valid_phone(booking, message.strip())
+                else:
+                    raise InvalidBookingRequest(
+                        "That doesn't look like a phone number. Please include the number with its country/ISD code, e.g. +1 415 555 2671."
+                    )
+        except InvalidBookingRequest as exc:
+            # Keep going so valid fields in the same message are still saved.
+            deferred_error = deferred_error or exc
 
         # 3. Name extraction
         clean_name_msg = message.strip().rstrip(".?! \t\n\r")
@@ -3309,6 +3382,11 @@ class AppointmentBookingService:
         requested_match = self.REQUESTED_TIME_TEXT_PATTERN.search(message)
         if requested_match:
             booking.requested_time_text = requested_match.group(0).strip()
+
+        # Every field that could be read is now on the booking; report the
+        # first problem (e.g. a phone number missing a digit) afterwards.
+        if deferred_error is not None:
+            raise deferred_error
 
     async def _sync_user_memory(self, booking: AppointmentModel, conversation_id: uuid.UUID) -> None:
         """Sync validated booking details into session-scoped UserMemory."""
@@ -3648,6 +3726,37 @@ class AppointmentBookingService:
         except Exception:
             logger.exception("Failed to query prior conversation messages for booking issue")
         return None
+
+    @classmethod
+    def _describe_missing(cls, missing: list[str]) -> str:
+        """Human-readable list of the booking fields that are still missing."""
+        phrases = {
+            "issue": "the reason for your meeting",
+            "name": "your full name",
+            "email": "your email address",
+            "company_name": "your company name",
+            "phone": "your mobile number",
+        }
+        items = [phrases[f] for f in missing if f in phrases]
+        if not items:
+            return "a few more details"
+        if len(items) == 1:
+            return items[0]
+        return ", ".join(items[:-1]) + " and " + items[-1]
+
+    @staticmethod
+    def _saved_field_labels(before: tuple, after: tuple) -> str:
+        """Labels of contact fields that went from empty to saved in this turn.
+
+        Both tuples are ordered (name, email, phone, company_name, ...).
+        """
+        labels = ("name", "email address", "phone number", "company name")
+        saved = [labels[i] for i in range(4) if not before[i] and after[i]]
+        if not saved:
+            return ""
+        if len(saved) == 1:
+            return saved[0]
+        return ", ".join(saved[:-1]) + " and " + saved[-1]
 
     @staticmethod
     def _missing_fields(booking: AppointmentModel) -> list[str]:

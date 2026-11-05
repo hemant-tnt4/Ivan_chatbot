@@ -104,6 +104,9 @@ class KBRouter:
 
         if not is_published and re.search(r"\b(?:nav|thethi|nav thethi|who is nav|services does nav|about nav|who's nav)\b", q_lower):
             topics.append(KnownTopic.NAV_PERSONA)
+        if re.search(r"\b(?:architect\s+bio|how\s+(?:does|do)\s+(?:nav|he)\s+measure|nav(?:'s)?\s+(?:metrics?|kpis?)|metrics?\s+(?:nav|he)\s+(?:tracks?|uses?)|kpis?\s+(?:nav|he)\s+(?:tracks?|uses?))\b", q_lower):
+            if KnownTopic.NAV_PERSONA not in topics:
+                topics.append(KnownTopic.NAV_PERSONA)
         elif is_published and re.search(r"\b(?:who is nav|about nav|nav's background|nav's bio|nav's credentials)\b", q_lower):
             topics.append(KnownTopic.NAV_PERSONA)
 

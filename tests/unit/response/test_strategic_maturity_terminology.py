@@ -53,7 +53,7 @@ def guardrail_validator():
 # ------------------------------------------------------------------------------
 # Test 1: Framework definition — explains methodology without assessment pitch
 # ------------------------------------------------------------------------------
-def test_1_framework_definition_without_pitch(prompt_builder, grounding_validator):
+def test_1_framework_definition_includes_verified_links_without_pitch(prompt_builder, grounding_validator):
     user_msg = "What is the Strategic Maturity Framework?"
     request = ResponseGenerationRequest(
         current_user_message=user_msg,
@@ -65,8 +65,9 @@ def test_1_framework_definition_without_pitch(prompt_builder, grounding_validato
     messages = prompt_builder.build(request)
     system_text = messages[0].content
 
-    # System prompt must instruct explaining methodology without pushing assessment
-    assert "Framework Definition ('What is the Strategic Maturity Framework?'): Explain the underlying methodology, purpose, and 5×5 structure. Do NOT automatically push the user to take an assessment or append unprompted assessment links." in system_text
+    # System prompt includes both verified resource links without turning the answer into a pitch.
+    assert "Framework Definition ('What is SMAF?' or 'What is the Strategic Maturity Framework?')" in system_text
+    assert "Include both the Strategic Maturity Assessment link (https://nav.ac/dma7t) and sample report link (https://nav.ac/dmars)" in system_text
 
     # Simulated response explaining the framework
     response = (
