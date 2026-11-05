@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from html import escape
 from typing import Optional
-c from urllib.parse import urlsplit
+from urllib.parse import urlsplit
 
 from email_validator import EmailNotValidError, validate_email
 from sqlalchemy import select
