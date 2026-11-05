@@ -159,7 +159,8 @@ class EmailOTPService:
 <body style="margin:0;padding:0;background-color:#f1f3f3;font-family:Arial,Helvetica,sans-serif;color:#263336;-webkit-text-size-adjust:100%;">
 <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" style="background-color:#f1f3f3;border-collapse:collapse"><tr><td align="center" style="padding:32px 12px">
 <table role="presentation" class="email-shell" border="0" cellspacing="0" cellpadding="0" style="width:100%;max-width:560px;background-color:#ffffff;border-collapse:collapse">
-<tr><td class="email-pad" style="padding:30px 40px 12px;border-top:5px solid #153c46">
+<tr><td height="5" style="height:5px;padding:0;background-color:#ffcc00;font-size:0;line-height:5px">&nbsp;</td></tr>
+<tr><td class="email-pad" style="padding:30px 40px 12px">
 <p style="margin:0">{logo_block}</p>
 <h1 class="mobile-heading" style="margin:24px 0 18px;color:#1d2c30;font-size:27px;line-height:34px;font-weight:700">Verify your email address</h1>
 <p style="margin:0 0 14px;font-size:15px;line-height:24px;color:#435256">Hello,</p>
