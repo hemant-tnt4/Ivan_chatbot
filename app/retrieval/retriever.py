@@ -180,6 +180,11 @@ class Retriever:
             if not any(e.chunk_id == g_ev.chunk_id for e in authoritative):
                 authoritative.append(g_ev)
 
+        # 2f. Consolidated guest roster lookup (e.g. list all podcast guests, who has Nav interviewed)
+        roster_ev = await self._lookup_guest_roster(query.query_text)
+        if roster_ev and not any(e.chunk_id == roster_ev.chunk_id for e in authoritative):
+            authoritative.append(roster_ev)
+
         # 3. Latest column lookup (e.g. latest column, most recent column, link to latest column)
         latest_col = await self._lookup_latest_column(query.query_text)
         if latest_col and not any(e.chunk_id == latest_col.chunk_id for e in authoritative):
@@ -1357,6 +1362,552 @@ class Retriever:
                         break
 
         return combined_evidence
+
+    # ---------------------------------------------------------------------
+    # Consolidated Guest Roster Discovery (structured metadata lookup)
+    # ---------------------------------------------------------------------
+
+    GUEST_ROSTER_QUERY_PATTERN = re.compile(
+        # Imperative asks, e.g. "provide me a list of guests", "list all podcast guests"
+        r"\b(?:list|lists|listing|give|provide|share|show|tell|name|names|find|get|see|know)\b"
+        r"[^?!\n]{0,40}\b(?:me\s+)?(?:a\s+|the\s+|all\s+|every\s+|complete\s+|full\s+)?"
+        r"(?:podcasts?\s+|shows?\s+|episodes?\s+|channels?\s+|interviews?\s+)?guests?\b"
+        # Roster/list phrasings, e.g. "guest list", "podcast guest roster"
+        r"|\bguests?\s+(?:list|roster|lineup)\b"
+        r"|\b(?:podcast|show|episode|channel)s?\s+(?:guest\s+)?roster\b"
+        # "all/every/complete/full guests"
+        r"|\b(?:all|every|complete|full|entire)\s+(?:the\s+)?(?:podcasts?\s+|shows?\s+|episodes?\s+)?guests?\b"
+        # "Who has Nav interviewed / featured / hosted ...?"
+        r"|\bwho\s+(?:has|have|had|did|does|do)\s+(?:nav(?:\s+thethi)?\s+|he\s+)"
+        r"?(?:interviewed|featured|hosted|welcomed|spoken\s+(?:with|to)|spoke\s+(?:with|to)|talked\s+(?:with|to))\b"
+        # "Who ... appeared / was a guest / been interviewed ... (on the podcast/show)?"
+        r"|\bwho\s+(?:has|have|had|was|were|are|is|did|does)[^?!\n]{0,80}"
+        r"\b(?:appeared|been\s+a\s+guest|been\s+(?:on|in|featured)|featured|interviewed)\b"
+        r"[^?!\n]{0,80}\b(?:podcasts?|shows?|episodes?|channels?|interviews?|tnts?|ctmc|cmtc|maturity\s*code)\b"
+        # "guests who appeared / featured ... on the podcast"
+        r"|\bguests?\b[^?!\n]{0,80}\b(?:appear(?:ed|s)?|been\s+(?:on|in|featured)|featured|interviewed)\b"
+        r"[^?!\n]{0,80}\b(?:podcasts?|shows?|episodes?|channels?|interviews?|tnts?|ctmc|cmtc|maturity\s*code)\b"
+        # "how many guests ... on the show/podcast?"
+        r"|\bhow\s+many\s+(?:guests?|interviewees?|panelists?|people)\b[^?!\n]{0,50}"
+        r"\b(?:podcasts?|shows?|episodes?|channels?|interviews?)\b"
+        # "who's been on the podcast?"
+        r"|\bwho(?:'s|’s)\s+(?:been\s+)?(?:on|in|featured\s+(?:on)?)\s+(?:the\s+)?"
+        r"(?:podcasts?|shows?|channel|channels|tnts?|ctmc|cmtc)\b"
+        # "who are/were the guests (on ...)?"
+        r"|\bwho\s+(?:are|were)\s+(?:the\s+|nav(?:'s|’s)?\s+(?:thethi(?:'s|’s)?\s+)?)?guests?\b"
+    )
+
+    @classmethod
+    def _is_guest_roster_query(cls, query_text: str) -> bool:
+        """Detect consolidated guest-discovery intents (list all guests, who has Nav interviewed, etc.)."""
+        if not query_text or not query_text.strip():
+            return False
+        q_lower = query_text.lower()
+
+        # Recency asks ("who was the latest guest") belong to the latest-episode lookup
+        if re.search(r"\b(?:latest|lastest|most\s+recent|newest|last|recent|current)\b[^?!\n]{0,30}\bguest", q_lower):
+            return False
+
+        # Unverified channel inquiries must follow the unverified-channel path
+        if re.search(r"\bctnc\b", q_lower):
+            return False
+
+        # Webinar-only asks are not podcast guest rosters
+        if re.search(r"\bwebinars?\b", q_lower) and not re.search(r"\bpodcasts?\b", q_lower):
+            return False
+
+        # Specific episode asks belong to the exact-episode lookup
+        if re.search(r"\b(?:episode|ep)\s*[:#]?\s*\d+\b", q_lower) or re.match(r"^\s*e\s*\d+\b", q_lower):
+            return False
+
+        return bool(cls.GUEST_ROSTER_QUERY_PATTERN.search(q_lower))
+
+    @staticmethod
+    def _canonical_guest_key(name: str) -> str:
+        """Canonicalize a guest display name for duplicate-proof roster grouping."""
+        n = (name or "").strip().lower()
+        if not n:
+            return ""
+        n = re.sub(r"\b(?:dr\.?|mr\.?|ms\.?|mrs\.?|prof\.?)\b", " ", n)
+        n = re.sub(r"\([^)]*\)", " ", n)  # e.g. "Thomas (Tom) Fox"
+        n = re.sub(r"[^a-z0-9\- ]+", " ", n)
+        n = re.sub(r"\s+", " ", n).strip()
+        if not n:
+            return ""
+        return GUEST_ALIASES.get(n) or n
+
+    # Placeholder titles produced by low-quality YouTube-derived chunks. They carry no
+    # episode identity and, when attributed to several guests at once, must not be shown.
+    GENERIC_EPISODE_EXACT = {
+        "podcast episode",
+        "podcast",
+        "episode",
+        "full episode",
+        "new episode",
+        "video",
+        "youtube video",
+        "youtube",
+    }
+    GENERIC_EPISODE_LABEL_RE = re.compile(r"^(?:episode|ep|e)[:#\s]*\d+$", re.IGNORECASE)
+    # Series/trailer names parsed as "guests" from YouTube-derived metadata.
+    NON_PERSON_GUEST_LABEL_RE = re.compile(
+        r"\b(?:series|playlist|trailer|compilation|highlight|highlights|webinar|season|channel)\b",
+        re.IGNORECASE,
+    )
+
+    @staticmethod
+    def _normalize_episode_number(value: Any) -> Optional[int]:
+        """Parse a plausible podcast episode number; rejects years/ids like '2026'."""
+        if value is None or isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            n = value
+        else:
+            s = str(value).strip()
+            m = re.search(r"\d+", s) if not s.isdigit() else None
+            if not s.isdigit() and not m:
+                return None
+            n = int(m.group(0) if m else s)
+        return n if 1 <= n <= 999 else None
+
+    @classmethod
+    def _is_generic_episode_title(cls, title: str) -> bool:
+        """True for titles that carry no episode identity ('Podcast Episode', 'Episode 3')."""
+        t = re.sub(r"\s+", " ", (title or "").strip().strip('"').strip("“”").strip())
+        if not t:
+            return True
+        return t.lower() in cls.GENERIC_EPISODE_EXACT or bool(cls.GENERIC_EPISODE_LABEL_RE.match(t))
+
+    @classmethod
+    def _is_non_person_guest_label(cls, name: str) -> bool:
+        """True when the parsed 'guest' is a label (a series/trailer name), not a person."""
+        return bool(cls.NON_PERSON_GUEST_LABEL_RE.search((name or "").strip()))
+
+    @staticmethod
+    def _clean_roster_role(role: str) -> str:
+        """Drop non-roles ('Not explicitly stated in the transcript…') and cap run-on values."""
+        r = re.sub(r"\s+", " ", (role or "").strip())
+        if not r or re.search(r"\bnot\s+(?:explicit(?:ly)?|named|stated|specified)\b", r, re.IGNORECASE):
+            return ""
+        if len(r) > 120:
+            r = r[:117].rsplit(" ", 1)[0].rstrip(",;") + "…"
+        return r
+
+    @staticmethod
+    def _roster_video_id(url: str) -> str:
+        m = re.search(r"(?:v=|youtu\.be/|/shorts/|/embed/)([A-Za-z0-9_\-]{6,})", url or "")
+        return m.group(1) if m else ""
+
+    @classmethod
+    def _fix_inverted_guest_fields(cls, guest_name: str, guest_role: str) -> Tuple[str, str]:
+        """
+        Some indexed/live titles store 'Role (Guest)': guest_name ends up holding the role
+        and guest_role holds the actual person. Swap when the stored role itself resolves to
+        a verified guest name while the stored name does not (e.g. guest_name='Celebrity CMO',
+        guest_role='Jeffrey Hayzlett').
+        """
+        gn, gr = (guest_name or "").strip(), (guest_role or "").strip()
+        if gn and gr:
+            gr_known = cls._canonical_guest_key(gr) in GUEST_ALIASES.values()
+            gn_known = cls._canonical_guest_key(gn) in GUEST_ALIASES.values()
+            if gr_known and not gn_known:
+                return gr, gn
+        return gn, gr
+
+    @staticmethod
+    def _roster_episode_identity(ep_number: Optional[int], watch_url: str = "", title: str = "") -> str:
+        """Canonical identity for a roster episode record (dedupes chunk/live variants)."""
+        if ep_number is not None:
+            return f"n:{int(ep_number)}"
+        m = re.search(r"v=([A-Za-z0-9_\-]{6,})", watch_url or "")
+        if m:
+            return f"v:{m.group(1)}"
+        normalized_title = re.sub(r"\s+", " ", (title or "").strip().lower())[:70]
+        return f"t:{normalized_title}"
+
+    @staticmethod
+    def _roster_episode_quality(ep: Dict[str, Any]) -> Tuple[int, int]:
+        """Ordering key: prefer records with a real title and a plausible episode number."""
+        return (
+            1 if (ep.get("episode_title") or "").strip() else 0,
+            1 if ep.get("episode_number") is not None else 0,
+        )
+
+    def _roster_insert_episode(self, rec: Dict[str, Any], ep: Dict[str, Any]) -> None:
+        """Insert an episode record, preferring the most informative variant on collisions."""
+        ep_number = self._normalize_episode_number(ep.get("episode_number"))
+        title = re.sub(r"\s+", " ", (ep.get("episode_title") or "").strip().strip('"').strip("“”").strip())
+        if self._is_generic_episode_title(title) or title.lower() == (ep.get("show_name") or "").strip().lower():
+            title = ""
+        key = self._roster_episode_identity(ep_number, ep.get("watch_url") or "", title)
+        candidate = {**ep, "episode_number": ep_number, "episode_title": title}
+        current = rec["episodes"].get(key)
+        if current is None or (
+            ep_number is not None and current.get("episode_number") is None
+        ) or self._roster_episode_quality(candidate) > self._roster_episode_quality(current):
+            rec["episodes"][key] = candidate
+
+    @staticmethod
+    def _consolidate_roster_records(guest_records: Dict[Any, Dict[str, Any]]) -> None:
+        """
+        Post-pass over the assembled guest records:
+        a) within one guest, collapse parse-variant records of the same YouTube video
+           (e.g. placeholder-title chunks parsed under a different episode number);
+        b) when the same video is claimed by several guests, keep only attributions
+           backed by a real episode title and drop placeholder-title claims, so that
+           generic 'Podcast Episode' metadata does not misattribute guests.
+        """
+        # a) same video, one guest
+        for rec in guest_records.values():
+            by_vid: Dict[str, List[str]] = {}
+            for key, ep in rec["episodes"].items():
+                vid = Retriever._roster_video_id(ep.get("watch_url") or "")
+                if vid:
+                    by_vid.setdefault(vid, []).append(key)
+            for keys in by_vid.values():
+                if len(keys) <= 1:
+                    continue
+                best_key = max(keys, key=lambda k: Retriever._roster_episode_quality(rec["episodes"][k]))
+                best = rec["episodes"][best_key]
+                if best.get("episode_number") is None:
+                    for k in keys:
+                        if k != best_key and rec["episodes"][k].get("episode_number") is not None:
+                            best["episode_number"] = rec["episodes"][k]["episode_number"]
+                            break
+                for k in keys:
+                    if k != best_key:
+                        del rec["episodes"][k]
+
+        # b) same video, several guests
+        vid_claims: Dict[str, List[Tuple[Any, str]]] = {}
+        for gkey, rec in guest_records.items():
+            for key, ep in rec["episodes"].items():
+                vid = Retriever._roster_video_id(ep.get("watch_url") or "")
+                if vid:
+                    vid_claims.setdefault(vid, []).append((gkey, key))
+        for claims in vid_claims.values():
+            if len({gkey for gkey, _ in claims}) <= 1:
+                continue
+            titled = {
+                (gkey, key)
+                for gkey, key in claims
+                if (guest_records[gkey]["episodes"].get(key) or {}).get("episode_title")
+            }
+            for gkey, key in claims:
+                if (gkey, key) not in titled:
+                    del guest_records[gkey]["episodes"][key]
+
+    async def _lookup_guest_roster(self, query_text: str) -> Optional[RetrievedEvidence]:
+        """
+        Build a consolidated, de-duplicated guest roster from structured episode metadata
+        (indexed records first, live YouTube enrichment when available). Guests are never
+        invented: only guests recorded in verified episode metadata are listed, results are
+        grouped by show, and the list is explicitly labeled as non-exhaustive.
+        """
+        if not self._is_guest_roster_query(query_text):
+            return None
+
+        q_lower = query_text.lower()
+
+        # A named-person question follows the dedicated per-guest lookup path instead.
+        # (Cannot use detect_query_entities here: its question-fragment fallback can
+        # misclassify non-person phrases like "who appeared" as a guest name.)
+        named_guest_present = any(
+            re.search(rf"\b{re.escape(alias)}\b", q_lower)
+            for alias in GUEST_ALIASES
+        )
+        if named_guest_present:
+            return None
+
+        wants_ctmc = bool(re.search(r"\b(?:ctmc|cmtc|maturity\s*code|cracking\s+the\s+maturity\s+code)\b", q_lower))
+        wants_tnt = bool(re.search(
+            r"\b(?:tnt|tnts|nav(?:\s+thethi)?(?:'s|’s)?\s+(?:show|podcast)|the\s+nav\s+thethi\s+(?:show|podcast))\b",
+            q_lower
+        ))
+        if wants_ctmc and not wants_tnt:
+            include_tnt, include_ctmc = False, True
+        elif wants_tnt and not wants_ctmc:
+            include_tnt, include_ctmc = True, False
+        else:
+            include_tnt, include_ctmc = True, True
+
+        guest_records: Dict[Tuple[str, str], Dict[str, Any]] = {}
+
+        # ---- 1. Structured metadata lookup across indexed records ----
+        conditions = [
+            DocumentChunkModel.chunk_metadata["guest_name"].astext.isnot(None),
+            DocumentChunkModel.chunk_metadata["guest_name"].astext != "",
+        ]
+        try:
+            stmt = (
+                select(DocumentChunkModel)
+                .options(selectinload(DocumentChunkModel.document))
+                .where(and_(*conditions))
+                .order_by(DocumentChunkModel.chunk_index.asc())
+                .limit(500)
+            )
+            res = await self.session.execute(stmt)
+            chunks = self._extract_chunks_from_db_result(res)
+            for chunk in chunks:
+                meta = chunk.chunk_metadata or {}
+                # Inversion correction: some indexed YouTube segment titles store Role|Guest,
+                # leaving guest_name=role and guest_role=person. When the stored role itself
+                # resolves to a verified guest name, swap them so one real person is not
+                # split into a duplicate "role" guest entry.
+                guest_raw, stored_role = self._fix_inverted_guest_fields(
+                    meta.get("guest_name") or "", meta.get("guest_role") or ""
+                )
+                if not guest_raw:
+                    continue
+                if self._is_non_person_guest_label(guest_raw):
+                    continue
+                show_name = self._identify_chunk_show_name(chunk)
+                is_ctmc_show = "cracking" in show_name.lower()
+                if is_ctmc_show and not include_ctmc:
+                    continue
+                if not is_ctmc_show and not include_tnt:
+                    continue
+
+                ckey = self._canonical_guest_key(guest_raw)
+                if not ckey:
+                    continue
+                bucket = "ctmc" if is_ctmc_show else "tnt"
+                is_webinar_rec = (meta.get("content_kind") == "webinar") or (meta.get("is_webinar") is True)
+                rec = guest_records.setdefault(
+                    (ckey, bucket),
+                    {
+                        "display": guest_raw,
+                        "role": self._clean_roster_role(stored_role),
+                        "live_verified": False,
+                        "episodes": {},
+                    },
+                )
+                role_val = self._clean_roster_role(stored_role)
+                if role_val and not rec["role"]:
+                    rec["role"] = role_val
+                ep_title = extract_clean_episode_title(meta, chunk.heading_path) or ""
+                self._roster_insert_episode(rec, {
+                    "episode_number": meta.get("episode_number"),
+                    "episode_title": ep_title,
+                    "publication_date": meta.get("publication_date") or meta.get("raw_publication_date") or "",
+                    "watch_url": meta.get("watch_url") or meta.get("direct_watch_url") or "",
+                    "show_name": show_name,
+                    "is_webinar": is_webinar_rec,
+                })
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning(f"Guest roster indexed-record lookup failed: {e}")
+
+        # ---- 2. Live YouTube enrichment (both official channels) ----
+        if self.youtube_service:
+            sec_cid = (
+                getattr(self.youtube_service, "secondary_channel_id", "")
+                or getattr(__import__("app.core.config", fromlist=["settings"]).settings, "YOUTUBE_CTMC_CHANNEL_ID", "")
+                or "UCAXegx7fGly_3S-urgpg3vQ"
+            )
+            prim_cid = getattr(self.youtube_service, "primary_channel_id", "") or ""
+            targets = []
+            if include_tnt:
+                targets.append(("tnt", prim_cid))
+            if include_ctmc:
+                targets.append(("ctmc", sec_cid))
+            for bucket, cid in targets:
+                if not cid:
+                    continue
+                try:
+                    videos = await self.youtube_service.get_channel_videos(channel_id=cid)
+                except Exception as e:
+                    import logging
+                    logging.getLogger(__name__).warning(f"Guest roster YouTube enrichment failed for {cid}: {e}")
+                    continue
+                for v in videos:
+                    if getattr(v, "channel_id", "") and v.channel_id != cid:
+                        continue  # verify channel ownership if the metadata is present
+                    if not getattr(v, "is_episode", False) or v.is_short or getattr(v, "is_webinar", False):
+                        continue
+                    if 0 < v.duration_seconds < 600:
+                        continue
+                    guest_raw, live_role = self._fix_inverted_guest_fields(
+                        v.guest_name or "", v.guest_role or ""
+                    )
+                    if not guest_raw:
+                        continue
+                    if self._is_non_person_guest_label(guest_raw):
+                        continue
+                    ckey = self._canonical_guest_key(guest_raw)
+                    if not ckey:
+                        continue
+                    rec = guest_records.setdefault(
+                        (ckey, bucket),
+                        {
+                            "display": guest_raw,
+                            "role": self._clean_roster_role(live_role),
+                            "live_verified": True,
+                            "episodes": {},
+                        },
+                    )
+                    role_val = self._clean_roster_role(live_role)
+                    if role_val and not rec["role"]:
+                        rec["role"] = role_val
+                    rec["live_verified"] = True
+                    clean_title = self._clean_youtube_title(v.title)
+                    # Live record supplements rather than overrides indexed metadata.
+                    self._roster_insert_episode(rec, {
+                        "episode_number": v.episode_number,
+                        "episode_title": clean_title or v.title,
+                        "publication_date": v.published_date or "",
+                        "watch_url": v.canonical_url or "",
+                        "show_name": v.channel_title or "",
+                        "is_webinar": False,
+                    })
+
+        if not guest_records:
+            # Never fabricate a roster: without verified guest records there is no answer.
+            return None
+
+        # ---- 2.5 Consolidate video-variant duplicates and drop conflicting placeholder attributions ----
+        self._consolidate_roster_records(guest_records)
+        guest_records = {
+            gk: rec for gk, rec in guest_records.items() if rec["episodes"]
+        }
+        if not guest_records:
+            return None
+
+        # ---- 3. Render consolidated, show-grouped roster evidence ----
+        lines: List[str] = ["#### Verified Podcast Guests Across Available Records", ""]
+
+        def _sorted_eps(rec: Dict[str, Any]):
+            eps = list(rec["episodes"].values())
+            eps.sort(
+                key=lambda ep: (
+                    ep.get("episode_number") if isinstance(ep.get("episode_number"), int) else 0,
+                    ep.get("publication_date") or "",
+                ),
+                reverse=True
+            )
+            return eps
+
+        def _guest_sort_key(item: Tuple[Tuple[str, str], Dict[str, Any]]):
+            (gkey_s, _), rec = item
+            return (rec["display"] or gkey_s).lower()
+
+        tnt_items = [(k, r) for k, r in guest_records.items() if k[1] == "tnt"]
+        tnt_items.sort(key=_guest_sort_key)
+        ctmc_items = [(k, r) for k, r in guest_records.items() if k[1] == "ctmc"]
+        ctmc_items.sort(key=_guest_sort_key)
+
+        counts = {"tnt": {"guests": len(tnt_items), "episodes": sum(len(r["episodes"]) for _, r in tnt_items)}}
+        counts["ctmc"] = {"guests": len(ctmc_items), "episodes": sum(len(r["episodes"]) for _, r in ctmc_items)}
+
+        if tnt_items:
+            lines.append(
+                f"**The Nav Thethi Show (TNT)** — {counts['tnt']['guests']} distinct verified guest(s) "
+                f"across {counts['tnt']['episodes']} episode record(s) in available records:"
+            )
+            lines.append("")
+            for (_, _), rec in tnt_items:
+                eps = _sorted_eps(rec)
+                shown = eps[:5]
+                role_txt = rec["role"] or ""
+                for ep in shown:
+                    ep_label = (
+                        f"Episode {ep['episode_number']}"
+                        if ep.get("episode_number")
+                        else "Webinar/Session"
+                    )
+                    title_txt = (ep.get("episode_title") or "").strip()
+                    entry = f"- **{rec['display']}**"
+                    if role_txt:
+                        entry += f" ({role_txt})"
+                    if title_txt:
+                        entry += f" — {ep_label}: \"{title_txt}\""
+                    else:
+                        entry += f" — {ep_label}"
+                    watch = (ep.get("watch_url") or "").strip()
+                    if watch.startswith("http"):
+                        entry += f" — [Watch]({watch})"
+                    lines.append(entry)
+                if len(eps) > len(shown):
+                    lines.append(f"- **{rec['display']}** — {len(eps) - len(shown)} additional episode record(s) beyond the top {len(shown)} above")
+            lines.append("")
+            lines.append("- Channel: [The Nav Thethi Show on YouTube](https://www.youtube.com/@TheNavThethiShow)")
+            lines.append("")
+
+        if ctmc_items:
+            lines.append(
+                f"**Cracking the Maturity Code (CTMC)** — {counts['ctmc']['guests']} distinct verified guest(s) "
+                f"across {counts['ctmc']['episodes']} episode record(s) in available records:"
+            )
+            lines.append("")
+            for (_, _), rec in ctmc_items:
+                eps = _sorted_eps(rec)
+                shown = eps[:5]
+                role_txt = rec["role"] or ""
+                for ep in shown:
+                    ep_label = (
+                        f"Episode {ep['episode_number']}"
+                        if ep.get("episode_number")
+                        else ("Webinar/Session" if ep.get("is_webinar") else "Episode")
+                    )
+                    title_txt = (ep.get("episode_title") or "").strip()
+                    entry = f"- **{rec['display']}**"
+                    if role_txt:
+                        entry += f" ({role_txt})"
+                    if title_txt:
+                        entry += f" — {ep_label}: \"{title_txt}\""
+                    else:
+                        entry += f" — {ep_label}"
+                    watch = (ep.get("watch_url") or "").strip()
+                    if watch.startswith("http"):
+                        entry += f" — [Watch]({watch})"
+                    lines.append(entry)
+                if len(eps) > len(shown):
+                    lines.append(f"- **{rec['display']}** — {len(eps) - len(shown)} additional episode record(s) beyond the top {len(shown)} above")
+            lines.append("")
+            lines.append("- Channel: [Maturity Code on YouTube](https://www.youtube.com/@MaturityCode/)")
+            lines.append("")
+
+        lines.append(
+            "Note: This roster consolidates guests verified in the available records above. "
+            "It is not an exhaustive claim of every guest ever featured, and newly published "
+            "episodes may not yet be reflected in these records."
+        )
+
+        content = "\n".join(lines)
+
+        channel_scope = []
+        if tnt_items:
+            channel_scope.append("The Nav Thethi Show")
+        if ctmc_items:
+            channel_scope.append("Cracking the Maturity Code")
+
+        return RetrievedEvidence(
+            chunk_id="podcast-guest-roster",
+            document_id="podcast-guest-roster-doc",
+            document_name="Podcast Guest Roster",
+            content=content,
+            similarity_score=1.0,
+            token_count=len(content.split()),
+            source_type="PUBLISHED_CONTENT",
+            scope_type="shared",
+            section="Podcasts",
+            heading_path="Podcasts > Guest Roster",
+            metadata={
+                "content_kind": "podcast_guest_roster",
+                "guest_roster": True,
+                "channel_scope": channel_scope,
+                "guest_counts": {
+                    "tnt": counts["tnt"]["guests"],
+                    "ctmc": counts["ctmc"]["guests"],
+                },
+                "episode_counts": {
+                    "tnt": counts["tnt"]["episodes"],
+                    "ctmc": counts["ctmc"]["episodes"],
+                },
+                "the_nav_thethi_show": "https://www.youtube.com/@TheNavThethiShow",
+                "maturity_code": "https://www.youtube.com/@MaturityCode/",
+            }
+        )
 
     async def _lookup_latest_episode_from_db(
         self,

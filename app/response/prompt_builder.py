@@ -18,6 +18,7 @@ from app.response.schemas import (
     ExternalState,
     ResponseGenerationRequest,
 )
+from app.response.assessment_naming import ASSESSMENT_NAMING_INSTRUCTION
 
 
 class ResponsePromptBuilder:
@@ -277,7 +278,12 @@ class ResponsePromptBuilder:
             "  * Documented Methodologies: When asked what methodologies Nav uses, ONLY describe his documented methodologies: The MATURITY Code™ (8 operating principles), SMAF 5×5 (Strategic Maturity Assessment Framework evaluating 30 vectors across 5 pillars), and the Veto Protocol (Human-in-the-Loop and Human-on-the-Loop governance).\n"
             "  * Nav's Transformation Philosophy: Only state documented philosophies: Measure before manage (baseline via SMAF 5×5); Yield over activity; AI transformation as an operating model and governance reform (not a tech procurement race); human authority and veto on high-stakes actions; never automate broken processes; defund or pause unproven tools; moving workforce from prompters to orchestrators; model-agnostic sovereignty."
         )
-        content = f"{content}{topic_directive}{role_directive}{consultative_directive}{discovery_directive}{alignment_directive}{credibility_directive}{attribution_directive}{formatting_directive}{security_directive}"
+        content = (
+            f"{content}{topic_directive}{role_directive}{consultative_directive}"
+            f"{discovery_directive}{alignment_directive}{credibility_directive}"
+            f"{attribution_directive}{formatting_directive}{security_directive}"
+            f"\n\n{ASSESSMENT_NAMING_INSTRUCTION}"
+        )
         if validation_feedback:
             content = (
                 f"{content}\n\nRESPONSE REVISION REQUIREMENT:\n"

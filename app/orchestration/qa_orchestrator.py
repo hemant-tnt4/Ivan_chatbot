@@ -54,6 +54,7 @@ from app.intelligence.task_policy import TaskExecutionPolicy
 from app.retrieval.entity_matching import resolve_coreference
 from app.orchestration.schemas import QAPipelineMetadata, QARequest, QAResponse, QAStatus
 from app.response.generator import ResponseGenerator
+from app.response.assessment_naming import normalize_assessment_naming
 from app.response.punctuation_sanitizer import sanitize_em_dashes
 from app.response.schemas import (
     ActionState,
@@ -8078,6 +8079,7 @@ class ConversationQAOrchestrator:
         if cleaned and not cleaned[0].isupper() and (text[0].isupper() or len(text) > 0):
             cleaned = cleaned[0].upper() + cleaned[1:]
         cleaned = sanitize_em_dashes(cleaned)
+        cleaned = normalize_assessment_naming(cleaned)
         return cleaned if cleaned else text
 
     @classmethod

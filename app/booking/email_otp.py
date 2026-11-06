@@ -163,8 +163,8 @@ class EmailOTPService:
 <!-- Updated top bar to exact brand yellow hex: #FFDB1A -->
 <tr><td height="5" style="height:5px;padding:0;background-color:#FFDB1A;font-size:0;line-height:5px">&nbsp;</td></tr>
 
-<!-- Added isolated header row with exact brand blue background: #002157 -->
-<tr><td class="email-pad" align="left" style="background-color:#002157;padding:20px 40px 20px 15px;">
+<!-- Added isolated header row with exact brand blue background: #002157 and reduced top/bottom padding to 14px -->
+<tr><td class="email-pad" align="left" style="background-color:#002157;padding:14px 40px 14px 15px;">
 <p style="margin:0">{logo_block}</p>
 </td></tr>
 
@@ -189,6 +189,7 @@ class EmailOTPService:
 <p style="margin:0 0 14px;font-size:12px;line-height:18px;color:#566569">For data privacy inquiries or governance oversight, visit our <a href="https://www.navthethi.com/privacy" style="color:#153c46;text-decoration:underline">Privacy Policy</a> or contact <a href="mailto:privacy@navthethi.com" style="color:#153c46;text-decoration:underline">privacy@navthethi.com</a>.</p>
 <p style="margin:0;font-size:11px;line-height:17px;color:#68777a">Ivan is an autonomous AI representative operating under the TNT4 Veto Protocol framework. Final advisory engagements and calendar commitments remain subject to human review.</p>
 </td></tr></table></td></tr></table></body></html>"""
+
     async def send(self, session_id: str, raw_email: str, *, resend: bool = False) -> None:
         email = normalize_email(raw_email)
         booking, token_hash = await self._resolve_booking(session_id, email)
