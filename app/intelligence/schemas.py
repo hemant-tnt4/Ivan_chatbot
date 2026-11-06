@@ -48,6 +48,49 @@ class NavConcernFacet(str, Enum):
     CASE_STUDIES = "case_studies"
     CLIENT_OUTCOMES = "client_outcomes"
 
+class ConversationMode(str, Enum):
+    """Conversational mode for tone and humor routing."""
+    BUSINESS = "business"
+    META_PERSONA = "meta_persona"
+    PLAYFUL_CHALLENGE = "playful_challenge"
+    DISTRESS = "distress"
+    OTHER = "other"
+
+
+class HumorPolicy(str, Enum):
+    """Deterministic humor policy governing the response tone."""
+    FORBIDDEN = "forbidden"
+    ALLOWED_LIGHT = "allowed_light"
+    ENCOURAGED = "encouraged"
+
+
+class ScopeFit(str, Enum):
+    """Assessment of whether a query fits Ivan's advisory role."""
+    IN_SCOPE = "in_scope"
+    NAV_PERSONAL_IRRELEVANT = "nav_personal_irrelevant"
+    PERSONA_META = "persona_meta"
+    OUT_OF_SCOPE = "out_of_scope"
+
+
+class EvidenceCoverage(str, Enum):
+    """Degree of factual evidence coverage retrieved for an in-scope question."""
+    SUFFICIENT = "sufficient"
+    PARTIAL = "partial"
+    NONE = "none"
+
+
+class GapStrategy(str, Enum):
+    """Deterministic strategy for handling conversational scope and evidence gaps."""
+    SERIOUS_EMPATHETIC = "serious_empathetic"
+    SERIOUS_OR_POLITE_NONDISCLOSURE = "serious_or_polite_nondisclosure"
+    WITTY_NAV_TRIVIA_DEFLECT = "witty_nav_trivia_deflect"
+    WITTY_DEFLECT_AND_PIVOT = "witty_deflect_and_pivot"
+    WITTY_PERSONA_ANSWER = "witty_persona_answer"
+    HONEST_GAP_WITH_WIT = "honest_gap_with_wit"
+    ANSWER_WHAT_I_KNOW = "answer_what_i_know"
+    NORMAL_ANSWER = "normal_answer"
+
+
 
 class NavConcernClassification(BaseModel):
     category: NavConcernCategory
@@ -97,6 +140,13 @@ class IntentResult(BaseModel):
     ]] = None
     context_sensitivity: Optional[Literal["ordinary", "sensitive", "uncertain"]] = None
     nav_concern: Optional[NavConcernClassification] = None
+    conversation_mode: ConversationMode = ConversationMode.BUSINESS
+    humor_policy: Optional[HumorPolicy] = None
+    scope_fit: ScopeFit = ScopeFit.IN_SCOPE
+    scope_reason: Optional[str] = None
+    is_distress_or_sensitive: bool = False
+    evidence_coverage: Optional[EvidenceCoverage] = None
+    gap_strategy: Optional[GapStrategy] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 

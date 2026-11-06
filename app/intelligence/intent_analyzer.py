@@ -12,14 +12,23 @@ from app.intelligence.prompts import (
 )
 from app.intelligence.privacy_context import (
     classify_privacy_context,
+    classify_health_tone_tier,
+    compute_humor_policy,
+    compute_evidence_coverage,
+    compute_gap_strategy,
     is_nav_health_statement,
     is_privacy_request_form,
 )
 from app.intelligence.schemas import (
+    ConversationMode,
+    EvidenceCoverage,
+    GapStrategy,
+    HumorPolicy,
     IntentAnalysisInput,
     IntentResult,
     IntentType,
     NavConcernClassification,
+    ScopeFit,
 )
 from app.intelligence.nav_concern_classifier import NavConcernClassifier
 from app.intelligence.task_policy import TaskExecutionPolicy
@@ -169,6 +178,24 @@ class IntentAnalyzer:
         r")",
         re.IGNORECASE
     )
+    _FAST_PATH_BUSINESS_NEGATIVE_GUARD = re.compile(
+        r"\b(?:"
+        r"report|strategy|governance|assessment|smaf|tnt4|veto|maturity|framework|"
+        r"enterprise|revenue|profit|p&l|client|customer|project|audit|production|"
+        r"operations?|cost|pricing|contract|meeting|appointment|schedule|book|booking|"
+        r"roadmap|transformation|pipeline|metrics|data|infrastructure"
+        r")\b",
+        re.IGNORECASE
+    )
+    _FAST_PATH_SAFETY_NEGATIVE_GUARD = re.compile(
+        r"\b(?:"
+        r"hospital|hospitali[sz]ed|sick|illness|severe\s+illness|injury|injuries|injured|hurt|accident|pain|severe|"
+        r"suffer(?:ing)?|dying|died|death|passed\s+away|cancer|emergency|trauma|"
+        r"grief|scared|stress|stressed|depress(?:ed|ing)?|suicid(?:e|al)"
+        r")\b",
+        re.IGNORECASE
+    )
+
     _OFF_TOPIC_PERSONAL_PATTERN = re.compile(
         r"\b(?:favorite\s+(?:food|color|movie|song|band|sport|team|hobby)|"
         r"bake|recipe|recipes|cook|cooking|cookies|cake|chocolate\s+chip|"
@@ -777,13 +804,28 @@ class IntentAnalyzer:
             )
 
         if self._JOKE_REQUEST_PATTERN.search(input_data.current_message):
+            policy = compute_humor_policy(
+                sensitivity="ordinary",
+                conversation_mode=ConversationMode.PLAYFUL_CHALLENGE,
+                joke_requested=True,
+                health_tone_tier=None,
+                user_message=input_data.current_message,
+            )
             return IntentResult(
                 intent_type=IntentType.CONVERSATIONAL,
                 query=input_data.current_message,
                 confidence=1.0,
                 requires_knowledge=False,
                 requires_conversation_context=False,
-                metadata={"classification": "joke_request", "off_topic": True, "joke_requested": True}
+                conversation_mode=ConversationMode.PLAYFUL_CHALLENGE,
+                humor_policy=policy,
+                metadata={
+                    "classification": "joke_request",
+                    "off_topic": True,
+                    "joke_requested": True,
+                    "conversation_mode": ConversationMode.PLAYFUL_CHALLENGE.value,
+                    "humor_policy": policy.value,
+                }
             )
 
         if (
@@ -844,13 +886,27 @@ class IntentAnalyzer:
             )
 
         if self._OFF_TOPIC_PERSONAL_PATTERN.search(input_data.current_message):
+            scope_val = ScopeFit.NAV_PERSONAL_IRRELEVANT if self._NAV_COMPANY_IN_SCOPE_PATTERN.search(input_data.current_message) else ScopeFit.OUT_OF_SCOPE
+            gap_strat = GapStrategy.WITTY_NAV_TRIVIA_DEFLECT if scope_val == ScopeFit.NAV_PERSONAL_IRRELEVANT else GapStrategy.WITTY_DEFLECT_AND_PIVOT
             return IntentResult(
                 intent_type=IntentType.CONVERSATIONAL,
                 query=input_data.current_message,
                 confidence=1.0,
                 requires_knowledge=False,
                 requires_conversation_context=False,
-                metadata={"classification": "off_topic", "off_topic": True}
+                scope_fit=scope_val,
+                scope_reason="Off-topic personal trivia or preference",
+                is_distress_or_sensitive=False,
+                conversation_mode=ConversationMode.OTHER,
+                gap_strategy=gap_strat,
+                humor_policy=HumorPolicy.ENCOURAGED,
+                metadata={
+                    "classification": "off_topic",
+                    "off_topic": True,
+                    "scope_fit": scope_val.value,
+                    "gap_strategy": gap_strat.value,
+                    "humor_policy": HumorPolicy.ENCOURAGED.value,
+                }
             )
 
         if self._OUT_OF_SCOPE_PATTERN.search(input_data.current_message) and not self._NAV_COMPANY_IN_SCOPE_PATTERN.search(input_data.current_message):
@@ -1117,6 +1173,42 @@ class IntentAnalyzer:
             if "metadata" not in intent_data or intent_data["metadata"] is None:
                 intent_data["metadata"] = {}
             intent_data["metadata"]["llm_call_made"] = True
+
+            scope_fit = intent_data.get("scope_fit", ScopeFit.IN_SCOPE)
+            intent_data["metadata"]["scope_fit"] = scope_fit.value if hasattr(scope_fit, "value") else str(scope_fit)
+            if intent_data.get("scope_reason"):
+                intent_data["metadata"]["scope_reason"] = intent_data["scope_reason"]
+
+            health_tier = classify_health_tone_tier(input_data.current_message, input_data.recent_context)
+            if self._FAST_PATH_SAFETY_NEGATIVE_GUARD.search(input_data.current_message) or (health_tier and health_tier.value == "distress"):
+                intent_data["is_distress_or_sensitive"] = True
+                intent_data["context_sensitivity"] = "sensitive"
+
+            is_distress = bool(intent_data.get("is_distress_or_sensitive"))
+            if is_distress:
+                intent_data["metadata"]["is_distress_or_sensitive"] = True
+
+            conv_mode = intent_data.get("conversation_mode", ConversationMode.BUSINESS)
+            intent_data["metadata"]["conversation_mode"] = conv_mode.value if hasattr(conv_mode, "value") else str(conv_mode)
+
+            if scope_fit in (ScopeFit.NAV_PERSONAL_IRRELEVANT, ScopeFit.PERSONA_META, ScopeFit.OUT_OF_SCOPE) or conv_mode in (ConversationMode.META_PERSONA, ConversationMode.PLAYFUL_CHALLENGE):
+                intent_data["metadata"]["off_topic"] = True
+                intent_data["metadata"]["classification"] = "off_topic"
+
+            health_tier = classify_health_tone_tier(input_data.current_message, input_data.recent_context)
+            strategy, policy = compute_gap_strategy(
+                sensitivity=intent_data.get("context_sensitivity", "ordinary"),
+                scope_fit=scope_fit,
+                coverage=EvidenceCoverage.NONE if not intent_data.get("requires_knowledge") else None,
+                joke_requested=bool(intent_data["metadata"].get("joke_requested")),
+                is_distress=is_distress,
+                health_tone_tier=health_tier,
+                user_message=input_data.current_message,
+            )
+            intent_data["gap_strategy"] = strategy
+            intent_data["humor_policy"] = policy
+            intent_data["metadata"]["gap_strategy"] = strategy.value if hasattr(strategy, "value") else str(strategy)
+            intent_data["metadata"]["humor_policy"] = policy.value if hasattr(policy, "value") else str(policy)
             if response.usage:
                 intent_data["metadata"]["usage"] = response.usage.model_dump()
             cost = getattr(response, "cost_usd", None)
@@ -1261,6 +1353,59 @@ class IntentAnalyzer:
             reason = data.get("assessment_relevance_reason")
             data["assessment_relevance_reason"] = str(reason)[:240] if reason else None
 
+            # Parse conversation_mode
+            valid_modes = {"business", "meta_persona", "playful_challenge", "distress", "other"}
+            raw_mode = str(data.get("conversation_mode", "")).strip().lower()
+            if raw_mode in valid_modes:
+                parsed_mode = ConversationMode(raw_mode)
+            else:
+                parsed_mode = ConversationMode.BUSINESS
+            data["conversation_mode"] = parsed_mode
+
+            # Parse scope_fit
+            valid_scopes = {"in_scope", "nav_personal_irrelevant", "persona_meta", "out_of_scope"}
+            raw_scope = str(data.get("scope_fit", "")).strip().lower()
+            if raw_scope in valid_scopes:
+                parsed_scope = ScopeFit(raw_scope)
+            elif parsed_mode in (ConversationMode.META_PERSONA, ConversationMode.PLAYFUL_CHALLENGE):
+                parsed_scope = ScopeFit.PERSONA_META
+            else:
+                # Invalid or missing scope defaults to in_scope with sensitive=True (safe default)
+                parsed_scope = ScopeFit.IN_SCOPE
+                data["is_distress_or_sensitive"] = True
+                data["context_sensitivity"] = "sensitive"
+            data["scope_fit"] = parsed_scope
+
+            data["scope_reason"] = str(data.get("scope_reason") or "").strip() or None
+
+            # Parse is_distress_or_sensitive (safe default: True on error/missing if distress mode)
+            raw_distress = data.get("is_distress_or_sensitive")
+            if raw_distress is not None:
+                if isinstance(raw_distress, bool):
+                    data["is_distress_or_sensitive"] = raw_distress
+                elif isinstance(raw_distress, str):
+                    data["is_distress_or_sensitive"] = raw_distress.strip().lower() in ("true", "1", "yes")
+                else:
+                    data["is_distress_or_sensitive"] = bool(raw_distress)
+            else:
+                data["is_distress_or_sensitive"] = (parsed_mode == ConversationMode.DISTRESS)
+
+            if parsed_scope == ScopeFit.NAV_PERSONAL_IRRELEVANT:
+                from app.intelligence.privacy_context import is_sensitive_nav_personal
+                query_str = str(data.get("query") or "")
+                if is_sensitive_nav_personal(query_str):
+                    data["is_distress_or_sensitive"] = True
+                    data["context_sensitivity"] = "sensitive"
+                    data["privacy_intent"] = "private_information_request"
+                else:
+                    data["is_distress_or_sensitive"] = False
+                    data["context_sensitivity"] = "ordinary"
+                    data["privacy_intent"] = "no_privacy_request"
+
+            if parsed_scope in (ScopeFit.NAV_PERSONAL_IRRELEVANT, ScopeFit.PERSONA_META, ScopeFit.OUT_OF_SCOPE) or parsed_mode in (ConversationMode.META_PERSONA, ConversationMode.PLAYFUL_CHALLENGE):
+                data["intent_type"] = IntentType.CONVERSATIONAL.value
+                data["requires_knowledge"] = False
+
             # Validate confidence range
             data["confidence"] = max(0.0, min(1.0, float(data["confidence"])))
 
@@ -1284,5 +1429,19 @@ class IntentAnalyzer:
             normalized_query=query,
             privacy_intent="no_privacy_request",
             context_sensitivity="uncertain",
-            metadata={"fallback": True, "error": error}
+            conversation_mode=ConversationMode.BUSINESS,
+            humor_policy=HumorPolicy.FORBIDDEN,
+            scope_fit=ScopeFit.IN_SCOPE,
+            scope_reason="fallback_safety",
+            is_distress_or_sensitive=True,
+            evidence_coverage=EvidenceCoverage.NONE,
+            gap_strategy=GapStrategy.SERIOUS_EMPATHETIC,
+            metadata={
+                "fallback": True,
+                "error": error,
+                "conversation_mode": ConversationMode.BUSINESS.value,
+                "humor_policy": HumorPolicy.FORBIDDEN.value,
+                "scope_fit": ScopeFit.IN_SCOPE.value,
+                "gap_strategy": GapStrategy.SERIOUS_EMPATHETIC.value,
+            }
         )

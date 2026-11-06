@@ -41,14 +41,23 @@ from app.intelligence.lead_intent import LeadIntentClassifier
 from app.intelligence.privacy_context import (
     ContextSensitivity,
     classify_privacy_context,
+    classify_health_tone_tier,
+    compute_humor_policy,
+    compute_evidence_coverage,
+    compute_gap_strategy,
     is_nav_health_statement,
     is_privacy_request_form,
 )
 from app.intelligence.schemas import (
+    ConversationMode,
+    EvidenceCoverage,
+    GapStrategy,
+    HumorPolicy,
     IntentResult,
     IntentType,
     LeadIntentState,
     NavConcernCategory,
+    ScopeFit,
 )
 from app.intelligence.task_policy import TaskExecutionPolicy
 from app.retrieval.entity_matching import resolve_coreference
@@ -253,7 +262,7 @@ class ConversationQAOrchestrator:
     )
     _NAV_OTHER_PERSONAL_PRIVACY_PATTERN = re.compile(
         r"\b(?:"
-        r"nav(?:'s|s)?\s+(?:wife|spouse|husband|partner|family|kids|children|girlfriend|boyfriend|dating|personal\s+life|hobbies|weekend)\b|"
+        r"nav(?:'s|s)?\s+(?:wife|spouse|husband|partner|family|kids|children|girlfriend|boyfriend|dating|personal\s+life)\b|"
         r"who\s+is\s+nav(?:'s|s)?\s+(?:wife|spouse|husband|partner|girlfriend|boyfriend|family)\b"
         r")",
         re.IGNORECASE
@@ -359,6 +368,30 @@ class ConversationQAOrchestrator:
             if isinstance(metadata, dict):
                 metadata["privacy_intent"] = classification.privacy_intent.value
                 metadata["context_sensitivity"] = classification.context_sensitivity.value
+
+            health_tier = classify_health_tone_tier(question or "", recent_messages=recent_messages)
+            conv_mode = getattr(intent_result, "conversation_mode", ConversationMode.BUSINESS)
+            scope_fit = getattr(intent_result, "scope_fit", ScopeFit.IN_SCOPE)
+            coverage = getattr(intent_result, "evidence_coverage", None)
+            joke_req = bool(metadata.get("joke_requested")) if isinstance(metadata, dict) else False
+            is_distress = bool(getattr(intent_result, "is_distress_or_sensitive", False))
+
+            strategy, humor_policy = compute_gap_strategy(
+                sensitivity=classification.context_sensitivity,
+                scope_fit=scope_fit,
+                coverage=coverage,
+                joke_requested=joke_req,
+                is_distress=is_distress,
+                health_tone_tier=health_tier,
+                user_message=question or "",
+            )
+            intent_result.gap_strategy = strategy
+            intent_result.humor_policy = humor_policy
+            if isinstance(metadata, dict):
+                metadata["gap_strategy"] = strategy.value
+                metadata["humor_policy"] = humor_policy.value
+                metadata["scope_fit"] = scope_fit.value if hasattr(scope_fit, "value") else str(scope_fit)
+                metadata["conversation_mode"] = conv_mode.value if hasattr(conv_mode, "value") else str(conv_mode)
         return classification
 
     @classmethod
@@ -3538,7 +3571,24 @@ class ConversationQAOrchestrator:
                 )
             )
             has_kb_mention = any(kw in request.question.lower() for kw in ["nav", "tnt4", "thethi", "smaf", "veto protocol", "maturity code"])
-            if is_user_memory_recall and not has_kb_mention:
+            is_out_of_scope_or_persona = bool(
+                intent_result
+                and (
+                    getattr(intent_result, "scope_fit", None) in (ScopeFit.OUT_OF_SCOPE, ScopeFit.PERSONA_META, ScopeFit.NAV_PERSONAL_IRRELEVANT)
+                    or getattr(intent_result, "conversation_mode", None) in (ConversationMode.META_PERSONA, ConversationMode.PLAYFUL_CHALLENGE)
+                    or not intent_result.requires_knowledge
+                )
+                and not is_evidence_objection
+                and not self._nav_concern_requires_evidence(intent_result)
+            )
+            if is_out_of_scope_or_persona:
+                retrieval_result = RetrievalResult(
+                    query=request.question,
+                    evidence=[],
+                    total_found=0,
+                    retrieval_metadata={"skipped": True, "reason": "out_of_scope_or_persona"}
+                )
+            elif is_user_memory_recall and not has_kb_mention:
                 retrieval_result = RetrievalResult(
                     query=request.question,
                     evidence=[],
@@ -3667,12 +3717,15 @@ class ConversationQAOrchestrator:
                 )
 
             is_persona_exploratory_query = (
-                ("Nav Persona" in (routing_decision.knowledge_base_filters or []))
-                or (intent_result and getattr(intent_result, "intent_type", None) in (IntentType.PERSONA, IntentType.COMPANY))
-                or any(kw in request.question.lower() for kw in [
-                    "nav thethi", "explore nav", "who is nav", "whose digital twin", "about nav",
-                    "nav's approach", "his approach", "nav's background", "maturity code", "tnt4"
-                ])
+                not is_out_of_scope_or_persona
+                and (
+                    ("Nav Persona" in (routing_decision.knowledge_base_filters or []))
+                    or (intent_result and getattr(intent_result, "intent_type", None) in (IntentType.PERSONA, IntentType.COMPANY))
+                    or any(kw in request.question.lower() for kw in [
+                        "nav thethi", "explore nav", "who is nav", "whose digital twin", "about nav",
+                        "nav's approach", "his approach", "nav's background", "maturity code", "tnt4"
+                    ])
+                )
             )
             if is_persona_exploratory_query and not any("Nav Thethi Profile" in e.document_name for e in retrieval_result.evidence):
                 retrieval_result.evidence.insert(
@@ -3827,6 +3880,40 @@ class ConversationQAOrchestrator:
                 has_score = external_state.assessment.maturity_score is not None
                 if is_found and has_score:
                     assessment_evidence = 1
+
+            # Compute evidence coverage signal for in_scope turns (exclude synthetic fallback chunks from evidence evaluation)
+            if intent_result and getattr(intent_result, "scope_fit", None) == ScopeFit.IN_SCOPE:
+                genuine_evidence = [
+                    e for e in retrieval_result.evidence
+                    if not (
+                        e.chunk_id in ("assessment-smaf-fallback", "persona-testimonials-canonical", "persona-nav-thethi-fallback", "youtube-channels-overview")
+                        or (e.metadata and e.metadata.get("synthetic_fallback"))
+                    )
+                ]
+                coverage = compute_evidence_coverage(genuine_evidence)
+            else:
+                coverage = EvidenceCoverage.NONE
+
+            if intent_result:
+                intent_result.evidence_coverage = coverage
+                if isinstance(intent_result.metadata, dict):
+                    intent_result.metadata["evidence_coverage"] = coverage.value
+
+                health_tier = classify_health_tone_tier(request.question, getattr(conversation_context, "recent_messages", None))
+                strategy, policy = compute_gap_strategy(
+                    sensitivity=intent_result.context_sensitivity,
+                    scope_fit=getattr(intent_result, "scope_fit", ScopeFit.IN_SCOPE),
+                    coverage=coverage,
+                    joke_requested=bool(intent_result.metadata.get("joke_requested")),
+                    is_distress=bool(getattr(intent_result, "is_distress_or_sensitive", False)),
+                    health_tone_tier=health_tier,
+                    user_message=request.question,
+                )
+                intent_result.gap_strategy = strategy
+                intent_result.humor_policy = policy
+                if isinstance(intent_result.metadata, dict):
+                    intent_result.metadata["gap_strategy"] = strategy.value
+                    intent_result.metadata["humor_policy"] = policy.value
 
             # Stage 5: Context assembly
             logger.info(f"Stage: Context assembly for request_id={request_id}")
@@ -4227,7 +4314,9 @@ class ConversationQAOrchestrator:
                 re.IGNORECASE
             ))
             is_off_topic = bool(
-                intent_result.metadata.get("off_topic")
+                getattr(intent_result, "scope_fit", None) in (ScopeFit.OUT_OF_SCOPE, ScopeFit.PERSONA_META, ScopeFit.NAV_PERSONAL_IRRELEVANT)
+                or getattr(intent_result, "conversation_mode", None) in (ConversationMode.META_PERSONA, ConversationMode.PLAYFUL_CHALLENGE)
+                or intent_result.metadata.get("off_topic")
                 or intent_result.metadata.get("personal_privacy")
                 or intent_result.metadata.get("classification") in ("off_topic", "joke_request", "personal_privacy_boundary")
                 or is_off_topic_personal
@@ -6103,7 +6192,24 @@ class ConversationQAOrchestrator:
                 )
             )
             has_kb_mention = any(kw in request.question.lower() for kw in ["nav", "tnt4", "thethi", "smaf", "veto protocol", "maturity code"])
-            if is_user_memory_recall and not has_kb_mention:
+            is_out_of_scope_or_persona = bool(
+                intent_result
+                and (
+                    getattr(intent_result, "scope_fit", None) in (ScopeFit.OUT_OF_SCOPE, ScopeFit.PERSONA_META, ScopeFit.NAV_PERSONAL_IRRELEVANT)
+                    or getattr(intent_result, "conversation_mode", None) in (ConversationMode.META_PERSONA, ConversationMode.PLAYFUL_CHALLENGE)
+                    or not intent_result.requires_knowledge
+                )
+                and not is_evidence_objection
+                and not self._nav_concern_requires_evidence(intent_result)
+            )
+            if is_out_of_scope_or_persona:
+                retrieval_result = RetrievalResult(
+                    query=request.question,
+                    evidence=[],
+                    total_found=0,
+                    retrieval_metadata={"skipped": True, "reason": "out_of_scope_or_persona"}
+                )
+            elif is_user_memory_recall and not has_kb_mention:
                 retrieval_result = RetrievalResult(
                     query=request.question,
                     evidence=[],
@@ -6232,12 +6338,15 @@ class ConversationQAOrchestrator:
                 )
 
             is_persona_exploratory_query = (
-                ("Nav Persona" in (routing_decision.knowledge_base_filters or []))
-                or (intent_result and getattr(intent_result, "intent_type", None) in (IntentType.PERSONA, IntentType.COMPANY))
-                or any(kw in request.question.lower() for kw in [
-                    "nav thethi", "explore nav", "who is nav", "whose digital twin", "about nav",
-                    "nav's approach", "his approach", "nav's background", "maturity code", "tnt4"
-                ])
+                not is_out_of_scope_or_persona
+                and (
+                    ("Nav Persona" in (routing_decision.knowledge_base_filters or []))
+                    or (intent_result and getattr(intent_result, "intent_type", None) in (IntentType.PERSONA, IntentType.COMPANY))
+                    or any(kw in request.question.lower() for kw in [
+                        "nav thethi", "explore nav", "who is nav", "whose digital twin", "about nav",
+                        "nav's approach", "his approach", "nav's background", "maturity code", "tnt4"
+                    ])
+                )
             )
             if is_persona_exploratory_query and not any("Nav Thethi Profile" in e.document_name for e in retrieval_result.evidence):
                 retrieval_result.evidence.insert(
@@ -6329,6 +6438,40 @@ class ConversationQAOrchestrator:
                         }
                     )
                 )
+
+            # Compute evidence coverage signal for in_scope turns (exclude synthetic fallback chunks from evidence evaluation)
+            if intent_result and getattr(intent_result, "scope_fit", None) == ScopeFit.IN_SCOPE:
+                genuine_evidence = [
+                    e for e in retrieval_result.evidence
+                    if not (
+                        e.chunk_id in ("assessment-smaf-fallback", "persona-testimonials-canonical", "persona-nav-thethi-fallback", "youtube-channels-overview")
+                        or (e.metadata and e.metadata.get("synthetic_fallback"))
+                    )
+                ]
+                coverage = compute_evidence_coverage(genuine_evidence)
+            else:
+                coverage = EvidenceCoverage.NONE
+
+            if intent_result:
+                intent_result.evidence_coverage = coverage
+                if isinstance(intent_result.metadata, dict):
+                    intent_result.metadata["evidence_coverage"] = coverage.value
+
+                health_tier = classify_health_tone_tier(request.question, getattr(conversation_context, "recent_messages", None))
+                strategy, policy = compute_gap_strategy(
+                    sensitivity=intent_result.context_sensitivity,
+                    scope_fit=getattr(intent_result, "scope_fit", ScopeFit.IN_SCOPE),
+                    coverage=coverage,
+                    joke_requested=bool(intent_result.metadata.get("joke_requested")),
+                    is_distress=bool(getattr(intent_result, "is_distress_or_sensitive", False)),
+                    health_tone_tier=health_tier,
+                    user_message=request.question,
+                )
+                intent_result.gap_strategy = strategy
+                intent_result.humor_policy = policy
+                if isinstance(intent_result.metadata, dict):
+                    intent_result.metadata["gap_strategy"] = strategy.value
+                    intent_result.metadata["humor_policy"] = policy.value
 
             # Stage 5: Context assembly
             logger.info(f"Stage: Context assembly for streaming request_id={request_id}")
@@ -7303,7 +7446,15 @@ class ConversationQAOrchestrator:
     ):
         """Generate response using Phase 8 ResponseGenerator."""
         privacy_context = self._classify_privacy_context(question, conversation_context, intent_result)
-        if privacy_context.privacy_intent.value == "private_information_request":
+        gap_strategy = getattr(intent_result, "gap_strategy", None)
+        if (
+            privacy_context.privacy_intent.value == "private_information_request"
+            and gap_strategy not in (
+                GapStrategy.WITTY_NAV_TRIVIA_DEFLECT,
+                GapStrategy.WITTY_PERSONA_ANSWER,
+                GapStrategy.WITTY_DEFLECT_AND_PIVOT,
+            )
+        ):
             metadata = getattr(intent_result, "metadata", {}) or {}
             category = metadata.get("privacy_category")
             if not category:

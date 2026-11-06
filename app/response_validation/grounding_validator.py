@@ -858,15 +858,19 @@ class GroundingValidator(BaseValidator):
             return False
         meta = (request.intent_result.metadata or {}) if request.intent_result else {}
         msg = (request.current_user_message or "").lower()
+        priv_val = getattr(getattr(request.intent_result, "privacy_intent", None), "value", getattr(request.intent_result, "privacy_intent", None))
         is_privacy = bool(
             meta.get("personal_privacy")
             or meta.get("classification") == "personal_privacy_boundary"
+            or meta.get("privacy_intent") == "private_information_request"
+            or priv_val == "private_information_request"
             or re.search(
                 r"\b(?:where\s+(?:(?:does|is|do)\s+nav|do\s+you)\s+(?:live|lives|reside|stay)|"
                 r"where\s+is\s+nav(?:'s)?\s+(?:house|home|residence)|"
                 r"nav(?:'s)?\s+(?:home\s+address|residence|house|living\s+location)|"
                 r"nav(?:'s)?\s+(?:bank\s+balance|bank\s+account|net\s+worth|personal\s+salary|salary|personal\s+finances?)|"
-                r"(?:what\s+is|what's|how\s+much\s+is)\s+nav(?:'s)?\s+(?:bank\s+balance|bank\s+account|net\s+worth|salary|personal\s+salary))\b",
+                r"(?:what\s+is|what's|how\s+much\s+is)\s+nav(?:'s)?\s+(?:bank\s+balance|bank\s+account|net\s+worth|salary|personal\s+salary)|"
+                r"(?:was|is|did)\s+nav\b.*(?:hospital|doctor|health|sick|injur))\b",
                 msg,
                 re.IGNORECASE
             )
@@ -907,10 +911,19 @@ class GroundingValidator(BaseValidator):
         if re.search(r"\b(?:can't|cannot|unable\s+to|do\s+not|don't)\s+provide\s+(?:his\s+)?(?:private\s+)?financial\s+details\b", lower):
             return True
 
-        # 4. General privacy boundary statement
-        if re.search(r"\b(?:can't|cannot|unable\s+to|do\s+not|don't)\s+(?:share|provide|disclose)\s+(?:his|nav(?:'s)?)\s+(?:private|personal)\s+(?:details|information|finances|residence)\b", lower):
+        # 4. Natural health / medical privacy refusal
+        if re.search(
+            r"\b(?:can't|cannot|unable\s+to|do\s+not|don't)\s+(?:confirm\s+or\s+share|share|provide|disclose)\s+(?:private\s+)?information\s+about\s+nav(?:'s)?\s+health\b",
+            lower
+        ) or re.search(
+            r"\b(?:can't|cannot|unable\s+to|do\s+not|don't)\s+(?:share|disclose|provide)\s+(?:private\s+)?medical\s+details\b",
+            lower
+        ):
             return True
 
+        # 5. General privacy boundary statement
+        if re.search(r"\b(?:can't|cannot|unable\s+to|do\s+not|don't)\s+(?:share|provide|disclose|confirm(?:\s+or\s+share)?)\s+(?:his|nav(?:'s)?\s+)?(?:private|personal)\s+(?:details|information|finances|residence|health|medical)\b", lower):
+            return True
         return False
 
     def _is_abstention_response(

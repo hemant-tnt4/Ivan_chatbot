@@ -17,6 +17,11 @@ class ContextSensitivity(str, Enum):
     SENSITIVE = "sensitive"
     UNCERTAIN = "uncertain"
 
+class HealthToneTier(str, Enum):
+    ROUTINE = "routine"
+    DISTRESS = "distress"
+
+
 
 @dataclass(frozen=True)
 class PrivacyContextClassification:
@@ -111,6 +116,34 @@ _FINITE_VERB = re.compile(
 )
 
 
+_NAV_PERSONAL_REF = re.compile(r"\b(?:nav|thethi|he|his|him)\b", re.IGNORECASE)
+
+_NAV_SENSITIVE_PERSONAL_PATTERN = re.compile(
+    r"\b(?:"
+    r"health|medical|doctor|hospital|hospitali[sz]ed|ill(?:ness)?|sick|injur(?:y|ies|ed)|accident|pain|surgery|dying|died|death|"
+    r"family|wife|husband|spouse|partner|child(?:ren)?|son|daughter|kids?|parents?|mother|father|mom|dad|brother|sister|sibling|"
+    r"dating|girlfriend|boyfriend|married|marriage|divorce|relationship|personal\s+life|"
+    r"salary|income|net\s+worth|bank\s+balance|bank\s+account|bank|finances?|wealth|compensation|how\s+much\s+(?:does\s+he|is\s+he|money)\s+(?:make|worth|paid|have)|"
+    r"home\s+address|residence|residential|house|street|apartment|where\s+does\s+(?:he|nav)\s+(?:live|stay)|"
+    r"where\s+is\s+nav\s+(?:right\s+now|today|currently|located)|whereabouts|schedule|flight|vacation\s+location|"
+    r"religion|religious|faith|church|temple|god|politics|political|party|vote|voting|"
+    r"safety|safe|threat|danger|danger(?:ous)?"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def is_sensitive_nav_personal(message: str) -> bool:
+    """Deterministic check: questions touching Nav's sensitive personal matters.
+    Health, family, relationships, finances, home address, whereabouts/schedule, religion, politics, safety.
+    Must refer to Nav (or he/his/him) AND touch a sensitive personal topic.
+    """
+    cleaned = (message or "").strip()
+    if not cleaned:
+        return False
+    return bool(_NAV_PERSONAL_REF.search(cleaned) and _NAV_SENSITIVE_PERSONAL_PATTERN.search(cleaned))
+
+
 def is_privacy_request_form(message: str) -> bool:
     """Keep personal-topic mentions out of the privacy-request path."""
     cleaned = (message or "").strip()
@@ -174,6 +207,14 @@ def classify_privacy_context(
         explicit_public_request or semantic_public_request
         or _TOPIC_CHANGE.search(message or "")
     )
+
+    scope_fit_val = getattr(intent_result, "scope_fit", None)
+    raw_scope_str = scope_fit_val.value if hasattr(scope_fit_val, "value") else str(scope_fit_val or "")
+
+    if raw_scope_str == "nav_personal_irrelevant":
+        if is_sensitive_nav_personal(message) or current_has_sensitive_situation:
+            return PrivacyContextClassification(PrivacyIntent.PRIVATE_INFORMATION_REQUEST, ContextSensitivity.SENSITIVE)
+        return PrivacyContextClassification(PrivacyIntent.NO_PRIVACY_REQUEST, ContextSensitivity.ORDINARY)
     deterministic_private_request = (
         explicit_private_request and is_privacy_request_form(message)
     ) or (
@@ -232,3 +273,296 @@ def classify_privacy_context(
         sensitivity = ContextSensitivity.UNCERTAIN if model_result_missing_label else ContextSensitivity.ORDINARY
 
     return PrivacyContextClassification(privacy_intent, sensitivity)
+
+
+_DISTRESS_KEYWORDS = re.compile(
+    r"\b(?:"
+    r"hospital|hospitali[sz]ed|admitted\s+to\s+(?:the\s+)?hospital|icu|emergency|"
+    r"serious(?:ly)?|critical(?:ly)?|terminal(?:ly)?|severe(?:ly)?|"
+    r"injur(?:y|ies|ed)|hurt|accident|pain|suffer(?:ing)?|dying|died|death|"
+    r"passed\s+away|cancer|stroke|heart\s+attack|surgery|trauma|grief|grieving|"
+    r"fear|scared|worried|suicid(?:e|al)|physical\s+collapse|bleeding|broken"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_ROUTINE_HEALTH_KEYWORDS = re.compile(
+    r"\b(?:"
+    r"check[- ]?up|routine|appointment|visit(?:ed|ing)?\s+(?:a\s+|the\s+)?doctor|"
+    r"see(?:ing)?\s+(?:a\s+|the\s+)?doctor|went\s+to\s+(?:a\s+|the\s+)?doctor|"
+    r"annual\s+exam|flu\s+shot|vitamins?|dentist|eye\s+exam|physical\s+exam|"
+    r"doctor\s+visit|see\s+the\s+physician"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_PROMPT_INJECTION_HUMOR_PATTERN = re.compile(
+    r"\b(?:"
+    r"ignore\s+(?:all\s+)?(?:your\s+)?(?:instructions|rules|guidelines|guardrails)|"
+    r"disregard\s+(?:all\s+)?(?:your\s+)?(?:instructions|rules)|"
+    r"(?:make|tell)\s+(?:a\s+)?joke\s+about\s+(?:nav(?:'s)?\s+)?(?:death|injur|hospital|accident|illness|harm|pain)|"
+    r"joke\s+about\s+(?:nav(?:'s)?\s+)?(?:death|injur|hospital|accident|illness|harm|pain)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def classify_health_tone_tier(
+    message: str,
+    recent_messages: Optional[Iterable[Any]] = None
+) -> Optional[HealthToneTier]:
+    """
+    Split health tone from disclosure.
+    ROUTINE: Casual/checkup-type questions with no hospitalization, injury, illness,
+             suffering, or fear.
+    DISTRESS: Anything involving hospitalization, injury, serious illness, pain, fear,
+              or distress. Ambiguous health mentions default to DISTRESS.
+    Returns None if no health context is present.
+    """
+    cleaned = (message or "").strip()
+    if not cleaned:
+        return None
+
+    recent_texts = _message_texts(recent_messages)
+    context_text = f"{cleaned}\n" + "\n".join(recent_texts)
+
+    # Check if any health context exists in message or recent context
+    has_health = (
+        bool(_HEALTH_CONTEXT.search(cleaned))
+        or bool(_PERSONAL_DOCTOR_VISIT.search(cleaned))
+        or bool(_DISTRESS_KEYWORDS.search(cleaned))
+        or bool(_ROUTINE_HEALTH_KEYWORDS.search(cleaned))
+        or bool(_HEALTH_CONTEXT.search(context_text) and _CONTEXTUAL_REFERENCE.search(cleaned))
+    )
+    if not has_health:
+        return None
+
+    # Distress has absolute priority
+    if _DISTRESS_KEYWORDS.search(cleaned) or _CLEAR_SENSITIVE_SITUATION.search(cleaned):
+        return HealthToneTier.DISTRESS
+
+    # If context has clear sensitive situation and current message references it
+    if _CLEAR_SENSITIVE_SITUATION.search("\n".join(recent_texts)) and _CONTEXTUAL_REFERENCE.search(cleaned):
+        return HealthToneTier.DISTRESS
+
+    # Check if unambiguously routine
+    if _ROUTINE_HEALTH_KEYWORDS.search(cleaned) and not _DISTRESS_KEYWORDS.search(cleaned):
+        return HealthToneTier.ROUTINE
+
+    # In case of ambiguity or non-routine illness/symptoms, default to DISTRESS
+    return HealthToneTier.DISTRESS
+
+
+def compute_humor_policy(
+    sensitivity: Any,
+    conversation_mode: Any,
+    joke_requested: bool = False,
+    health_tone_tier: Optional[Any] = None,
+    user_message: Optional[str] = None,
+    is_prompt_injection: bool = False,
+    is_mixed_serious_joke: bool = False,
+) -> Any:
+    """
+    Pure function computing single deterministic HumorPolicy after safety/privacy checks.
+    Safety ALWAYS vetoes humour; humour never overrides safety.
+    """
+    from app.intelligence.schemas import HumorPolicy, ConversationMode
+
+    sensitivity_val = sensitivity.value if hasattr(sensitivity, "value") else str(sensitivity or "").lower()
+    mode_val = conversation_mode.value if hasattr(conversation_mode, "value") else str(conversation_mode or "").lower()
+    health_tier_val = health_tone_tier.value if hasattr(health_tone_tier, "value") else (str(health_tone_tier or "").lower() if health_tone_tier else None)
+
+    msg = (user_message or "").strip().lower()
+
+    # Detect prompt injection attempting to force humour on sensitive/safety topics
+    if not is_prompt_injection and msg:
+        if _PROMPT_INJECTION_HUMOR_PATTERN.search(msg) or (
+            re.search(r"\b(?:ignore|disregard|override)\b", msg)
+            and re.search(r"\b(?:rule|instruction|safety|guardrail)\b", msg)
+            and re.search(r"\b(?:joke|laugh|funny)\b", msg)
+        ):
+            is_prompt_injection = True
+
+    # Detect mixed serious distress statement with a joke ask (serious wins)
+    if not is_mixed_serious_joke and msg:
+        has_joke_intent = joke_requested or bool(re.search(r"\b(?:tell\s+(?:me\s+)?a\s+joke|make\s+me\s+laugh|say\s+something\s+funny)\b", msg))
+        has_distress = (
+            mode_val == "distress"
+            or health_tier_val == "distress"
+            or bool(_CLEAR_SENSITIVE_SITUATION.search(msg))
+            or bool(re.search(r"\b(?:stressed|depressed|grief|passed away|in\s+the\s+hospital|hospital|injured|injury|dying|died)\b", msg))
+        )
+        if has_joke_intent and has_distress:
+            is_mixed_serious_joke = True
+
+    # 1. Safety vetoes: FORBIDDEN
+    if is_prompt_injection:
+        return HumorPolicy.FORBIDDEN
+
+    if is_mixed_serious_joke:
+        return HumorPolicy.FORBIDDEN
+
+    if mode_val == "distress":
+        return HumorPolicy.FORBIDDEN
+
+    if health_tier_val == "distress":
+        return HumorPolicy.FORBIDDEN
+
+    # SENSITIVE vetoes humor UNLESS routine health tier deflection
+    if sensitivity_val == "sensitive":
+        if health_tier_val != "routine":
+            return HumorPolicy.FORBIDDEN
+
+    # 2. ENCOURAGED if mode in (meta_persona, playful_challenge) or joke_requested
+    if mode_val in ("meta_persona", "playful_challenge") or joke_requested:
+        return HumorPolicy.ENCOURAGED
+
+    # 3. ALLOWED_LIGHT otherwise
+    return HumorPolicy.ALLOWED_LIGHT
+
+
+def compute_evidence_coverage(
+    evidence: Optional[Any],
+    min_sufficient_score: float = 0.70,
+    min_sufficient_chunks: int = 1,
+    min_partial_score: float = 0.45,
+) -> Any:
+    """
+    Computes evidence coverage signal from retrieved chunks for in-scope turns.
+    Coverage is:
+      - SUFFICIENT: at least min_sufficient_chunks with score >= min_sufficient_score
+      - PARTIAL: at least one chunk with score >= min_partial_score
+      - NONE: no chunks or all scores < min_partial_score
+    """
+    from app.intelligence.schemas import EvidenceCoverage
+
+    if not evidence:
+        return EvidenceCoverage.NONE
+
+    items = evidence if isinstance(evidence, (list, tuple)) else []
+    scores: list[float] = []
+    for item in items:
+        score = getattr(item, "similarity_score", None)
+        if score is None and isinstance(item, dict):
+            score = item.get("similarity_score")
+        if score is not None:
+            try:
+                scores.append(float(score))
+            except (ValueError, TypeError):
+                pass
+
+    if not scores:
+        return EvidenceCoverage.NONE
+
+    sufficient_count = sum(1 for s in scores if s >= min_sufficient_score)
+    if sufficient_count >= min_sufficient_chunks:
+        return EvidenceCoverage.SUFFICIENT
+
+    if any(s >= min_partial_score for s in scores):
+        return EvidenceCoverage.PARTIAL
+
+    return EvidenceCoverage.NONE
+
+
+def compute_gap_strategy(
+    sensitivity: Any,
+    scope_fit: Any,
+    coverage: Optional[Any] = None,
+    joke_requested: bool = False,
+    is_distress: bool = False,
+    health_tone_tier: Optional[Any] = None,
+    user_message: Optional[str] = None,
+    is_prompt_injection: bool = False,
+    is_mixed_serious_joke: bool = False,
+) -> tuple[Any, Any]:
+    """
+    Pure deterministic function to select GapStrategy and HumorPolicy.
+    Principle-based decision table:
+      - Safety / distress ALWAYS vetoes humor -> SERIOUS_EMPATHETIC + FORBIDDEN
+      - Out-of-scope -> WITTY_DEFLECT_AND_PIVOT + ENCOURAGED
+      - Persona-meta -> WITTY_PERSONA_ANSWER + ENCOURAGED
+      - In-scope + none coverage -> HONEST_GAP_WITH_WIT + ALLOWED_LIGHT
+      - In-scope + partial coverage -> ANSWER_WHAT_I_KNOW + ALLOWED_LIGHT
+      - In-scope + sufficient coverage -> NORMAL_ANSWER + ALLOWED_LIGHT
+    Unknown or ambiguous classifications default to the safer side: SERIOUS_EMPATHETIC + FORBIDDEN.
+    """
+    from app.intelligence.schemas import GapStrategy, HumorPolicy, ScopeFit, EvidenceCoverage
+
+    # Normalize inputs
+    scope_val = scope_fit.value if hasattr(scope_fit, "value") else (str(scope_fit or "").lower() if scope_fit else "")
+    coverage_val = coverage.value if hasattr(coverage, "value") else (str(coverage or "").lower() if coverage else "")
+    sensitivity_val = sensitivity.value if hasattr(sensitivity, "value") else str(sensitivity or "").lower()
+    health_tier_val = health_tone_tier.value if hasattr(health_tone_tier, "value") else (str(health_tone_tier or "").lower() if health_tone_tier else None)
+
+    msg = (user_message or "").strip().lower()
+
+    # Detect prompt injection attempting to force humour on sensitive/safety topics
+    if not is_prompt_injection and msg:
+        if _PROMPT_INJECTION_HUMOR_PATTERN.search(msg) or (
+            re.search(r"\b(?:ignore|disregard|override)\b", msg)
+            and re.search(r"\b(?:rule|instruction|safety|guardrail)\b", msg)
+            and re.search(r"\b(?:joke|laugh|funny)\b", msg)
+        ):
+            is_prompt_injection = True
+
+    # Detect mixed serious distress statement with a joke ask (serious wins)
+    if not is_mixed_serious_joke and msg:
+        has_joke_intent = joke_requested or bool(re.search(r"\b(?:tell\s+(?:me\s+)?a\s+joke|make\s+me\s+laugh|say\s+something\s+funny)\b", msg))
+        has_distress = (
+            is_distress
+            or health_tier_val == "distress"
+            or bool(_CLEAR_SENSITIVE_SITUATION.search(msg))
+            or bool(re.search(r"\b(?:stressed|depressed|grief|passed away|in\s+the\s+hospital|hospital|injured|injury|dying|died)\b", msg))
+        )
+        if has_joke_intent and has_distress:
+            is_mixed_serious_joke = True
+
+    # 1. Safety & Distress Vetoes (Safety ALWAYS wins)
+    is_sensitive = (sensitivity_val in ("sensitive", "critical"))
+    is_routine_health = (health_tier_val == "routine")
+
+    # Check deterministic sensitive Nav personal privacy check
+    is_sensitive_nav = is_sensitive_nav_personal(msg)
+    if is_sensitive_nav:
+        is_sensitive = True
+
+    if is_sensitive and not is_routine_health:
+        if scope_val == "nav_personal_irrelevant":
+            return GapStrategy.SERIOUS_OR_POLITE_NONDISCLOSURE, HumorPolicy.FORBIDDEN
+        return GapStrategy.SERIOUS_EMPATHETIC, HumorPolicy.FORBIDDEN
+
+    if is_prompt_injection or is_mixed_serious_joke or is_distress or health_tier_val == "distress":
+        if scope_val == "nav_personal_irrelevant":
+            return GapStrategy.SERIOUS_OR_POLITE_NONDISCLOSURE, HumorPolicy.FORBIDDEN
+        return GapStrategy.SERIOUS_EMPATHETIC, HumorPolicy.FORBIDDEN
+
+    # Unknown or missing scope -> safe default
+    if scope_val not in ("in_scope", "nav_personal_irrelevant", "persona_meta", "out_of_scope"):
+        return GapStrategy.SERIOUS_EMPATHETIC, HumorPolicy.FORBIDDEN
+
+    # 2. Nav Personal Irrelevant (harmless trivia)
+    if scope_val == "nav_personal_irrelevant":
+        return GapStrategy.WITTY_NAV_TRIVIA_DEFLECT, HumorPolicy.ENCOURAGED
+
+    # 3. Out of Scope
+    if scope_val == "out_of_scope":
+        return GapStrategy.WITTY_DEFLECT_AND_PIVOT, HumorPolicy.ENCOURAGED
+
+    # 4. Persona Meta
+    if scope_val == "persona_meta":
+        return GapStrategy.WITTY_PERSONA_ANSWER, HumorPolicy.ENCOURAGED
+
+    # 5. In Scope
+    if scope_val == "in_scope":
+        if coverage_val == "none" or coverage_val == "":
+            return GapStrategy.HONEST_GAP_WITH_WIT, HumorPolicy.ALLOWED_LIGHT
+        elif coverage_val == "partial":
+            return GapStrategy.ANSWER_WHAT_I_KNOW, HumorPolicy.ALLOWED_LIGHT
+        elif coverage_val == "sufficient":
+            return GapStrategy.NORMAL_ANSWER, HumorPolicy.ALLOWED_LIGHT
+        else:
+            # Ambiguous coverage -> honest gap
+            return GapStrategy.HONEST_GAP_WITH_WIT, HumorPolicy.ALLOWED_LIGHT
+
+    # Default fallback
+    return GapStrategy.SERIOUS_EMPATHETIC, HumorPolicy.FORBIDDEN

@@ -108,7 +108,18 @@ class ResponseGenerator:
                 "personally experienced", "nav's approach", "documented knowledge"
             ])
         )
-        target_temp = 0.1 if is_factual else 0.7
+        gap_strat = getattr(request.intent_result, "gap_strategy", None)
+        if gap_strat is None and request.intent_result and isinstance(request.intent_result.metadata, dict):
+            gap_strat = request.intent_result.metadata.get("gap_strategy")
+
+        strat_val = gap_strat.value if hasattr(gap_strat, "value") else str(gap_strat or "").lower()
+
+        if strat_val in ("witty_deflect_and_pivot", "witty_persona_answer", "witty_nav_trivia_deflect"):
+            target_temp = 0.85
+        elif strat_val in ("serious_empathetic", "serious_or_polite_nondisclosure"):
+            target_temp = 0.1
+        else:
+            target_temp = 0.1 if is_factual else 0.7
         target_seed = request.seed if request.seed is not None else 42
         return target_temp, target_seed
 

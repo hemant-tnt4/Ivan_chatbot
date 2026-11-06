@@ -1187,6 +1187,26 @@ class ResponsePromptBuilder:
         if getattr(intent, "context_sensitivity", None):
             parts.append(f"Context Sensitivity: {intent.context_sensitivity}")
 
+        conv_mode = getattr(intent, "conversation_mode", None) or (intent.metadata.get("conversation_mode") if getattr(intent, "metadata", None) else None)
+        if conv_mode:
+            parts.append(f"Conversation Mode: {conv_mode.value if hasattr(conv_mode, 'value') else conv_mode}")
+
+        scope_fit = getattr(intent, "scope_fit", None) or (intent.metadata.get("scope_fit") if getattr(intent, "metadata", None) else None)
+        if scope_fit:
+            parts.append(f"Scope Fit: {scope_fit.value if hasattr(scope_fit, 'value') else scope_fit}")
+
+        coverage = getattr(intent, "evidence_coverage", None) or (intent.metadata.get("evidence_coverage") if getattr(intent, "metadata", None) else None)
+        if coverage:
+            parts.append(f"Evidence Coverage: {coverage.value if hasattr(coverage, 'value') else coverage}")
+
+        gap_strat = getattr(intent, "gap_strategy", None) or (intent.metadata.get("gap_strategy") if getattr(intent, "metadata", None) else None)
+        if gap_strat:
+            parts.append(f"Gap Strategy: {gap_strat.value if hasattr(gap_strat, 'value') else gap_strat}")
+
+        humor_pol = getattr(intent, "humor_policy", None) or (intent.metadata.get("humor_policy") if getattr(intent, "metadata", None) else None)
+        if humor_pol:
+            parts.append(f"Humor Policy: {humor_pol.value if hasattr(humor_pol, 'value') else humor_pol}")
+
         if intent.intent_type == IntentType.TASK_EXECUTION or (intent.metadata and intent.metadata.get("task_execution")):
             parts.append(
                 "CRITICAL ROLE CONSTRAINT: The user is requesting task execution or a work deliverable. "
