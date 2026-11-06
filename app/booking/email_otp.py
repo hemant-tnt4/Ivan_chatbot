@@ -139,8 +139,8 @@ class EmailOTPService:
         )
         # Updated fallback text color to white (#ffffff) to contrast with the new dark blue header
         logo_block = (
-            f'<img src="{safe_logo_url}" width="116" height="24" alt="TNT4 | Ivan" '
-            'style="display:block;width:116px;height:auto;max-width:100%;border:0">'
+            f'<img src="{safe_logo_url}" width="160" alt="TNT4 | Ivan" '
+            'style="display:block;width:160px;height:auto;max-width:100%;border:0">'
             if safe_logo_url
             else '<span style="margin:0;color:#ffffff;font-size:13px;line-height:20px;font-weight:bold;letter-spacing:1.4px">TNT4 <span style="color:#789196">|</span> IVAN</span>'
         )
@@ -160,13 +160,15 @@ class EmailOTPService:
 <body style="margin:0;padding:0;background-color:#f1f3f3;font-family:Arial,Helvetica,sans-serif;color:#263336;-webkit-text-size-adjust:100%;">
 <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" style="background-color:#f1f3f3;border-collapse:collapse"><tr><td align="center" style="padding:32px 12px">
 <table role="presentation" class="email-shell" border="0" cellspacing="0" cellpadding="0" style="width:100%;max-width:560px;background-color:#ffffff;border-collapse:collapse">
-<!-- Updated top bar to exact yellow hex: #FFDB1A -->
+<!-- Updated top bar to exact brand yellow hex: #FFDB1A -->
 <tr><td height="5" style="height:5px;padding:0;background-color:#FFDB1A;font-size:0;line-height:5px">&nbsp;</td></tr>
-<!-- Added isolated header row with exact blue background: #002157 -->
-<tr><td class="email-pad" style="background-color:#002157;padding:24px 40px;">
+
+<!-- Added isolated header row with exact brand blue background: #002157 -->
+<tr><td class="email-pad" align="left" style="background-color:#002157;padding:20px 40px 20px 15px;">
 <p style="margin:0">{logo_block}</p>
 </td></tr>
-<tr><td class="email-pad" style="padding:30px 40px 12px">
+
+<tr><td class="email-pad" align="left" style="padding:30px 40px 12px">
 <h1 class="mobile-heading" style="margin:0 0 18px;color:#1d2c30;font-size:27px;line-height:34px;font-weight:700">Verify your email address</h1>
 <p style="margin:0 0 14px;font-size:15px;line-height:24px;color:#435256">Hello,</p>
 <p style="margin:0 0 14px;font-size:15px;line-height:24px;color:#435256">You requested an appointment with Nav Thethi. {instruction}</p>

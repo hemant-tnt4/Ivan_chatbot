@@ -1,6 +1,7 @@
 from enum import Enum
 from typing import List, Optional, Dict, Any, Literal
 from pydantic import BaseModel, Field
+from app.intelligence.schemas import NavConcernClassification
 
 
 class ScopeType(str, Enum):
@@ -26,6 +27,7 @@ class RetrievalQuery(BaseModel):
     source_type_filters: Optional[List[str]] = None  # Optional source_type constraints
     min_score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     rerank: bool = False
+    nav_concern: Optional[NavConcernClassification] = None
 
 
 class RetrievedEvidence(BaseModel):

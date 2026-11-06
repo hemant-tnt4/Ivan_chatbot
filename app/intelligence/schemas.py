@@ -32,6 +32,34 @@ class LeadIntentState(str, Enum):
     UNKNOWN = "UNKNOWN"
 
 
+class NavConcernCategory(str, Enum):
+    CREDIBILITY_CONCERN = "CREDIBILITY_CONCERN"
+    REPORTED_DISSATISFACTION = "REPORTED_DISSATISFACTION"
+    CLIENT_OUTCOME_CONCERN = "CLIENT_OUTCOME_CONCERN"
+    PROFESSIONAL_NEGATIVE_FEEDBACK = "PROFESSIONAL_NEGATIVE_FEEDBACK"
+
+
+class NavConcernFacet(str, Enum):
+    SKEPTICISM = "skepticism"
+    THIRD_PARTY_ALLEGATION = "third_party_allegation"
+    CREDENTIALS = "credentials"
+    METHODOLOGY = "methodology"
+    TESTIMONIALS = "testimonials"
+    CASE_STUDIES = "case_studies"
+    CLIENT_OUTCOMES = "client_outcomes"
+
+
+class NavConcernClassification(BaseModel):
+    category: NavConcernCategory
+    confidence: float = Field(ge=0.0, le=1.0)
+    facets: List[NavConcernFacet] = Field(default_factory=list)
+    subject_relevance: Literal["nav", "other", "uncertain"] = "nav"
+    requested_evidence_type: Optional[Literal[
+        "credentials", "methodology", "testimonials", "case_studies", "client_outcomes"
+    ]] = None
+    classification_source: Literal["deterministic", "intent_llm"] = "deterministic"
+
+
 
 class IntentResult(BaseModel):
     """Structured result of intent analysis."""
@@ -68,6 +96,7 @@ class IntentResult(BaseModel):
         "no_privacy_request",
     ]] = None
     context_sensitivity: Optional[Literal["ordinary", "sensitive", "uncertain"]] = None
+    nav_concern: Optional[NavConcernClassification] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 

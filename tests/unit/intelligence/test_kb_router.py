@@ -1,6 +1,12 @@
 import pytest
 from app.intelligence.kb_router import KBRouter
-from app.intelligence.schemas import IntentResult, IntentType, KnownTopic
+from app.intelligence.schemas import (
+    IntentResult,
+    IntentType,
+    KnownTopic,
+    NavConcernCategory,
+    NavConcernClassification,
+)
 from app.retrieval.schemas import RetrievalQuery
 
 
@@ -451,3 +457,15 @@ def test_digital_twin_identity_question_does_not_infer_advisory_topics(router):
     routing = router.route(intent)
 
     assert routing.metadata["known_topics"] == []
+
+
+def test_retrieval_query_carries_optional_nav_concern_without_changing_defaults():
+    concern = NavConcernClassification(
+        category=NavConcernCategory.CREDIBILITY_CONCERN,
+        confidence=0.96,
+    )
+    query = RetrievalQuery(query_text="I don't trust Nav", nav_concern=concern)
+    legacy_query = RetrievalQuery(query_text="What is SMAF?")
+
+    assert query.nav_concern == concern
+    assert legacy_query.nav_concern is None

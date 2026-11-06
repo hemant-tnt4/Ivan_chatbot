@@ -10,8 +10,18 @@ from app.intelligence.prompts import (
     INTENT_ANALYSIS_SYSTEM_PROMPT,
     INTENT_ANALYSIS_USER_PROMPT_TEMPLATE,
 )
-from app.intelligence.privacy_context import is_nav_health_statement, is_privacy_request_form
-from app.intelligence.schemas import IntentAnalysisInput, IntentResult, IntentType
+from app.intelligence.privacy_context import (
+    classify_privacy_context,
+    is_nav_health_statement,
+    is_privacy_request_form,
+)
+from app.intelligence.schemas import (
+    IntentAnalysisInput,
+    IntentResult,
+    IntentType,
+    NavConcernClassification,
+)
+from app.intelligence.nav_concern_classifier import NavConcernClassifier
 from app.intelligence.task_policy import TaskExecutionPolicy
 from app.llm.gateway import LLMGateway
 
@@ -451,6 +461,22 @@ class IntentAnalyzer:
     )
 
     async def analyze(self, input_data: IntentAnalysisInput) -> IntentResult:
+        """Analyze intent, then add a privacy-safe Nav concern signal."""
+        result = await self._analyze(input_data)
+        privacy = classify_privacy_context(
+            input_data.current_message,
+            recent_messages=input_data.recent_context,
+            intent_result=result,
+        )
+        result.nav_concern = NavConcernClassifier.classify(
+            input_data.current_message,
+            recent_context=input_data.recent_context,
+            llm_candidate=result.nav_concern,
+            privacy_intent=privacy.privacy_intent.value,
+        )
+        return result
+
+    async def _analyze(self, input_data: IntentAnalysisInput) -> IntentResult:
         """
         Analyze user intent.
 
@@ -1218,6 +1244,15 @@ class IntentAnalyzer:
                 "knowledge_bases",
                 data.get("selected_knowledge_bases", [])
             )
+            if data.get("nav_concern") is not None:
+                try:
+                    data["nav_concern"] = NavConcernClassification.model_validate(
+                        data["nav_concern"]
+                    )
+                except (TypeError, ValueError):
+                    # Optional enrichment must not invalidate an otherwise
+                    # usable legacy intent response.
+                    data["nav_concern"] = None
             if "entities" not in data:
                 data["entities"] = {}
 

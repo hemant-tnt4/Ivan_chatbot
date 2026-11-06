@@ -308,6 +308,19 @@ class TestPromptBuilderRetainsContextForObjections:
 
 
 @pytest.mark.asyncio
+async def test_general_business_objection_does_not_become_nav_concern(db_session):
+    orchestrator = ConversationQAOrchestrator(db_session)
+    result = await orchestrator._analyze_intent(
+        "I am not satisfied with your answer about our workflow.",
+        conversation_context=None,
+        available_knowledge_bases=[],
+    )
+
+    assert result.metadata.get("classification") == "user_objection"
+    assert result.nav_concern is None
+
+
+@pytest.mark.asyncio
 async def test_1_unconvinced_user_receives_different_followup(db_session):
     """TC-1: Unconvinced user gets a materially different response, not a repeat."""
     orchestrator = ConversationQAOrchestrator(db_session)

@@ -981,6 +981,31 @@ class ResponsePromptBuilder:
 
         # Credibility, Testimonials, Negative Feedback & Why Not Hire Directives
         curr_msg = (request.current_user_message or "").lower()
+        nav_concern = getattr(request.intent_result, "nav_concern", None)
+        if nav_concern is not None:
+            category = nav_concern.category.value
+            concern_directives = {
+                "CREDIBILITY_CONCERN": (
+                    "Acknowledge skepticism without defensiveness. Use relevant verified professional evidence "
+                    "from retrieved evidence only; do not invent credentials, endorsements, or achievements."
+                ),
+                "REPORTED_DISSATISFACTION": (
+                    "Treat the user's report as unverified. Do not confirm or repeat it as established fact. "
+                    "Acknowledge neutrally and ask what the person was dissatisfied with when unclear."
+                ),
+                "CLIENT_OUTCOME_CONCERN": (
+                    "Use only retrieved evidence for professional outcomes. Never invent results, statistics, "
+                    "or percentages; state clearly when supporting evidence is unavailable."
+                ),
+                "PROFESSIONAL_NEGATIVE_FEEDBACK": (
+                    "Acknowledge professional feedback without defensiveness. If needed, clarify whether it "
+                    "concerns methodology, advice, delivery, or results. Use retrieved evidence only when relevant."
+                ),
+            }
+            directive = concern_directives.get(category)
+            if directive:
+                parts.append(f"NAV PROFESSIONAL CONCERN ({category}):\n{directive}")
+
         is_negative_feedback = bool(re.search(
             r"\b(?:"
             r"negative\s+(?:things?|reviews?|posts?|comments?|feedback|opinions?|press|articles?)|"

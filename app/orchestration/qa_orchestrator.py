@@ -44,7 +44,12 @@ from app.intelligence.privacy_context import (
     is_nav_health_statement,
     is_privacy_request_form,
 )
-from app.intelligence.schemas import IntentResult, IntentType, LeadIntentState
+from app.intelligence.schemas import (
+    IntentResult,
+    IntentType,
+    LeadIntentState,
+    NavConcernCategory,
+)
 from app.intelligence.task_policy import TaskExecutionPolicy
 from app.retrieval.entity_matching import resolve_coreference
 from app.orchestration.schemas import QAPipelineMetadata, QARequest, QAResponse, QAStatus
@@ -418,6 +423,34 @@ class ConversationQAOrchestrator:
             "I keep Nav's personal life, private residence, and personal finances confidential. "
             "I'm his digital twin for public work, not his family scrapbook. I can help with Nav's professional work at TNT4 instead."
         )
+
+    @staticmethod
+    def _get_nav_concern_recovery(intent_result) -> Optional[str]:
+        """Return a claim-safe recovery for a recognized Nav concern."""
+        concern = getattr(intent_result, "nav_concern", None) if intent_result else None
+        if concern is None:
+            return None
+        responses = {
+            NavConcernCategory.CREDIBILITY_CONCERN: (
+                "I understand the skepticism. I can help review verified professional information, "
+                "but I don't want to claim more than the available evidence supports. Is there a "
+                "particular qualification, experience, or outcome you'd like to assess?"
+            ),
+            NavConcernCategory.REPORTED_DISSATISFACTION: (
+                "I understand why hearing that would raise a concern. I can't verify the report from "
+                "the information available here, so I won't treat it as fact. What specifically was "
+                "the person dissatisfied with?"
+            ),
+            NavConcernCategory.CLIENT_OUTCOME_CONCERN: (
+                "I don't have verified outcome evidence here to substantiate specific results. Is there "
+                "a particular type of organizational outcome or engagement you'd like to assess?"
+            ),
+            NavConcernCategory.PROFESSIONAL_NEGATIVE_FEEDBACK: (
+                "Thanks for sharing that concern. I won't assume what happened. Is it about Nav's "
+                "methodology, advice, delivery, or results?"
+            ),
+        }
+        return responses.get(concern.category)
 
     @staticmethod
     def _build_ambiguous_episode_clarification(ambig_eps: List[Dict[str, Any]]) -> str:
@@ -3196,6 +3229,7 @@ class ConversationQAOrchestrator:
                 (intent_result and (
                     intent_result.metadata.get("user_objection")
                     or intent_result.metadata.get("classification") == "user_objection"
+                    or intent_result.nav_concern is not None
                 ))
                 or self.lead_classifier.is_objection(request.question)
             )
@@ -3510,7 +3544,12 @@ class ConversationQAOrchestrator:
                     total_found=0,
                     retrieval_metadata={"skipped": True, "reason": "user_memory_recall"}
                 )
-            elif (not intent_result.requires_knowledge and not (routing_decision and routing_decision.knowledge_bases)) and not is_evidence_objection:
+            elif (
+                not intent_result.requires_knowledge
+                and not (routing_decision and routing_decision.knowledge_bases)
+                and not is_evidence_objection
+                and not self._nav_concern_requires_evidence(intent_result)
+            ):
                 retrieval_result = RetrievalResult(
                     query=request.question,
                     evidence=[],
@@ -5784,6 +5823,7 @@ class ConversationQAOrchestrator:
                 (intent_result and (
                     intent_result.metadata.get("user_objection")
                     or intent_result.metadata.get("classification") == "user_objection"
+                    or intent_result.nav_concern is not None
                 ))
                 or self.lead_classifier.is_objection(request.question)
             )
@@ -6069,7 +6109,12 @@ class ConversationQAOrchestrator:
                     total_found=0,
                     retrieval_metadata={"skipped": True, "reason": "user_memory_recall"}
                 )
-            elif (not intent_result.requires_knowledge and not (routing_decision and routing_decision.knowledge_bases)) and not is_evidence_objection:
+            elif (
+                not intent_result.requires_knowledge
+                and not (routing_decision and routing_decision.knowledge_bases)
+                and not is_evidence_objection
+                and not self._nav_concern_requires_evidence(intent_result)
+            ):
                 retrieval_result = RetrievalResult(
                     query=request.question,
                     evidence=[],
@@ -6502,6 +6547,8 @@ class ConversationQAOrchestrator:
                         logger.info(
                             f"answer_stream: deterministic sensitive-health acknowledgement preserved over validation failure for request_id={request_id}"
                         )
+                    elif (concern_recovery := self._get_nav_concern_recovery(intent_result)):
+                        full_response = concern_recovery
                     else:
                         full_response = (
                             "I don't currently have enough verified information about that. "
@@ -6914,6 +6961,17 @@ class ConversationQAOrchestrator:
 
         return await self.intent_analyzer.analyze(input_data)
 
+    @staticmethod
+    def _nav_concern_requires_evidence(intent_result) -> bool:
+        concern = getattr(intent_result, "nav_concern", None) if intent_result else None
+        return bool(
+            concern
+            and concern.category in (
+                NavConcernCategory.CREDIBILITY_CONCERN,
+                NavConcernCategory.CLIENT_OUTCOME_CONCERN,
+            )
+        )
+
     async def _retrieve(
         self,
         question: str,
@@ -7202,12 +7260,28 @@ class ConversationQAOrchestrator:
         if routing_decision and routing_decision.metadata is not None:
             routing_decision.metadata["normalized_query"] = effective_query
 
+        concern = getattr(intent_result, "nav_concern", None) if intent_result else None
+        if concern and self._nav_concern_requires_evidence(intent_result):
+            # Extend the existing route only for a confidently classified Nav
+            # evidence request. Existing filters, search settings, and ranking
+            # remain unchanged for every other query.
+            if routing_decision.knowledge_base_filters is None:
+                routing_decision.knowledge_base_filters = []
+            for kb_name in ("Nav Persona", "Website Export"):
+                if kb_name not in routing_decision.knowledge_base_filters:
+                    routing_decision.knowledge_base_filters.append(kb_name)
+            scopes = routing_decision.metadata.setdefault("scopes", [])
+            for scope in ("shared", "persona"):
+                if scope not in scopes:
+                    scopes.append(scope)
+
         retrieval_query = self.kb_router.to_retrieval_query(
             routing_decision,
             effective_query,
             top_k=10,  # Increased from 5 to ensure formula and published chunks are included
             min_score=settings.RETRIEVAL_MIN_SIMILARITY_SCORE
         )
+        retrieval_query.nav_concern = concern
         res = await self.retriever.retrieve(retrieval_query)
         if routing_decision and routing_decision.metadata:
             if routing_decision.metadata.get("ambiguous_entity_referent"):
@@ -7470,7 +7544,7 @@ class ConversationQAOrchestrator:
                 logger.info(
                     "QA response: deterministic sensitive-health acknowledgement preserved over validation failure"
                 )
-            elif is_objection:
+            elif is_objection and not getattr(intent_result, "nav_concern", None):
                 context_text = ""
                 if conversation_context and getattr(conversation_context, "recent_messages", None):
                     context_text = " ".join(
@@ -7528,6 +7602,8 @@ class ConversationQAOrchestrator:
                     "I apologize, but I encountered an error processing your question. "
                     "Please try again."
                 )
+            elif (concern_recovery := self._get_nav_concern_recovery(intent_result)):
+                final_answer = concern_recovery
             else:
                 # Return controlled failure message instead of generated answer
                 final_answer = (

@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db.models import DocumentChunkModel, DocumentModel
+from app.intelligence.schemas import NavConcernCategory
 from app.retrieval.embeddings import BaseEmbeddingService
 from app.retrieval.schemas import (
     RerankerStrategy,
@@ -200,7 +201,10 @@ class Retriever:
             authoritative.append(assessment_ev)
 
         # 5c. Authoritative credibility and testimonials lookup (e.g. testimonials, endorsements, why not hire, negative feedback)
-        testimonials_ev = await self._lookup_credibility_and_testimonials(query.query_text)
+        testimonials_ev = await self._lookup_credibility_and_testimonials(
+            query.query_text,
+            nav_concern=query.nav_concern,
+        )
         if testimonials_ev and not any(e.chunk_id == testimonials_ev.chunk_id for e in authoritative):
             authoritative.append(testimonials_ev)
 
@@ -1989,7 +1993,9 @@ class Retriever:
             }
         )
 
-    async def _lookup_credibility_and_testimonials(self, query_text: str) -> Optional[RetrievedEvidence]:
+    async def _lookup_credibility_and_testimonials(
+        self, query_text: str, nav_concern=None
+    ) -> Optional[RetrievedEvidence]:
         """
         Authoritative lookup for verified testimonials, endorsements, external validation,
         credibility inquiries, negative feedback handling, and 'Why should I not hire Nav?'.
@@ -1997,7 +2003,9 @@ class Retriever:
         import re
         q_lower = query_text.lower()
 
-        is_credibility_query = bool(re.search(
+        is_credibility_query = bool(
+            getattr(nav_concern, "category", None) == NavConcernCategory.CREDIBILITY_CONCERN
+            or re.search(
             r"\b(?:"
             r"testimonial|testimonials|endorsement|endorsements|recommendation|recommendations|"
             r"external\s+validation|track\s+record|credibility|credible|"

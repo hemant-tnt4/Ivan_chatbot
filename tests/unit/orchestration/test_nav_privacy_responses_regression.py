@@ -162,6 +162,31 @@ async def test_privacy_response_is_consistent_in_stream_and_non_stream_paths(db_
 
 
 @pytest.mark.asyncio
+async def test_nav_personal_life_question_is_not_classified_as_professional_concern(db_session):
+    orchestrator = ConversationQAOrchestrator(db_session)
+    intent = IntentResult(
+        intent_type=IntentType.CONVERSATIONAL,
+        query="Is Nav gay?",
+        privacy_intent="private_information_request",
+        context_sensitivity="uncertain",
+        requires_knowledge=False,
+    )
+
+    result = await orchestrator._generate_response(
+        question="Is Nav gay?",
+        intent_result=intent,
+        routing_decision=RoutingDecision(),
+        retrieved_evidence=[],
+        conversation_context=None,
+    )
+
+    assert intent.nav_concern is None
+    assert "can't confirm or share private details" in result.response
+    assert "professional work or TNT4 instead" in result.response
+    assert result.model == "deterministic-guardrail"
+
+
+@pytest.mark.asyncio
 async def test_sensitive_health_statement_gets_brief_acknowledgement_without_llm(db_session):
     orchestrator = ConversationQAOrchestrator(db_session)
     intent = IntentResult(

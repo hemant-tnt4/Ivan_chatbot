@@ -29,7 +29,13 @@ from unittest.mock import patch, MagicMock
 
 from app.intelligence.intent_analyzer import IntentAnalyzer, IntentAnalysisInput
 from app.intelligence.kb_router import KBRouter
-from app.intelligence.schemas import IntentType, KnownTopic
+from app.intelligence.schemas import (
+    IntentResult,
+    IntentType,
+    KnownTopic,
+    NavConcernCategory,
+    NavConcernClassification,
+)
 from app.retrieval.retriever import Retriever
 from app.retrieval.schemas import RetrievalQuery, ScopeType
 from app.orchestration.qa_orchestrator import ConversationQAOrchestrator
@@ -164,6 +170,54 @@ async def test_06_query_why_should_i_trust_nav_retrieves_canonical_testimonials(
         evidence = await retriever._lookup_credibility_and_testimonials(q)
         assert evidence is not None, f"Failed for {q}"
         assert "Bill Schmarzo" in evidence.content
+
+
+@pytest.mark.asyncio
+async def test_deterministic_credibility_concern_retrieves_canonical_evidence(db_session):
+    retriever = Retriever(session=db_session, embedding_service=MagicMock())
+    concern = NavConcernClassification(
+        category=NavConcernCategory.CREDIBILITY_CONCERN,
+        confidence=0.96,
+    )
+
+    evidence = await retriever._lookup_credibility_and_testimonials(
+        "I don't trust Nav.", nav_concern=concern
+    )
+
+    assert evidence is not None
+    assert evidence.chunk_id == "persona-testimonials-canonical"
+
+
+def test_prompt_builder_uses_typed_concern_for_semantic_variations(prompt_builder):
+    concern = NavConcernClassification(
+        category=NavConcernCategory.REPORTED_DISSATISFACTION,
+        confidence=0.96,
+    )
+    request = ResponseGenerationRequest(
+        current_user_message="I heard someone was unhappy with Nav's work.",
+        intent_result=IntentResult(
+            intent_type=IntentType.CONVERSATIONAL,
+            query="I heard someone was unhappy with Nav's work.",
+            nav_concern=concern,
+        ),
+    )
+
+    messages = prompt_builder.build(request)
+    user_message = next(message.content for message in messages if message.role.value == "user")
+
+    assert "NAV PROFESSIONAL CONCERN (REPORTED_DISSATISFACTION)" in user_message
+    assert "Treat the user's report as unverified" in user_message
+
+
+def test_invalid_optional_llm_concern_does_not_invalidate_legacy_intent():
+    analyzer = IntentAnalyzer()
+    parsed = analyzer._parse_intent_response(
+        '{"intent_type":"informational","query":"Who is Nav?",'
+        '"confidence":0.9,"requires_knowledge":true,"nav_concern":{"category":"bogus"}}'
+    )
+
+    assert parsed["intent_type"] == "informational"
+    assert parsed["nav_concern"] is None
 
 
 # =========================================================================
