@@ -4613,7 +4613,7 @@ class ConversationQAOrchestrator:
                 conversation_context=conversation_context,
                 evidence=assembled_context.retrieved_evidence if assembled_context else None
             )
-            qa_response.answer = self._apply_engagement_offers(
+            qa_response.answer, assessment_offer_presented = self._apply_engagement_offers(
                 qa_response.answer,
                 conv_metadata,
                 topic=str(
@@ -4625,12 +4625,17 @@ class ConversationQAOrchestrator:
                 assessment_suppressed=engagement_suppressed,
                 appointment_suppressed=engagement_suppressed or is_objection or bool(active_booking),
             )
+            assessment_link_allowed = (
+                assessment_offer_presented
+                or is_general_access_query
+                or assessment_consent
+            )
             # Apply URL sanitization and formatting cleanup with AI objection context
             qa_response.answer = self._sanitize_response_text(
                 qa_response.answer,
                 evidence=assembled_context.retrieved_evidence if assembled_context else None,
                 question=request.question,
-                assessment_link_allowed=assessment_consent,
+                assessment_link_allowed=assessment_link_allowed,
                 is_objection=is_objection,
                 has_assessment_objection=has_assessment_objection
             )
@@ -6027,7 +6032,7 @@ class ConversationQAOrchestrator:
                             "Is there something else I can help you with?"
                         )
 
-                full_response = self._apply_engagement_offers(
+                full_response, assessment_offer_presented = self._apply_engagement_offers(
                     full_response,
                     conv_metadata,
                     topic=str(
@@ -6040,12 +6045,17 @@ class ConversationQAOrchestrator:
                     appointment_suppressed=engagement_suppressed or is_objection or bool(active_booking),
                 )
 
+                assessment_link_allowed = (
+                    assessment_offer_presented
+                    or is_general_access_query
+                    or assessment_consent
+                )
                 # Sanitize response text before streaming
                 full_response = self._sanitize_response_text(
                     full_response,
                     evidence=assembled_context.retrieved_evidence,
                     question=request.question,
-                    assessment_link_allowed=assessment_consent,
+                    assessment_link_allowed=assessment_link_allowed,
                     is_objection=is_objection,
                     has_assessment_objection=has_assessment_objection
                 )
@@ -6081,7 +6091,7 @@ class ConversationQAOrchestrator:
                     full_response,
                     evidence=assembled_context.retrieved_evidence,
                     question=request.question,
-                    assessment_link_allowed=assessment_consent,
+                    assessment_link_allowed=assessment_link_allowed,
                     is_objection=is_objection,
                     has_assessment_objection=has_assessment_objection
                 )
@@ -6128,9 +6138,26 @@ class ConversationQAOrchestrator:
         return response.rstrip() + "\n\nIf useful, the Strategic Maturity Assessment can help establish an organizational baseline and identify priorities: " + url
 
     @staticmethod
-    def _record_assessment_discovery(response, metadata, topic, eligible, suppressed=False):
+    def _record_assessment_discovery(
+        response,
+        metadata,
+        topic,
+        eligible,
+        suppressed=False,
+        *,
+        return_presented=False,
+    ):
+        """Create one readiness-based assessment offer and optionally report this turn's creation."""
+        assessment_offer_presented = False
+
+        def result(value):
+            if return_presented:
+                return value, assessment_offer_presented
+            return value
+
         if not response or suppressed:
-            return response
+            return result(response)
+
         semantic = metadata.get(SemanticEngagementTracker.STATE_KEY, {})
         readiness = semantic.get("readiness") if isinstance(semantic, dict) else None
         SemanticEngagementTracker.record_assistant_response(metadata, response)
@@ -6141,21 +6168,48 @@ class ConversationQAOrchestrator:
             response,
             re.IGNORECASE | re.DOTALL,
         ))
+
         if readiness is not None:
             if not eligible or not readiness:
-                return response
+                return result(response)
             offered = AssessmentEngagementTracker.record_response(
                 metadata, response, topic, eligible, readiness=True
             )
             if not offered:
-                return response
-        elif not AssessmentEngagementTracker.record_response(metadata, response, topic, eligible):
-            return response
+                return result(response)
+        elif not AssessmentEngagementTracker.record_response(
+            metadata, response, topic, eligible
+        ):
+            return result(response)
+
         if isinstance(semantic, dict):
             semantic["assessment_status"] = "offered"
+
+        # If the generated response already contains the offer and link, retain it
+        # but still report that an offer was created on this turn.
+        assessment_offer_presented = True
+        if existing_invitation and "https://nav.ac/dma7t" in response:
+            return result(response)
+
+        safe_topic = " ".join((topic or "").split())[:120]
+        if safe_topic:
+            offer = (
+                f"Based on what you've shared about {safe_topic}, a Strategic "
+                "Maturity Assessment could help establish a baseline and identify "
+                "where to focus first. You can start here: https://nav.ac/dma7t"
+            )
+        else:
+            offer = (
+                "A Strategic Maturity Assessment could help establish a baseline "
+                "and identify where to focus first. "
+                "You can start here: https://nav.ac/dma7t"
+            )
+
         if existing_invitation:
-            return response
-        return response.rstrip() + "\n\nWould a Strategic Maturity Assessment be useful as a next step for this challenge?"
+            response = ConversationQAOrchestrator._strip_contextual_offers(
+                response, assessment=True
+            )
+        return result(response.rstrip() + "\n\n" + offer)
 
     @classmethod
     def _strip_contextual_offers(cls, response, *, assessment=False, appointment=False):
@@ -6200,9 +6254,13 @@ class ConversationQAOrchestrator:
             response or "",
             re.IGNORECASE | re.DOTALL,
         ))
-        response = cls._record_assessment_discovery(
-            response, metadata, topic, eligible,
+        response, assessment_offer_presented = cls._record_assessment_discovery(
+            response,
+            metadata,
+            topic,
+            eligible,
             suppressed=assessment_suppressed or generated_appointment_invitation,
+            return_presented=True,
         )
         appointment_invitation = generated_appointment_invitation
         if appointment_invitation:
@@ -6221,11 +6279,12 @@ class ConversationQAOrchestrator:
         )
         if assessment_was_handled:
             metadata["appointment_offer_eligible"] = False
-        return cls._attach_appointment_engagement_offer(
+        response = cls._attach_appointment_engagement_offer(
             response,
             metadata,
             suppressed=appointment_suppressed or assessment_was_handled,
         )
+        return response, assessment_offer_presented
 
     @staticmethod
     def _track_meaningful_topic_question(question: str, conv_metadata: dict) -> int:
