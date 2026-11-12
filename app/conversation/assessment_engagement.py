@@ -2,68 +2,148 @@ import asyncio
 import json
 import logging
 import re
-from typing import Optional
+from typing import Literal, Optional
+
 from litellm import completion
+from pydantic import BaseModel, Field, ValidationError
 
 logger = logging.getLogger(__name__)
 
-_DECLINE_RESPONSE = re.compile(
-    r"^\s*(?:no(?:\s+(?:thanks|thank\s+you))?|nope|nah|skip|"
-    r"not\s+(?:now|right\s+now|interested)|never\s+mind|"
-    r"i\s+decline|i\s+don't\s+want\s+(?:to\s+)?(?:do\s+)?that|"
-    r"i\s+do\s+not\s+want\s+(?:to\s+)?(?:do\s+)?that|"
-    r"i\s+(?:don't|do\s+not)\s+want\s+(?:to\s+)?"
-    r"(?:take|complete|fill\s+out|do)\s+(?:the\s+)?(?:assessment|smaf)|"
-    r"i\s+decline\s+(?:the\s+)?(?:assessment|smaf))\b",
-    re.IGNORECASE,
-)
-_DEFERRED_RESPONSE = re.compile(
-    r"^\s*(?:maybe\s+later|not\s+today|another\s+time|some\s+other\s+time|"
-    r"ask\s+me\s+later|not\s+ready|i(?:'m|\s+am)\s+busy)\b",
-    re.IGNORECASE,
-)
-_AFFIRMATIVE_RESPONSES = {
+_CLASSIFIER_TIMEOUT_SECONDS = 3.0
+_CLASSIFIER_MAX_CONCURRENCY = 20
+_CLASSIFIER_SEMAPHORE = asyncio.Semaphore(_CLASSIFIER_MAX_CONCURRENCY)
+_ACCEPTANCE_CONFIDENCE_THRESHOLD = 0.90
+
+AssessmentClassification = Literal[
+    "none",
+    "accepted",
+    "declined",
+    "deferred",
+    "clarification",
+    "unrelated",
+]
+
+
+class AssessmentReplyDecision(BaseModel):
+    classification: AssessmentClassification
+    standalone_reply: bool = False
+    has_follow_up_request: bool = False
+    follow_up_request: Optional[str] = None
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
+_CLEAR_ACCEPT = {
     "yes", "yes please", "sure", "ok", "okay", "yep", "yeah", "yup",
     "please", "absolutely", "sounds good", "do it", "go ahead",
 }
-_OFFER_CLASSIFICATIONS = {"accepted", "declined", "deferred", "clarification", "unrelated"}
+_CLEAR_DECLINE = {"no", "no thanks", "no thank you", "nope", "nah"}
+_CLEAR_DEFER = {"maybe later", "not today", "not now", "ask me later"}
+_TERMINAL_CLASSIFICATIONS = {"accepted", "declined", "deferred"}
+
 
 def _normalize_short_reply(message: str) -> str:
-    """Normalize punctuation and whitespace for deterministic short replies."""
     normalized = (message or "").casefold()
     normalized = re.sub(r"[^\w\s']", " ", normalized)
     return " ".join(normalized.split())
 
 
-def _classify_offer_response_with_llm(user_message: str) -> str:
-    system_prompt = '''Classify the user's reply to a pending Strategic Maturity Assessment offer.
-Return exactly one JSON object with classification set to one of:
-"accepted", "declined", "deferred", "clarification", or "unrelated".
-Use "accepted" only when the user clearly agrees to take or receive the assessment.
-Use "declined" for a refusal, "deferred" for postponement, "clarification" for a
-question without agreement, and "unrelated" when the reply does not address the offer.
-Do not infer acceptance from interest, readiness, hesitation, or a question.'''
-    
+def _fallback_decision(
+    classification: AssessmentClassification = "unrelated",
+    *,
+    standalone_reply: bool = False,
+    confidence: float = 0.0,
+) -> AssessmentReplyDecision:
+    return AssessmentReplyDecision(
+        classification=classification,
+        standalone_reply=standalone_reply,
+        has_follow_up_request=False,
+        follow_up_request=None,
+        confidence=confidence,
+    )
+
+
+def _validate_decision(payload: dict) -> AssessmentReplyDecision:
+    if hasattr(AssessmentReplyDecision, "model_validate"):
+        decision = AssessmentReplyDecision.model_validate(payload)
+    else:  # Pydantic v1 compatibility
+        decision = AssessmentReplyDecision.parse_obj(payload)
+
+    if decision.has_follow_up_request and not (decision.follow_up_request or "").strip():
+        raise ValueError("follow_up_request is required when has_follow_up_request is true")
+    if not decision.has_follow_up_request:
+        decision.follow_up_request = None
+    if decision.standalone_reply and decision.has_follow_up_request:
+        raise ValueError("standalone_reply cannot contain a follow-up request")
+    if (
+        decision.classification == "accepted"
+        and decision.confidence < _ACCEPTANCE_CONFIDENCE_THRESHOLD
+    ):
+        return _fallback_decision(
+            "unrelated",
+            confidence=decision.confidence,
+        )
+    return decision
+
+
+def _classify_offer_response_with_llm(
+    user_message: str,
+    *,
+    pending_offer_text: str = "",
+    problem_summary: str = "",
+) -> AssessmentReplyDecision:
+    system_prompt = """
+Classify the user's reply to a pending Strategic Maturity Assessment offer.
+Return exactly one JSON object with these keys:
+classification, standalone_reply, has_follow_up_request,
+follow_up_request, confidence.
+
+classification must be exactly one of:
+accepted, declined, deferred, clarification, unrelated.
+
+Definitions:
+- accepted: the user clearly agrees to take, open, start, or complete the assessment.
+- declined: the user does not want the assessment or does not believe it will help.
+- deferred: the user may consider it later or currently lacks time, capacity, permission, or readiness.
+- clarification: the user asks about the assessment's purpose, duration, contents, scoring, privacy, or value.
+- unrelated: the reply does not meaningfully answer the pending offer.
+
+Rules:
+1. Interest, curiosity, readiness, and questions are not acceptance.
+2. If meaning is unclear, never return accepted.
+3. If the user refuses and also asks for help, classify declined and extract only the follow-up request.
+4. If inability is temporary, prefer deferred over declined.
+5. standalone_reply is true only when the message contains only the offer response.
+6. Do not invent a follow-up request.
+7. confidence must be between 0 and 1.
+""".strip()
+
+    context = {
+        "pending_offer": pending_offer_text,
+        "problem_summary": problem_summary,
+        "user_reply": user_message,
+    }
     try:
-        model_name = "openrouter/google/gemini-2.5-flash-lite"
         response = completion(
-            model=model_name, 
+            model="openrouter/google/gemini-2.5-flash-lite",
             messages=[
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_message}
+                {"role": "user", "content": json.dumps(context)},
             ],
-            response_format={"type": "json_object"}
+            response_format={"type": "json_object"},
+            temperature=0,
         )
-        parsed = json.loads(response.choices[0].message.content)
-        classification = str(parsed.get("classification", "unrelated")).strip().lower()
-        return classification if classification in _OFFER_CLASSIFICATIONS else "unrelated"
+        payload = json.loads(response.choices[0].message.content)
+        return _validate_decision(payload)
+    except (json.JSONDecodeError, ValidationError, ValueError, TypeError, KeyError):
+        logger.exception("Invalid assessment reply classification response")
+        return _fallback_decision()
     except Exception:
         logger.exception("Assessment offer reply classification failed")
-        return "unrelated"
+        return _fallback_decision()
 
 
 class AssessmentEngagementTracker:
-    """Track distinct, topic-related assistant questions and consent state."""
+    """Track distinct, topic-related assistant questions and assessment state."""
 
     @staticmethod
     async def resolve_offer(
@@ -71,32 +151,70 @@ class AssessmentEngagementTracker:
         user_message: str,
         *,
         has_assessment_objection: bool = False,
-    ) -> str:
+    ) -> AssessmentReplyDecision:
         state = metadata.get("assessment_engagement")
         if not isinstance(state, dict) or state.get("status") != "offered":
-            return "none"
+            return _fallback_decision("none", confidence=1.0)
 
-        clean_msg = " ".join((user_message or "").strip().casefold().split())
         normalized_reply = _normalize_short_reply(user_message)
-
-        if has_assessment_objection or _DECLINE_RESPONSE.search(clean_msg):
-            classification = "declined"
-        elif _DEFERRED_RESPONSE.search(clean_msg):
-            classification = "deferred"
-        elif normalized_reply in _AFFIRMATIVE_RESPONSES:
-            classification = "accepted"
-        else:
-            classification = await asyncio.to_thread(
-                _classify_offer_response_with_llm, user_message
+        if normalized_reply in _CLEAR_ACCEPT:
+            decision = _fallback_decision(
+                "accepted", standalone_reply=True, confidence=1.0
             )
+        elif normalized_reply in _CLEAR_DECLINE:
+            decision = _fallback_decision(
+                "declined", standalone_reply=True, confidence=1.0
+            )
+        elif normalized_reply in _CLEAR_DEFER:
+            decision = _fallback_decision(
+                "deferred", standalone_reply=True, confidence=1.0
+            )
+        else:
+            semantic = metadata.get("semantic_engagement") or {}
+            problem_summary = str(
+                state.get("topic")
+                or semantic.get("active_topic")
+                or metadata.get("original_problem_statement")
+                or ""
+            )[:500]
+            pending_offer_text = str(state.get("offer_text") or "")[:1000]
+            try:
+                async with _CLASSIFIER_SEMAPHORE:
+                    decision = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            _classify_offer_response_with_llm,
+                            user_message,
+                            pending_offer_text=pending_offer_text,
+                            problem_summary=problem_summary,
+                        ),
+                        timeout=_CLASSIFIER_TIMEOUT_SECONDS,
+                    )
+            except asyncio.TimeoutError:
+                logger.warning("Assessment offer reply classification timed out")
+                decision = _fallback_decision()
+            except Exception:
+                logger.exception("Assessment offer reply classification failed")
+                decision = _fallback_decision()
 
-        if classification in ["accepted", "declined", "deferred"]:
-            state["status"] = classification
+            if has_assessment_objection and decision.classification == "unrelated":
+                decision = AssessmentReplyDecision(
+                    classification="declined",
+                    standalone_reply=False,
+                    has_follow_up_request=False,
+                    follow_up_request=None,
+                    confidence=max(decision.confidence, 0.5),
+                )
+
+        if decision.classification in _TERMINAL_CLASSIFICATIONS:
+            state["status"] = decision.classification
             semantic = metadata.get("semantic_engagement")
             if isinstance(semantic, dict):
-                semantic["assessment_status"] = classification
-            logger.debug("Assessment offer reply classified as %s", classification)
-        return classification
+                semantic["assessment_status"] = decision.classification
+            logger.info(
+                "Assessment offer response resolved: %s",
+                decision.classification,
+            )
+        return decision
 
     @staticmethod
     def record_response(

@@ -413,7 +413,7 @@ def test_assessment_recommendation_requires_strong_semantic_relevance(prompt_bui
     request=ResponseGenerationRequest(current_user_message="We've been exploring AI adoption across our business, but our maturity is unclear.", intent_result=IntentResult(intent_type=IntentType.CONVERSATIONAL, query="contextual need", assessment_relevance="strong"))
     prompt_text="\n".join(message.content for message in prompt_builder.build(request))
     assert "ASSESSMENT RECOMMENDATION GUIDANCE (RELEVANT BUSINESS NEED DETECTED)" in prompt_text
-    assert "https://nav.ac/dma7t" in prompt_text
+    assert "only after the user accepts" in prompt_text
 
 
 def test_potential_assessment_relevance_prompts_discovery_without_link(prompt_builder):

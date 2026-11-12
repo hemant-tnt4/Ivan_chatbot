@@ -250,7 +250,7 @@ class EmailOTPService:
             row.created_at = now
         await self.session.flush()
         try:
-            await self.provider.send_transactional_email(
+            accepted = await self.provider.send_transactional_email(
                 email,
                 "Verify your email address - Ivan",
                 self._email_html(
@@ -260,6 +260,8 @@ class EmailOTPService:
                     avatar_url=self.config.EMAIL_AVATAR_URL,
                 ),
             )
+            if accepted is not True:
+                raise EmailDeliveryError("Email provider did not accept the message.")
         except EmailDeliveryError as exc:
             # The undisclosed code remains unusable to the caller and is invalidated.
             row.expires_at = now

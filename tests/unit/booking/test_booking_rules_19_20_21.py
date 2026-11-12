@@ -301,7 +301,8 @@ async def test_rule_21_slot_selection_prompts_exact_message_and_dispatches_email
         mock_send.assert_awaited_once()
 
     # Rule 21 exact prompt verification
-    assert "Can you do me a favor? I sent you a verification email already; once you open it, copy/paste the 6-digit verification code here." in reply
+    assert "provider accepted a verification email request" in reply
+    assert "delivery is not confirmed" in reply
     assert "Note: Do also check your spam folder just in case, and mark it not-spam for seamless future." in reply
 
     assert metadata["state"] == "awaiting_verification_and_call_pref"
@@ -457,8 +458,8 @@ async def test_rule_21_calendar_payload_call_preference_and_duration():
 
 
 @pytest.mark.asyncio
-async def test_rule_19_inactivity_slot_selected_before_details_then_collects_details_and_triggers_verification():
-    """When user picks an inactivity slot before details are given, bot reserves the slot, prompts for missing details, and triggers verification upon completion."""
+async def test_rule_19_inactivity_slot_then_details_dispatches_otp_only_after_selection(monkeypatch):
+    """Deferred intake preserves early slot selection and waits until details are complete to send OTP."""
     booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
     booking.name = None
     booking.email = None
@@ -469,6 +470,8 @@ async def test_rule_19_inactivity_slot_selected_before_details_then_collects_det
     session = AsyncMock()
     _configure_session(session, booking, email_verified=False)
     service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
+    mock_send = AsyncMock()
+    monkeypatch.setattr(EmailOTPService, "send_for_appointment", mock_send)
 
     # Step 1: User times out, inactivity slots shown
     reply, metadata = await service.handle_chat_turn(
@@ -476,6 +479,7 @@ async def test_rule_19_inactivity_slot_selected_before_details_then_collects_det
     )
     assert metadata["state"] == "slots_shown"
     assert metadata.get("variant") == "inactivity"
+    mock_send.assert_not_awaited()
 
     # Step 2: User selects slot 2 ("2")
     reply, metadata = await service.handle_chat_turn(
@@ -485,19 +489,27 @@ async def test_rule_19_inactivity_slot_selected_before_details_then_collects_det
     assert booking.start_time is not None
     assert "reserved" in reply.lower()
     assert "name" in reply.lower()
+    mock_send.assert_not_awaited()
+
+    # The existing timer must not replace the slot the user selected.
+    timeout_reply = await service.handle_chat_turn(
+        booking.conversation_id, None, "__booking_inactivity_timeout__"
+    )
+    assert timeout_reply is None
+    assert booking.start_time is not None
+    mock_send.assert_not_awaited()
 
     # Step 3: User provides all missing details
-    with patch.object(EmailOTPService, "send_for_appointment", new_callable=AsyncMock) as mock_send:
-        reply, metadata = await service.handle_chat_turn(
-            booking.conversation_id,
-            None,
-            "My name is Bruce Wayne, email: bruce@waynecorp.com, from Wayne Enterprises, phone: +14155551234",
-        )
-        mock_send.assert_awaited_once()
+    reply, metadata = await service.handle_chat_turn(
+        booking.conversation_id,
+        None,
+        "My name is Bruce Wayne, email: bruce@waynecorp.com, from Wayne Enterprises, phone: +14155551234",
+    )
+    mock_send.assert_awaited_once()
 
     assert metadata["state"] == "awaiting_verification_and_call_pref"
-    assert "Can you do me a favor? I sent you a verification email already" in reply
-    assert "Note: Do also check your spam folder just in case" in reply
+    assert "provider accepted a verification email request" in reply
+    assert "delivery is not confirmed" in reply
 
 
 @pytest.mark.asyncio

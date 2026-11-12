@@ -3743,44 +3743,24 @@ class ConversationQAOrchestrator:
 
             # Stage 3.5: Handle Assessment State
             external_state: Optional[ExternalState] = None
-            is_general_access_query, has_assessment_objection, is_org_business_problem = self._evaluate_org_context(
+            assessment_context = await self._prepare_assessment_engagement_turn(
                 request.question,
                 conversation_context,
-                conv_metadata
-            )
-            sensitive_engagement_context = (
-                getattr(intent_result, "context_sensitivity", None) == "sensitive"
-                or bool((getattr(intent_result, "metadata", None) or {}).get("sensitive"))
-            )
-            explicit_assessment_request = bool(
-                is_general_access_query
-                or intent_result.intent_type in (
-                    IntentType.PERSONAL_ASSESSMENT,
-                    IntentType.ASSESSMENT_BENCHMARK,
-                    IntentType.ASSESSMENT_METHODOLOGY,
-                )
-            )
-            engagement_suppressed = bool(
-                has_assessment_objection or sensitive_engagement_context
-                or explicit_assessment_request or active_booking
-                or conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
-            )
-            SemanticEngagementTracker.update(
                 conv_metadata,
                 intent_result,
-                request.question,
-                conversation_context,
-                is_org_business_problem=is_org_business_problem,
-                suppressed=engagement_suppressed,
+                active_booking=bool(active_booking),
             )
-            assessment_offer_reply = await AssessmentEngagementTracker.resolve_offer(
-                conv_metadata,
-                request.question,
-                has_assessment_objection=has_assessment_objection,
-            )
-            assessment_consent = assessment_offer_reply == "accepted"
-            if assessment_offer_reply == "declined":
-                has_assessment_objection = True
+            is_general_access_query = assessment_context["is_general_access_query"]
+            has_assessment_objection = assessment_context["has_assessment_objection"]
+            is_org_business_problem = assessment_context["is_org_business_problem"]
+            sensitive_engagement_context = assessment_context["sensitive_engagement_context"]
+            explicit_assessment_request = assessment_context["explicit_assessment_request"]
+            engagement_suppressed = assessment_context["engagement_suppressed"]
+            assessment_decision = assessment_context["assessment_decision"]
+            assessment_offer_reply = assessment_context["assessment_offer_reply"]
+            assessment_consent = assessment_context["assessment_consent"]
+            assessment_eligible = assessment_context["assessment_eligible"]
+            assessment_suppressed = assessment_context["assessment_suppressed"]
             def_streak = self._evaluate_definition_streak(
                 request.question,
                 conversation_context,
@@ -3790,7 +3770,7 @@ class ConversationQAOrchestrator:
                 intent_result=intent_result
             )
             conversation_context.metadata = conv_metadata
-            if (is_general_access_query or is_org_business_problem or intent_result.assessment_relevance == "strong") and not has_assessment_objection:
+            if (is_general_access_query or assessment_eligible) and not has_assessment_objection:
                 intent_result.requires_knowledge = True
                 if routing_decision:
                     if routing_decision.knowledge_base_filters is None:
@@ -4232,7 +4212,7 @@ class ConversationQAOrchestrator:
                 generation_result.response = self._ensure_assessment_recommendation_link(
                     generation_result.response, intent_result, conversation_context,
                     suppressed=has_assessment_objection,
-                    consent=assessment_consent,
+                    consent=assessment_consent or explicit_assessment_request,
                 )
                 if def_streak >= 2:
                     conv_metadata["has_asked_problem_pivot"] = True
@@ -4613,16 +4593,24 @@ class ConversationQAOrchestrator:
                 conversation_context=conversation_context,
                 evidence=assembled_context.retrieved_evidence if assembled_context else None
             )
+            assessment_topic = str(
+                (conv_metadata.get("semantic_engagement") or {}).get("active_topic")
+                or conv_metadata.get("original_problem_statement")
+                or conv_metadata.get("last_discussed_topic")
+                or ""
+            )
+            if (
+                assessment_offer_reply == "declined"
+                and assessment_decision.standalone_reply
+            ):
+                qa_response.answer = self._assessment_decline_reply(assessment_topic)
+
             qa_response.answer, assessment_offer_presented = self._apply_engagement_offers(
                 qa_response.answer,
                 conv_metadata,
-                topic=str(
-                    (conv_metadata.get("semantic_engagement") or {}).get("active_topic")
-                    or conv_metadata.get("original_problem_statement")
-                    or conv_metadata.get("last_discussed_topic") or ""
-                ),
-                eligible=bool(is_org_business_problem or intent_result.assessment_relevance in {"strong", "potential"}),
-                assessment_suppressed=engagement_suppressed,
+                topic=assessment_topic,
+                eligible=assessment_eligible,
+                assessment_suppressed=assessment_suppressed,
                 appointment_suppressed=engagement_suppressed or is_objection or bool(active_booking),
             )
             assessment_link_allowed = (
@@ -5471,44 +5459,24 @@ class ConversationQAOrchestrator:
 
             # Stage 3.5: Handle Assessment State
             external_state: Optional[ExternalState] = None
-            is_general_access_query, has_assessment_objection, is_org_business_problem = self._evaluate_org_context(
+            assessment_context = await self._prepare_assessment_engagement_turn(
                 request.question,
                 conversation_context,
-                conv_metadata
-            )
-            sensitive_engagement_context = (
-                getattr(intent_result, "context_sensitivity", None) == "sensitive"
-                or bool((getattr(intent_result, "metadata", None) or {}).get("sensitive"))
-            )
-            explicit_assessment_request = bool(
-                is_general_access_query
-                or intent_result.intent_type in (
-                    IntentType.PERSONAL_ASSESSMENT,
-                    IntentType.ASSESSMENT_BENCHMARK,
-                    IntentType.ASSESSMENT_METHODOLOGY,
-                )
-            )
-            engagement_suppressed = bool(
-                has_assessment_objection or sensitive_engagement_context
-                or explicit_assessment_request or active_booking
-                or conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
-            )
-            SemanticEngagementTracker.update(
                 conv_metadata,
                 intent_result,
-                request.question,
-                conversation_context,
-                is_org_business_problem=is_org_business_problem,
-                suppressed=engagement_suppressed,
+                active_booking=bool(active_booking),
             )
-            assessment_offer_reply = await AssessmentEngagementTracker.resolve_offer(
-                conv_metadata,
-                request.question,
-                has_assessment_objection=has_assessment_objection,
-            )
-            assessment_consent = assessment_offer_reply == "accepted"
-            if assessment_offer_reply == "declined":
-                has_assessment_objection = True
+            is_general_access_query = assessment_context["is_general_access_query"]
+            has_assessment_objection = assessment_context["has_assessment_objection"]
+            is_org_business_problem = assessment_context["is_org_business_problem"]
+            sensitive_engagement_context = assessment_context["sensitive_engagement_context"]
+            explicit_assessment_request = assessment_context["explicit_assessment_request"]
+            engagement_suppressed = assessment_context["engagement_suppressed"]
+            assessment_decision = assessment_context["assessment_decision"]
+            assessment_offer_reply = assessment_context["assessment_offer_reply"]
+            assessment_consent = assessment_context["assessment_consent"]
+            assessment_eligible = assessment_context["assessment_eligible"]
+            assessment_suppressed = assessment_context["assessment_suppressed"]
             def_streak = self._evaluate_definition_streak(
                 request.question,
                 conversation_context,
@@ -5518,7 +5486,7 @@ class ConversationQAOrchestrator:
                 intent_result=intent_result
             )
             conversation_context.metadata = conv_metadata
-            if (is_general_access_query or is_org_business_problem or intent_result.assessment_relevance == "strong") and not has_assessment_objection:
+            if (is_general_access_query or assessment_eligible) and not has_assessment_objection:
                 intent_result.requires_knowledge = True
                 if routing_decision:
                     if routing_decision.knowledge_base_filters is None:
@@ -5942,7 +5910,7 @@ class ConversationQAOrchestrator:
             full_response = self._ensure_assessment_recommendation_link(
                 full_response, intent_result, conversation_context,
                 suppressed=has_assessment_objection,
-                consent=assessment_consent,
+                consent=assessment_consent or explicit_assessment_request,
             )
             if def_streak >= 2:
                 conv_metadata["has_asked_problem_pivot"] = True
@@ -6032,16 +6000,24 @@ class ConversationQAOrchestrator:
                             "Is there something else I can help you with?"
                         )
 
+                assessment_topic = str(
+                    (conv_metadata.get("semantic_engagement") or {}).get("active_topic")
+                    or conv_metadata.get("original_problem_statement")
+                    or conv_metadata.get("last_discussed_topic")
+                    or ""
+                )
+                if (
+                    assessment_offer_reply == "declined"
+                    and assessment_decision.standalone_reply
+                ):
+                    full_response = self._assessment_decline_reply(assessment_topic)
+
                 full_response, assessment_offer_presented = self._apply_engagement_offers(
                     full_response,
                     conv_metadata,
-                    topic=str(
-                        (conv_metadata.get("semantic_engagement") or {}).get("active_topic")
-                        or conv_metadata.get("original_problem_statement")
-                        or conv_metadata.get("last_discussed_topic") or ""
-                    ),
-                    eligible=bool(is_org_business_problem or intent_result.assessment_relevance == "strong"),
-                    assessment_suppressed=engagement_suppressed or assessment_consent,
+                    topic=assessment_topic,
+                    eligible=assessment_eligible,
+                    assessment_suppressed=assessment_suppressed,
                     appointment_suppressed=engagement_suppressed or is_objection or bool(active_booking),
                 )
 
@@ -6125,6 +6101,114 @@ class ConversationQAOrchestrator:
             }
 
     @staticmethod
+    def _assessment_eligibility(is_org_business_problem: bool, assessment_relevance: str) -> bool:
+        """Use the same semantic eligibility rule in both response transports."""
+        return bool(
+            is_org_business_problem
+            or assessment_relevance in {"strong", "potential"}
+        )
+
+    async def _prepare_assessment_engagement_turn(
+        self,
+        question: str,
+        conversation_context,
+        conv_metadata: dict,
+        intent_result,
+        *,
+        active_booking: bool,
+    ) -> dict:
+        """Resolve assessment state once for streaming and non-streaming turns."""
+        is_general_access_query, has_assessment_objection, is_org_business_problem = (
+            self._evaluate_org_context(
+                question,
+                conversation_context,
+                conv_metadata,
+                intent_result=intent_result,
+            )
+        )
+        sensitive_engagement_context = (
+            getattr(intent_result, "context_sensitivity", None) == "sensitive"
+            or bool((getattr(intent_result, "metadata", None) or {}).get("sensitive"))
+        )
+        # Assessment methodology/benchmark intent can express interest. Only a
+        # concrete request to access or complete the assessment suppresses the
+        # promotional invitation; the normal answer/link path handles that ask.
+        explicit_assessment_request = AppointmentBookingService.is_assessment_access_request(
+            question
+        )
+        engagement_suppressed = bool(
+            has_assessment_objection
+            or sensitive_engagement_context
+            or active_booking
+            or conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
+        )
+        assessment_eligible = self._assessment_eligibility(
+            is_org_business_problem,
+            getattr(intent_result, "assessment_relevance", "none"),
+        )
+
+        SemanticEngagementTracker.update(
+            conv_metadata,
+            intent_result,
+            question,
+            conversation_context,
+            is_org_business_problem=is_org_business_problem,
+            suppressed=engagement_suppressed or explicit_assessment_request,
+        )
+        assessment_decision = await AssessmentEngagementTracker.resolve_offer(
+            conv_metadata,
+            question,
+            has_assessment_objection=has_assessment_objection,
+        )
+        assessment_offer_reply = assessment_decision.classification
+        assessment_consent = assessment_offer_reply == "accepted"
+        if assessment_offer_reply == "declined":
+            has_assessment_objection = True
+
+        assessment_suppressed = bool(
+            engagement_suppressed
+            or explicit_assessment_request
+            or assessment_offer_reply == "declined"
+        )
+        semantic_state = conv_metadata.get(SemanticEngagementTracker.STATE_KEY) or {}
+        assessment_state = conv_metadata.get("assessment_engagement") or {}
+        logger.info(
+            "assessment_engagement_decision",
+            extra={
+                "assessment_engagement": {
+                    "intent_type": str(getattr(intent_result, "intent_type", "unknown")),
+                    "assessment_relevance": getattr(intent_result, "assessment_relevance", "none"),
+                    "is_org_business_problem": is_org_business_problem,
+                    "is_general_access_query": is_general_access_query,
+                    "explicit_assessment_request": explicit_assessment_request,
+                    "has_assessment_objection": has_assessment_objection,
+                    "sensitive_engagement_context": sensitive_engagement_context,
+                    "active_booking": active_booking,
+                    "engagement_suppressed": engagement_suppressed,
+                    "assessment_suppressed": assessment_suppressed,
+                    "assessment_eligible": assessment_eligible,
+                    "semantic_readiness": bool(semantic_state.get("readiness")),
+                    "semantic_topic": "present" if semantic_state.get("active_topic") else None,
+                    "assessment_offer_reply": assessment_offer_reply,
+                    "assessment_status": assessment_state.get("status"),
+                }
+            },
+        )
+        return {
+            "is_general_access_query": is_general_access_query,
+            "has_assessment_objection": has_assessment_objection,
+            "is_org_business_problem": is_org_business_problem,
+            "sensitive_engagement_context": sensitive_engagement_context,
+            "explicit_assessment_request": explicit_assessment_request,
+            "engagement_suppressed": engagement_suppressed,
+            "assessment_decision": assessment_decision,
+            "assessment_offer_reply": assessment_offer_reply,
+            "assessment_consent": assessment_consent,
+            "assessment_eligible": assessment_eligible,
+            "assessment_suppressed": assessment_suppressed,
+        }
+
+    @staticmethod
     def _ensure_assessment_recommendation_link(response, intent_result, conversation_context=None, suppressed=False, consent=False):
         """Add the canonical link only after explicit user request or offer acceptance."""
         if not response or not response.strip() or suppressed or not consent:
@@ -6136,6 +6220,23 @@ class ConversationQAOrchestrator:
         if any(getattr(m, "role", None) in (MessageRole.ASSISTANT, "assistant", "ASSISTANT") and url in (getattr(m, "content", "") or "") for m in messages[-4:]):
             return response
         return response.rstrip() + "\n\nIf useful, the Strategic Maturity Assessment can help establish an organizational baseline and identify priorities: " + url
+
+    @staticmethod
+    def _assessment_decline_reply(topic: str) -> str:
+        """Acknowledge a simple decline once and explain the value of benchmarking."""
+        safe_topic = " ".join((topic or "").split())[:120]
+        if safe_topic:
+            return (
+                "That's completely your choice. Given what you've shared about "
+                f"{safe_topic}, establishing a benchmark can help identify what "
+                "needs attention and show whether changes are working. We can "
+                "continue working through the problem without the assessment."
+            )
+        return (
+            "That's completely your choice. Establishing a benchmark can help "
+            "identify what needs attention and show whether changes are working. "
+            "We can continue working through the problem without the assessment."
+        )
 
     @staticmethod
     def _record_assessment_discovery(
@@ -6160,7 +6261,6 @@ class ConversationQAOrchestrator:
 
         semantic = metadata.get(SemanticEngagementTracker.STATE_KEY, {})
         readiness = semantic.get("readiness") if isinstance(semantic, dict) else None
-        SemanticEngagementTracker.record_assistant_response(metadata, response)
         existing_invitation = bool(re.search(
             r"(?:would|could|may|might|recommend|consider|useful|helpful).{0,100}(?:strategic maturity assessment|\bsmaf\b)|"
             r"(?:strategic maturity assessment|\bsmaf\b).{0,100}(?:useful|helpful|recommend|consider|next step|"
@@ -6171,16 +6271,23 @@ class ConversationQAOrchestrator:
 
         if readiness is not None:
             if not eligible or not readiness:
+                SemanticEngagementTracker.record_assistant_response(metadata, response)
                 return result(response)
             offered = AssessmentEngagementTracker.record_response(
                 metadata, response, topic, eligible, readiness=True
             )
             if not offered:
+                SemanticEngagementTracker.record_assistant_response(metadata, response)
                 return result(response)
         elif not AssessmentEngagementTracker.record_response(
             metadata, response, topic, eligible
         ):
+            SemanticEngagementTracker.record_assistant_response(metadata, response)
             return result(response)
+
+        # Record the generated assistant turn only after the offer gate has
+        # consumed the current readiness snapshot.
+        SemanticEngagementTracker.record_assistant_response(metadata, response)
 
         if isinstance(semantic, dict):
             semantic["assessment_status"] = "offered"
@@ -6284,6 +6391,21 @@ class ConversationQAOrchestrator:
             metadata,
             suppressed=appointment_suppressed or assessment_was_handled,
         )
+        logger.info(
+            "assessment_offer_result",
+            extra={
+                "assessment_engagement": {
+                    "assessment_eligible": bool(eligible),
+                    "assessment_suppressed": bool(assessment_suppressed),
+                    "semantic_readiness": bool(
+                        (metadata.get(SemanticEngagementTracker.STATE_KEY) or {}).get("readiness")
+                    ),
+                    "semantic_topic": "present" if topic else None,
+                    "assessment_status": assessment_status,
+                    "offer_generated": assessment_offer_presented,
+                }
+            },
+        )
         return response, assessment_offer_presented
 
     @staticmethod
@@ -6354,6 +6476,8 @@ class ConversationQAOrchestrator:
         question: str,
         conversation_context,
         conv_metadata: dict,
+        *,
+        intent_result=None,
     ) -> tuple[bool, bool, bool]:
         """
         Evaluate assessment access, assessment objection, problem context preservation,
@@ -6386,23 +6510,12 @@ class ConversationQAOrchestrator:
         if is_current_assessment_objection:
             conv_metadata["assessment_objection_active"] = True
             has_assessment_objection = True
-        elif is_general_access_query:
+        else:
+            # Objections apply to the current turn. A past objection remains in
+            # assessment_engagement.status when it was an explicit decline, but
+            # must not suppress unrelated future turns by itself.
             conv_metadata["assessment_objection_active"] = False
             has_assessment_objection = False
-        else:
-            has_assessment_objection = bool(conv_metadata.get("assessment_objection_active"))
-            if not has_assessment_objection and conversation_context and conversation_context.recent_messages:
-                for m in conversation_context.recent_messages:
-                    if getattr(m, "role", None) in (MessageRole.USER, "user", "USER"):
-                        if re.search(
-                            r"\b(?:don't|do not|doubt|not sure|won't|will not|no need for|against|skip)\s+.*(?:assessment|smaf|evaluat)\b|"
-                            r"\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment|don't want an assessment|no assessment)\b",
-                            getattr(m, "content", ""),
-                            re.IGNORECASE
-                        ):
-                            has_assessment_objection = True
-                            conv_metadata["assessment_objection_active"] = True
-                            break
 
         # 3. Direct Organizational Problem & Objective detection
         is_direct_org_problem = bool(re.search(
@@ -6464,19 +6577,54 @@ class ConversationQAOrchestrator:
             "leadership", "escalation", "silo", "service", "customer"
         ))
 
+        semantic_relation = (getattr(intent_result, "engagement_signals", None) or {}).get(
+            "topic_relation", "uncertain"
+        )
+        assessment_relevance = getattr(intent_result, "assessment_relevance", "none")
+        intent_type = getattr(
+            getattr(intent_result, "intent_type", None),
+            "value",
+            getattr(intent_result, "intent_type", None),
+        )
+        semantic_org_problem = bool(
+            assessment_relevance in {"strong", "potential"}
+            and intent_type not in {
+                IntentType.PERSONAL_ASSESSMENT,
+                IntentType.APPOINTMENT_BOOKING,
+            }
+            and not is_general_access_query
+            and not has_assessment_objection
+            and not is_explicit_topic_change
+            and not is_unrelated_definition
+            and semantic_relation != "interruption"
+        )
+        # Intent analysis already considers the current message and conversation
+        # context. Use that semantic signal for natural organizational phrasing
+        # that a keyword list cannot reliably enumerate.
+        is_direct_org_problem = is_direct_org_problem or semantic_org_problem
+
         # 5. Determine problem state, engagement level, and qualification stage
         is_org_business_problem = False
 
         if is_direct_org_problem:
             is_org_business_problem = True
             conv_metadata["org_problem_active"] = True
-            if not conv_metadata.get("original_problem_statement"):
-                conv_metadata["original_problem_statement"] = question.strip()
+            if (
+                not conv_metadata.get("original_problem_statement")
+                or semantic_relation == "new_topic"
+            ):
+                signals = getattr(intent_result, "engagement_signals", None) or {}
+                problem_statement = (
+                    getattr(intent_result, "dynamic_problem_statement", None)
+                    or signals.get("topic")
+                    or question.strip()
+                )
+                conv_metadata["original_problem_statement"] = str(problem_statement).strip()[:500]
                 conv_metadata["warm_lead_active"] = True
                 conv_metadata["problem_turn_counter"] = 1
                 conv_metadata["topic_engagement_count"] = 1
                 conv_metadata["user_intent_stage"] = "EXPLORATION"
-                conv_metadata["last_discussed_topic"] = question.strip()
+                conv_metadata["last_discussed_topic"] = str(problem_statement).strip()[:500]
             else:
                 # Continuing / elaborating problem
                 conv_metadata["problem_turn_counter"] = int(conv_metadata.get("problem_turn_counter", 1)) + 1

@@ -943,7 +943,7 @@ async def test_calendar_error_handled_without_misreporting_as_otp():
 
 
 @pytest.mark.asyncio
-async def test_email_does_not_gate_collection_when_other_booking_fields_are_missing():
+async def test_email_does_not_start_otp_before_remaining_fields_and_availability():
     booking = _booking(state=BookingState.COLLECTING_DETAILS.value)
     booking.email = None
     booking.company_name = None

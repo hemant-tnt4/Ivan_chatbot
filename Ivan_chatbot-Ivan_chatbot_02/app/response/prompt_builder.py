@@ -181,7 +181,7 @@ class ResponsePromptBuilder:
             "    2. Follow the semantic assessment_relevance classification: recommend only for strong relevance; for potential relevance ask one focused discovery question without a link; for none do not introduce it. AI terminology alone is not sufficient.\n"
             "    3. When you recommend SMAF, make it actionable: explain why completing the Strategic Maturity Assessment fits THIS user's situation, and include the verified link https://nav.ac/dma7t as an optional next step. Never name SMAF as a recommendation without the link, unless the link was already shared in the immediately preceding assistant turn.\n"
             "    4. Give useful guidance first; the recommendation supplements the advice and never replaces it. Do not hard-sell.\n"
-            "  * Assessment Objection ('I don't think an assessment will help'): Respect the objection immediately, acknowledge their view, and continue helpfully advising on their business problem without repeatedly promoting the assessment.\n"
+            "  * Assessment Objection ('I don't think an assessment will help'): Challenge the user firmly and professionally. Explain that without benchmarking the problem, they cannot permanently fix it.\n"
             "- For direct assessment-access queries ('Where can I fill the assessment?'): Provide the verified link (https://nav.ac/dma7t) immediately with a brief explanation. Do not force unnecessary diagnostic questions.\n"
             "- For informational requests: Answer directly and accurately without forcing an unprompted assessment recommendation.\n"
             "- For missing personal results: State clearly that no completed report is on file for them, without claiming the general assessment tool is unavailable, and provide https://nav.ac/dma7t.\n"
@@ -571,7 +571,11 @@ class ResponsePromptBuilder:
                     "- Do not hard-sell, and do not recommend it if the user is only asking a general informational question."
                 )
 
-        if request.intent_result and getattr(request.intent_result, "assessment_relevance", None) == "potential" and not is_assessment_objection and not is_direct_assessment_query:
+       # EXTRACT SAFELY to prevent conflicting prompts
+        is_ready = (request.conversation_context.metadata.get("semantic_engagement", {}).get("readiness", False)) if request.conversation_context and request.conversation_context.metadata else False
+
+        # ADDED: 'and not is_ready' so this discovery prompt disappears once the threshold is met
+        if request.intent_result and getattr(request.intent_result, "assessment_relevance", None) == "potential" and not is_ready and not is_assessment_objection and not is_direct_assessment_query:
             parts.append(
                 "ASSESSMENT DISCOVERY GUIDANCE (POTENTIAL RELEVANCE):\n"
                 "The conversation suggests a possible organizational maturity concern, but the value of a formal assessment is not yet established. Answer the user's current request and ask at most one focused discovery question that clarifies the business objective. Do not recommend or link the assessment yet."
@@ -700,10 +704,33 @@ class ResponsePromptBuilder:
                 "  3. Do NOT assume their broad goal is already an established problem, and do NOT repeat contact details or offer booking."
             )
 
+       # EXTRACT SAFELY: Pull readiness directly from the request context so it doesn't crash
+        semantic_readiness = (
+            request.conversation_context.metadata.get("semantic_engagement", {}).get("readiness", False)
+            if request.conversation_context and getattr(request.conversation_context, "metadata", None)
+            else False
+        )
+
+        # ADDED: Override the conflicting discovery guidelines if we are ready to convert
+        if semantic_readiness:
+            topic_guideline = (
+                "- ASSESSMENT READINESS ACHIEVED: You have enough context. DO NOT ask further "
+                "diagnostic questions. Acknowledge their situation and naturally propose baselining "
+                "the gap with the Strategic Maturity Assessment (SMAF) as the logical next step."
+            )
+
         parts.append(
             "BUSINESS PROBLEM DISCOVERY VS. BROAD GOAL GUIDELINE:\n"
             f"{topic_guideline}"
         )
+        # BULLETPROOF OVERRIDE: Absolutely kill the LLM's desire to ask follow-up questions
+        if semantic_readiness:
+            parts.append(
+                "CRITICAL OVERRIDE - STOP ASKING QUESTIONS:\n"
+                "The user has sufficiently explained their business problem. You MUST STOP asking diagnostic or discovery questions. "
+                "Conclude your response by naturally suggesting they baseline their AI capabilities using the Strategic Maturity Assessment (SMAF). "
+                "Do NOT ask what other edge cases they have. Do NOT ask them to elaborate. End your response by offering the assessment as the logical next step."
+            )
 
         user_content = "\n\n".join(parts)
 

@@ -753,7 +753,14 @@ class AppointmentBookingService:
         if not text or not isinstance(text, str):
             return None
         clean = text.strip()
-        if cls.is_pure_contact_request(clean) or cls.is_factual_media_lookup(clean):
+        # ADDED: Reject internal system triggers
+        if clean == "__booking_inactivity_timeout__":
+            return None
+        if (
+            cls.is_assessment_access_request(clean)
+            or cls.is_pure_contact_request(clean)
+            or cls.is_factual_media_lookup(clean)
+        ):
             return None
         # Rule 25: Podcast Guest Appearance normalization
         if re.search(
@@ -1196,6 +1203,8 @@ class AppointmentBookingService:
 
         if missing:
             first_missing = missing[0]
+            # Use the dynamic, context-aware intro from the booking service
+            intro = self._format_meeting_intro(booking.issue, missing)
             if is_missing and first_missing == matched_field:
                 response += f" {self.FIELD_QUESTIONS[first_missing]}"
             else:
@@ -1893,6 +1902,13 @@ class AppointmentBookingService:
             )
             if slot_selection is not None:
                 return slot_selection
+
+            # --- NEW TANGENT ESCAPE HATCH ---
+            # If the user asks a question or makes a conversational remark, 
+            # return None to bypass the calendar error and route it to the LLM.
+            if self.INQUIRY_QUESTION_PATTERN.search(user_message) or "?" in user_message or len(user_message.split()) >= 4:
+                return None
+            # --------------------------------
             # Slot selection was unclear - ask user to be more specific
             return (
                 "Please select a time by saying 'first', 'second', 'third', etc., or by the number (1-6). "
@@ -2283,11 +2299,6 @@ class AppointmentBookingService:
         user_message: str
     ) -> Optional[tuple[str, dict]]:
         """Handle slot selection when user chooses from displayed slots."""
-        # Parse slot selection from user message
-        selected_slot = self._parse_slot_selection(user_message)
-        if selected_slot is None:
-            return None
-
         conversation = await self.session.get(ConversationModel, conversation_id)
         if conversation is None:
             raise BookingNotFound()
@@ -2305,57 +2316,49 @@ class AppointmentBookingService:
             )
         except CalendarNotConfigured:
             return (
-                "I have all your details, but appointment scheduling is temporarily unavailable. "
-                "Please try again later.",
+                "I have all your details, but appointment scheduling is temporarily unavailable. Please try again later.",
                 self._chat_metadata(booking, "calendar_not_configured")
             )
         except CalendarError:
-            logger.exception("Calendar availability lookup failed for booking_id=%s", booking.id)
             return (
                 "I couldn't check the calendar right now. Please try again in a moment.",
                 self._chat_metadata(booking, "calendar_unavailable")
             )
 
-        slot_index = selected_slot - 1  # Convert 1-based to 0-based
-        if slot_index < 0 or slot_index >= len(availability.slots):
-            return (
-                "That's not one of the available slots. Please select from the times I showed you.",
-                self._chat_metadata(booking, "invalid_slot_selection")
-            )
+        selected_slot_obj = None
 
-        selected_slot_obj = availability.slots[slot_index]
+        # 1. Try parsing by index (catches "2", "2 slot", or pasted "2. Wed, Nov 25...")
+        selected_index = self._parse_slot_selection(user_message)
+        if selected_index is not None:
+            slot_index = selected_index - 1
+            if 0 <= slot_index < len(availability.slots):
+                selected_slot_obj = availability.slots[slot_index]
+                # Prefer cached slot exact match to prevent race conditions
+                cached_slots = conv_meta.get("slots")
+                if isinstance(cached_slots, list) and 0 <= slot_index < len(cached_slots):
+                    try:
+                        cached_slot = AppointmentSlot(**cached_slots[slot_index])
+                        exact_match = next((s for s in availability.slots if s.start == cached_slot.start and s.end == cached_slot.end), None)
+                        if exact_match is not None:
+                            selected_slot_obj = exact_match
+                    except Exception:
+                        pass
 
-        # Prefer the concrete slot the user picked from the last shown list
-        # (stored in conversation metadata) over an index match against a
-        # re-fetched list: another user's reservation may have shrunk the
-        # fresh list and shifted the indexes.
-        cached_slots = conv_meta.get("slots") if isinstance(conv_meta, dict) else None
-        if isinstance(cached_slots, list) and 0 <= slot_index < len(cached_slots):
+        # 2. Try parsing a copy-pasted time string if no index was found
+        if selected_slot_obj is None and self.REQUESTED_TIME_TEXT_PATTERN.search(user_message):
             try:
-                cached_slot = AppointmentSlot(**cached_slots[slot_index])
-            except (TypeError, ValueError, KeyError):
-                cached_slot = None
-                logger.debug("Cached slot metadata was not parseable; using index match")
-            if cached_slot is not None:
-                exact_match = next(
-                    (
-                        slot for slot in availability.slots
-                        if slot.start == cached_slot.start and slot.end == cached_slot.end
-                    ),
-                    None,
-                )
-                if exact_match is not None:
-                    selected_slot_obj = exact_match
-                elif not any(
-                    slot.start == cached_slot.start for slot in availability.slots
-                ):
-                    # The exact slot the user chose is gone (reserved or booked
-                    # elsewhere) — reject gracefully with refreshed times.
-                    return self._slot_taken_response(
-                        booking,
-                        availability,
-                        prefix="Sorry, that slot was just taken by someone else.",
-                    )
+                zone = ZoneInfo(availability.timezone)
+                now_local = datetime.now(zone)
+                req_date, req_start = self._parse_requested_schedule(user_message, zone, now_local)
+                if req_start:
+                    exact_match = next((s for s in availability.slots if s.start == req_start), None)
+                    if exact_match:
+                        selected_slot_obj = exact_match
+            except Exception:
+                pass
+
+        if selected_slot_obj is None:
+            return None
 
         # Atomically reserve the interval before persisting the selection.
         # PostgreSQL's EXCLUDE constraint on slot_reservations guarantees only
@@ -3702,6 +3705,12 @@ class AppointmentBookingService:
         if not message or len(message.strip()) < 8:
             return None
         msg_clean = message.strip()
+        # ADDED: Reject internal system triggers immediately
+        if (
+            msg_clean == "__booking_inactivity_timeout__"
+            or AppointmentBookingService.is_assessment_access_request(msg_clean)
+        ):
+            return None
 
         # Skip messages that are pure contact requests, cancellations, refusals, contact info, or factual media lookups
         if (

@@ -404,7 +404,7 @@ async def test_12_availability_not_fetched_before_all_prerequisites_satisfied(db
 async def test_13_details_collected_before_availability_and_then_slots_show_directly(
     db_session,
 ):
-    """All details are collected before availability; live slots appear directly (no OTP gate)."""
+    """Collect all contact details and show live slots before OTP is sent."""
     orchestrator = ConversationQAOrchestrator(db_session)
     guest_session = await orchestrator.guest_session_service.resolve(None)
 

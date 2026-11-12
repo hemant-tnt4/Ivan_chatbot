@@ -7,7 +7,7 @@ Revises: 013_remove_yt_sync
 from alembic import op
 
 revision = "014_slot_reservation_processing"
-down_revision = "013_remove_yt_sync"
+down_revision =  "013a_create_slot_reservations"
 branch_labels = None
 depends_on = None
 

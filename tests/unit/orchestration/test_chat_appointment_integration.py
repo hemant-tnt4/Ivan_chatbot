@@ -405,19 +405,12 @@ async def test_booking_detail_collection_does_not_skip_company_name_and_maps_iss
     assert resp2.status == QAStatus.SUCCESS
     assert "email" in resp2.answer.lower()
 
-    # Turn 3: Provide Email -> OTP is sent before collecting the remaining fields
+    # Turn 3: Collect a valid email; OTP waits until a slot is selected.
     req3 = QARequest(conversation_id=conv_id, session_id=sess_id, question="alice@acme.com")
     resp3 = await orchestrator.answer(req3)
     assert resp3.status == QAStatus.SUCCESS
-    assert "sent a 6-digit code" in resp3.answer
-
-    resp3_verified = await orchestrator.answer(QARequest(
-        conversation_id=conv_id,
-        session_id=sess_id,
-        question=mock_brevo_delivery.code_for("alice@acme.com"),
-    ))
-    assert "Email verified" in resp3_verified.answer
-    assert "company" in resp3_verified.answer.lower() or "organization" in resp3_verified.answer.lower()
+    assert "company" in resp3.answer.lower() or "organization" in resp3.answer.lower()
+    assert mock_brevo_delivery.deliveries == []
 
     # Turn 4: Provide Company Name -> Progresses to Phone
     req4 = QARequest(conversation_id=conv_id, session_id=sess_id, question="Acme Corporation")
@@ -425,14 +418,28 @@ async def test_booking_detail_collection_does_not_skip_company_name_and_maps_iss
     assert resp4.status == QAStatus.SUCCESS
     assert "phone" in resp4.answer.lower()
 
-    # Turn 5: Provide Phone -> slots are fetched directly.
+    # Turn 5: Provide Phone -> slots are fetched before OTP is sent.
     with patch("app.booking.service.GoogleCalendarProvider.get_timezone", return_value="UTC"), \
-         patch("app.booking.service.GoogleCalendarProvider.get_busy_periods", return_value=[]):
+         patch("app.booking.service.GoogleCalendarProvider.get_busy_periods", return_value=[]), \
+         patch("app.booking.service.GoogleCalendarProvider.create_event", return_value={"id": "test-event-id"}):
         req5 = QARequest(conversation_id=conv_id, session_id=sess_id, question="+12025550199")
         resp5 = await orchestrator.answer(req5)
         assert resp5.status == QAStatus.SUCCESS
         assert resp5.metadata["appointment_booking"]["state"] == "slots_shown"
-        assert "currently available times" in resp5.answer.lower()
+        assert "available times" in resp5.answer.lower()
+        assert mock_brevo_delivery.deliveries == []
+
+        selected = await orchestrator.answer(QARequest(
+            conversation_id=conv_id, session_id=sess_id, question="1"
+        ))
+        assert "provider accepted a verification email request" in selected.answer
+        assert len(mock_brevo_delivery.deliveries) == 1
+        confirmed = await orchestrator.answer(QARequest(
+            conversation_id=conv_id,
+            session_id=sess_id,
+            question=mock_brevo_delivery.code_for("alice@acme.com"),
+        ))
+        assert confirmed.metadata["appointment_booking"]["state"] == "booked"
 
     # Verify final booking state in database
     await db_session.refresh(booking)
@@ -441,7 +448,7 @@ async def test_booking_detail_collection_does_not_skip_company_name_and_maps_iss
     assert booking.phone == "+12025550199"
     assert booking.company_name == "Acme Corporation"
     assert booking.issue == "my company's AI strategy"
-    assert booking.state == BookingState.SLOTS_SHOWN.value
+    assert booking.state == BookingState.BOOKED.value
 
 
 @pytest.mark.asyncio
@@ -637,15 +644,8 @@ async def test_call_nav_collects_context_before_personal_details(db_session, moc
         question="hsah5116@gmail.com"
     ))
     assert resp5.status == QAStatus.SUCCESS
-    assert "sent a 6-digit code" in resp5.answer
-
-    resp5_verified = await orchestrator.answer(QARequest(
-        conversation_id=conv_id,
-        session_id=sess_id,
-        question=mock_brevo_delivery.code_for("hsah5116@gmail.com"),
-    ))
-    assert "Email verified" in resp5_verified.answer
-    assert "What is your company or organization called?" in resp5_verified.answer
+    assert "What is your company or organization called?" in resp5.answer
+    assert mock_brevo_delivery.deliveries == []
 
     # Turn 6: User provides company
     resp6 = await orchestrator.answer(QARequest(
@@ -667,7 +667,7 @@ async def test_call_nav_collects_context_before_personal_details(db_session, moc
         assert resp7.status == QAStatus.SUCCESS
         assert resp7.metadata["appointment_booking"]["state"] == "slots_shown"
         assert "verify your mobile number" not in resp7.answer.lower()
-        assert "currently available times" in resp7.answer.lower()
+        assert "available times" in resp7.answer.lower()
 
 
 @pytest.mark.asyncio
@@ -712,22 +712,15 @@ async def test_natural_contact_phrasings_and_answer_retention(db_session, mock_b
     assert resp3.status == QAStatus.SUCCESS
     assert "What email address should I use for the calendar invitation?" in resp3.answer
 
-    # 4. User provides Email -> verifies it before continuing intake
+    # 4. User provides Email; OTP is deferred until after slot selection.
     resp4 = await orchestrator.answer(QARequest(
         conversation_id=conv_id,
         session_id=sess_id,
         question="vijay@example.com"
     ))
     assert resp4.status == QAStatus.SUCCESS
-    assert "sent a 6-digit code" in resp4.answer
-
-    resp4_verified = await orchestrator.answer(QARequest(
-        conversation_id=conv_id,
-        session_id=sess_id,
-        question=mock_brevo_delivery.code_for("vijay@example.com"),
-    ))
-    assert "Email verified" in resp4_verified.answer
-    assert "What is your company or organization called?" in resp4_verified.answer
+    assert "What is your company or organization called?" in resp4.answer
+    assert mock_brevo_delivery.deliveries == []
 
     # 5. User provides Company -> advances to Phone
     resp5 = await orchestrator.answer(QARequest(
@@ -748,7 +741,7 @@ async def test_natural_contact_phrasings_and_answer_retention(db_session, mock_b
         ))
         assert resp6.status == QAStatus.SUCCESS
         assert resp6.metadata["appointment_booking"]["state"] == "slots_shown"
-        assert "currently available times" in resp6.answer.lower()
+        assert "available times" in resp6.answer.lower()
         assert "Would you like me to check the currently available appointment times now" not in resp6.answer
         assert "verify your mobile number" not in resp6.answer.lower()
 

@@ -261,9 +261,11 @@ def test_podcast_hyperlink_rule_in_canonical_prompt(canonical_prompt):
 
 
 def test_booking_and_verification_rules_remain_intact(canonical_prompt):
-    """Verify mandatory appointment booking and detail collection rules remain strictly intact."""
-    assert "Do NOT check, retrieve, calculate, preview, or expose ANY availability, or call Appointment Booking, until required information is complete" in canonical_prompt
-    assert "enter BOOKING STATE only after Problem/Reason → Name → Email → Company → Phone are ALL complete" in canonical_prompt
+    """Verify contact-first prompt policy and post-selection verification wording."""
+    assert "Do NOT retrieve, calculate, preview, or expose availability until all five appointment fields are complete and valid" in canonical_prompt
+    assert "Meeting Purpose/Reason, Full Name, syntactically valid Email Address, Company Name, and Phone Number" in canonical_prompt
+    assert "Email OTP is not required before availability retrieval." in canonical_prompt
+    assert "After the user selects an offered slot, send the email OTP" in canonical_prompt
     assert "If you want earlier options, I can also check the Nav team calendar." in canonical_prompt
 
 

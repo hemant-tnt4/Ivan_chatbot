@@ -460,7 +460,7 @@ function startNewConversation() {
     chatMessages.innerHTML = '';
 
     // Add welcome message
-    addMessage("I'm Ivan... Nav's twin. What problem are you solving today? I'll work it with you so you can move faster.", 'assistant');
+    addMessage("I'm Ivan... Nav's Digi twin. What problem are you solving today? I'll work it with you so you can move faster.", 'assistant');
 
     // Hide any error messages
     hideError();

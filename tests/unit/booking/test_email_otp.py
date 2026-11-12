@@ -169,6 +169,33 @@ async def test_expired_appointment_code_can_be_rotated_after_cooldown():
 
 
 @pytest.mark.asyncio
+async def test_provider_false_is_not_reported_as_accepted_otp_submission():
+    db = AsyncMock()
+    db.add = MagicMock()
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = None
+    db.execute.return_value = result
+    provider = MagicMock()
+    provider.send_transactional_email = AsyncMock(return_value=False)
+    config = Settings(
+        _env_file=None,
+        BREVO_API_KEY="test-key",
+        EMAIL_FROM_ADDRESS="ivan@example.com",
+        EMAIL_OTP_RESEND_COOLDOWN=1,
+    )
+    service = EmailOTPService(db, provider=provider, config=config)
+    booking = SimpleNamespace(id=uuid.uuid4())
+    service._resolve_booking_by_id = AsyncMock(return_value=(booking, "session-hash"))
+
+    with pytest.raises(EmailOTPError) as error:
+        await service.send_for_appointment("opaque-session", booking.id, "user@example.com")
+
+    assert error.value.code == "email_unavailable"
+    assert "could not submit" in str(error.value).lower()
+    db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("changes, error", [
     ({"expires_at": datetime.now(timezone.utc) - timedelta(seconds=1)}, "expired"),
     ({"attempts": 5}, "Too many"),

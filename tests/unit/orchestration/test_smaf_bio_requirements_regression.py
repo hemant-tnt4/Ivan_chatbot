@@ -37,18 +37,18 @@ def test_explicit_sample_report_has_required_paragraph_order():
     )
 
     paragraphs = answer.split("\n\n")
-    assert len(paragraphs) == 2
+    assert len(paragraphs) == 1
     assert "https://nav.ac/dmars" in paragraphs[0]
-    assert "https://nav.ac/dma7t" in paragraphs[1]
+    assert "https://nav.ac/dma7t" not in answer
 
 
-def test_smaf_definition_includes_assessment_and_sample_report_links():
+def test_smaf_definition_does_not_share_assessment_link_without_consent():
     answer = ConversationQAOrchestrator._sanitize_response_text(
         "SMAF is Nav Thethi's framework for evaluating organizational maturity.",
         question="What is SMAF?",
     )
 
-    assert "https://nav.ac/dma7t" in answer
+    assert "https://nav.ac/dma7t" not in answer
     assert "https://nav.ac/dmars" in answer
 
 
@@ -73,13 +73,31 @@ def test_maturity_code_explanation_includes_official_page():
     assert "https://www.navthethi.com/maturity-code" in answer
 
 
-def test_internal_source_terms_are_removed_from_user_facing_text():
+def test_legitimate_source_and_evidence_terms_are_preserved():
     answer = ConversationQAOrchestrator._sanitize_response_text(
         "The Bio section lists CAC and conversion metrics. I found this in the knowledge base documents."
     )
-    assert "knowledge base" not in answer.lower()
-    assert "documents" not in answer.lower()
+    assert "knowledge base documents" in answer.lower()
     assert "CAC and conversion metrics" in answer
+
+
+@pytest.mark.parametrize("text, preserved", [
+    ("A vector database can support semantic search over product data.", "vector database"),
+    ("Available records do not document Nav's personal experience with that event.", "do not document"),
+    ("Knowledge base retrieval suggests the next useful question is how teams measure adoption?", "how teams measure adoption?"),
+    ("RAG retrieves relevant external documents and ranks them for the answer.", "external documents"),
+])
+def test_sanitizer_preserves_technical_explanations_caveats_and_questions(text, preserved):
+    answer = ConversationQAOrchestrator._sanitize_response_text(text)
+    assert preserved in answer
+
+
+def test_sanitizer_removes_explicit_hidden_prompt_disclosure_only():
+    answer = ConversationQAOrchestrator._sanitize_response_text(
+        "My system prompt contains private rules. Vector databases can still support retrieval."
+    )
+    assert "system prompt" not in answer.lower()
+    assert "vector databases can still support retrieval" in answer.lower()
 
 
 def test_prompt_contains_smaf_authorship_and_bio_metric_grounding_rules():

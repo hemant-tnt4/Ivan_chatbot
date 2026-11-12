@@ -174,7 +174,7 @@ async def test_resend_uses_same_session_appointment_and_email(monkeypatch):
 
     response = await orchestrator._handle_chat_email_otp(request, context, guest, QAPipelineMetadata())
 
-    assert "sent a new 6-digit code" in response.answer.lower()
+    assert "provider accepted a request for a new 6-digit code" in response.answer.lower()
     service.send_for_appointment.assert_awaited_once_with(
         "opaque-session", booking.id, booking.email, resend=True
     )
@@ -205,7 +205,7 @@ async def test_affirmative_to_exact_expired_code_question_resends_for_bound_appo
 
     response = await orchestrator._handle_chat_email_otp(request, context, guest, QAPipelineMetadata())
 
-    assert "sent a new 6-digit code" in response.answer.lower()
+    assert "provider accepted a request for a new 6-digit code" in response.answer.lower()
     service.get_verification_for_appointment.assert_awaited_once_with(
         guest.session_id, booking.id, booking.email
     )
@@ -274,7 +274,7 @@ async def test_expired_code_confirmation_uses_same_guarded_handler_in_unary_and_
         response = await orchestrator.answer(request)
         answer = response.answer
 
-    assert "sent a new 6-digit code" in answer.lower()
+    assert "provider accepted a request for a new 6-digit code" in answer.lower()
     service.send_for_appointment.assert_awaited_once_with(
         guest.session_id, booking.id, booking.email, resend=True
     )
@@ -508,7 +508,7 @@ async def test_streaming_affirmative_confirmation_sends_otp_for_exact_pending_ap
     )]
 
     assert events[0]["type"] == "token"
-    assert "sent a 6-digit code" in events[0]["token"].lower()
+    assert "provider accepted a request for a 6-digit code" in events[0]["token"].lower()
     assert "Verify the appointment email address before continuing" not in events[0]["token"]
     assert events[-1]["type"] == "done"
     assert events[-1]["metadata"]["appointment_booking"]["booking_id"] == str(booking.id)
@@ -575,7 +575,7 @@ async def test_explicit_booking_with_memory_hydrated_details_routes_gate_to_otp(
         answer = response.answer
         assert response.metadata["appointment_booking"]["booking_id"] == str(booking.id)
 
-    assert "sent a 6-digit code" in answer.lower()
+    assert "provider accepted a request for a 6-digit code" in answer.lower()
     assert booking.email in answer
     assert "Verify the appointment email address before continuing" not in answer
     handle_turn.assert_awaited_once()

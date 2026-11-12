@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.conversation.schemas import Message, MessageRole
 from app.core.logging import logger
-from app.db.models import ConversationModel
+from app.db.models import ConversationModel, MessageModel
 
 
 class RollingSummaryService:
@@ -50,11 +50,40 @@ class RollingSummaryService:
                 return None
 
             meta = dict(conv.conv_metadata or {})
-            last_covered_idx = meta.get("summary_last_covered_idx", -1)
+            last_covered_id = meta.get("summary_last_covered_message_id")
+            ordered_messages = list(messages)
+            ids = [str(getattr(m, "id", "")) for m in ordered_messages]
+            if last_covered_id and str(last_covered_id) in ids:
+                new_msgs = ordered_messages[ids.index(str(last_covered_id)) + 1:]
+            else:
+                # The caller normally supplies a 25-message window. If the cursor
+                # has rolled out of it, load this conversation's full history once
+                # to bridge the gap without reprocessing already summarized turns.
+                all_rows = await self.session.execute(
+                    select(MessageModel).where(MessageModel.conversation_id == conv_uuid)
+                    .order_by(MessageModel.created_at.asc(), MessageModel.id.asc())
+                )
+                rows = list(all_rows.scalars().all())
+                if not rows:
+                    rows = []
+                ordered_messages = [Message(
+                    id=str(row.id), conversation_id=str(row.conversation_id),
+                    role=MessageRole(row.role), content=row.content,
+                    metadata=(getattr(row, "msg_metadata", None) or getattr(row, "metadata", None) or {}),
+                    created_at=row.created_at,
+                ) for row in rows]
+                ids = [m.id for m in ordered_messages]
+                new_msgs = (
+                    ordered_messages[ids.index(str(last_covered_id)) + 1:]
+                    if last_covered_id and str(last_covered_id) in ids
+                    else ordered_messages
+                )
+                if not ordered_messages:
+                    # Test doubles and legacy adapters may not expose message rows.
+                    ordered_messages = list(messages)
+                    new_msgs = ordered_messages
 
-            # Check if there are new messages to incorporate
-            current_total = len(messages)
-            if current_total <= last_covered_idx + 1 and not force:
+            if not new_msgs and not force:
                 return conv.summary
 
             # Incremental generation
@@ -65,8 +94,6 @@ class RollingSummaryService:
             unresolved = meta.get("summary_unresolved", [])
 
             # Process newly added messages
-            new_msgs = messages[last_covered_idx + 1:] if last_covered_idx >= 0 else messages
-
             for msg in new_msgs:
                 content = msg.content.strip()
                 if not content:
@@ -98,13 +125,17 @@ class RollingSummaryService:
                         # Only record appointment decline if booking was actually active or proposed
                         has_prior_booking = any("appointment" in d.lower() or "booking" in d.lower() for d in decisions)
                         if has_prior_booking:
-                            decisions.append("User declined appointment booking offer; agreed to continue advisory discussion.")
+                            decision = "User declined appointment booking offer; agreed to continue advisory discussion."
+                            if decision not in decisions:
+                                decisions.append(decision)
                     elif re.search(r"\b(?:book|schedule)\s+(?:an?\s+)?(?:appointment|meeting|call|session|chat|intro)\b|\b(?:meet|talk|speak|consult)\s+with\s+nav\b|\bwant\s+to\s+(?:book|schedule)\b", lower):
-                        decisions.append("User initiated appointment scheduling.")
+                        decision = "User initiated appointment scheduling."
+                        if decision not in decisions:
+                            decisions.append(decision)
 
                     # Disclosed context (metrics, period data, financials, customer figures)
                     if any(symbol in lower for symbol in ["$", "₹", "£", "€", "%", "burn", "funding", "cac", "clv", "expenditure", "revenue", "customers", "opening", "closing", "churn", "acquired", "lakh", "crore", "month 1", "month 2", "month 3"]):
-                        if content not in constraints:
+                        if content not in constraints and content not in corrections:
                             constraints.append(content)
 
                 elif msg.role in (MessageRole.ASSISTANT, "assistant", "ASSISTANT"):
@@ -137,7 +168,8 @@ class RollingSummaryService:
                 if conv_data is not None:
                     conv_data["summary"] = summary_text
                     conv_meta = conv_data.setdefault("metadata", {})
-                    conv_meta["summary_last_covered_idx"] = current_total - 1
+                    if ordered_messages:
+                        conv_meta["summary_last_covered_message_id"] = str(ordered_messages[-1].id)
                     conv_meta["summary_objectives"] = objectives[-5:]
                     conv_meta["summary_constraints"] = constraints[-5:]
                     conv_meta["summary_decisions"] = decisions[-5:]
@@ -147,7 +179,8 @@ class RollingSummaryService:
             if conv is not None:
                 if hasattr(conv, "summary"):
                     conv.summary = summary_text
-                meta["summary_last_covered_idx"] = current_total - 1
+                if ordered_messages:
+                    meta["summary_last_covered_message_id"] = str(ordered_messages[-1].id)
                 meta["summary_objectives"] = objectives[-5:]
                 meta["summary_constraints"] = constraints[-5:]
                 meta["summary_decisions"] = decisions[-5:]
@@ -160,7 +193,7 @@ class RollingSummaryService:
                 await self.session.flush()
             except Exception:
                 pass
-            logger.info(f"Updated rolling summary for conversation {conversation_id} (covered {current_total} messages)")
+            logger.info(f"Updated rolling summary for conversation {conversation_id} (processed {len(new_msgs)} new messages)")
             return summary_text
 
         except Exception as e:

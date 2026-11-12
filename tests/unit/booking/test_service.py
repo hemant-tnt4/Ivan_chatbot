@@ -18,6 +18,7 @@ from app.booking.service import (
     InvalidBookingRequest,
     SlotUnavailable,
 )
+from app.booking.email_otp import EmailOTPError
 from app.conversation.guest_sessions import hash_session_token
 from app.core.config import Settings
 from app.db.models import (
@@ -530,6 +531,72 @@ async def test_availability_does_not_require_email_verification_prior_to_slot_pr
 
 
 @pytest.mark.asyncio
+async def test_post_details_otp_dispatch_failure_does_not_claim_email_was_sent(monkeypatch):
+    booking = _booking()
+    booking.start_time = datetime.now(timezone.utc) + timedelta(days=1)
+    booking.email = "john@example.com"
+    booking.state = BookingState.SLOT_SELECTED.value
+    session = AsyncMock()
+    session.get.return_value = SimpleNamespace(session_id="opaque-session")
+    service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
+    service._email_is_verified = AsyncMock(return_value=False)
+
+    class FailingEmailOTPService:
+        def __init__(self, _session):
+            pass
+
+        async def send_for_appointment(self, *_args):
+            raise EmailOTPError("email_unavailable", "provider rejected", 503)
+
+    monkeypatch.setattr("app.booking.email_otp.EmailOTPService", FailingEmailOTPService)
+    reply, metadata = await service._proceed_to_post_details_step(booking, str(booking.conversation_id))
+
+    assert "couldn't submit" in reply.lower()
+    assert "sent" not in reply.lower()
+    assert metadata["state"] == "email_verification_send_failed"
+    assert booking.state == BookingState.SLOT_SELECTED.value
+
+
+@pytest.mark.asyncio
+async def test_slot_selection_otp_dispatch_failure_does_not_claim_email_was_sent(monkeypatch):
+    from app.booking.schemas import AppointmentAvailability, AppointmentSlot
+
+    booking = _booking()
+    booking.state = BookingState.SLOTS_SHOWN.value
+    booking.name = "John Smith"
+    booking.email = "john@example.com"
+    booking.company_name = "ABC Corp"
+    booking.phone = "+14155552671"
+    booking.issue = "AI strategy"
+    slot_start = datetime.now(timezone.utc) + timedelta(days=1)
+    slot = AppointmentSlot(start=slot_start, end=slot_start + timedelta(minutes=45))
+    session = AsyncMock()
+    session.get.return_value = SimpleNamespace(session_id="opaque-session")
+    service = AppointmentBookingService(session, calendar_provider=FakeCalendar())
+    service.get_availability = AsyncMock(return_value=AppointmentAvailability(
+        booking_id=booking.id, slots=[slot], timezone="UTC"
+    ))
+    service._email_is_verified = AsyncMock(return_value=False)
+
+    class FailingEmailOTPService:
+        def __init__(self, _session):
+            pass
+
+        async def send_for_appointment(self, *_args):
+            raise EmailOTPError("email_unavailable", "provider rejected", 503)
+
+    monkeypatch.setattr("app.booking.email_otp.EmailOTPService", FailingEmailOTPService)
+    reply, metadata = await service._handle_slot_selection(
+        booking, booking.conversation_id, "1"
+    )
+
+    assert "couldn't submit" in reply.lower()
+    assert "sent" not in reply.lower()
+    assert metadata["state"] == "email_verification_send_failed"
+    assert booking.state == BookingState.SLOT_SELECTED.value
+
+
+@pytest.mark.asyncio
 async def test_booking_requires_persisted_email_but_not_phone_verification():
     session_id = "unverified-email-session-1234567890"
     booking = _booking()
@@ -606,7 +673,7 @@ async def test_start_booking_persists_validated_details():
     assert booking.phone == "+14155552671"
     assert booking.company_name == "ABC Corp"
     assert booking.issue == "AI strategy"
-    assert booking.state == BookingState.EMAIL_VERIFICATION_PENDING.value
+    assert booking.state == BookingState.READY_FOR_AVAILABILITY.value
     session.commit.assert_awaited_once()
 
 
@@ -713,7 +780,7 @@ async def test_chat_booking_persists_partial_details_and_asks_only_for_missing_f
         "Email: john@example.com. I want to discuss AI strategy."
     )
 
-    assert "mobile number" in reply.lower() or "phone" in reply.lower()
+    assert "phone" in reply.lower()
     assert metadata["state"] == "collecting_details"
     assert metadata["missing_fields"] == ["phone"]
     saved_booking = session.add.call_args.args[0]

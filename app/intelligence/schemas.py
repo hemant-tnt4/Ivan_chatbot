@@ -89,6 +89,10 @@ class IntentResult(BaseModel):
     requires_conversation_context: bool = False
     assessment_relevance: Literal["strong", "potential", "none"] = "none"
     assessment_relevance_reason: Optional[str] = None
+    dynamic_problem_statement: Optional[str] = None
+    # Semantic engagement annotations are produced by the existing intent call;
+    # they do not require a second model request.
+    engagement_signals: Dict[str, Any] = Field(default_factory=dict)
     normalized_query: Optional[str] = None
     privacy_intent: Optional[Literal[
         "private_information_request",

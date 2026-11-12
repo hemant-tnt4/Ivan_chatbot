@@ -365,7 +365,7 @@ def mock_brevo_delivery(monkeypatch):
     deliveries = []
 
     async def send_transactional_email(_provider, recipient_email, subject, html_content):
-        codes = re.findall(r"<p[^>]*>\s*(\d{6})\s*</p>", html_content)
+        codes = re.findall(r'class="otp-code"[^>]*>\s*(\d{6})\s*</td>', html_content)
         assert len(codes) == 1, "Expected the template to contain one six-digit OTP"
         deliveries.append({"email": recipient_email, "subject": subject, "otp": codes[0]})
         return True

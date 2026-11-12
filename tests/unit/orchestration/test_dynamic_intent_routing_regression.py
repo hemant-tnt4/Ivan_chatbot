@@ -466,7 +466,7 @@ async def test_scenario_10_streaming_consistency(db_session):
     assert "what email" not in done3["answer"].lower()
 
 
-def test_strong_assessment_recommendation_adds_canonical_link_once():
+def test_strong_relevance_does_not_share_link_without_user_consent():
     intent = IntentResult(
         intent_type=IntentType.CONVERSATIONAL,
         query="organizational maturity concern",
@@ -475,10 +475,15 @@ def test_strong_assessment_recommendation_adds_canonical_link_once():
     answer = ConversationQAOrchestrator._ensure_assessment_recommendation_link(
         "A cross-functional baseline can help clarify priorities.", intent
     )
-    assert answer.count("https://nav.ac/dma7t") == 1
+    assert "https://nav.ac/dma7t" not in answer
 
-    unchanged = ConversationQAOrchestrator._ensure_assessment_recommendation_link(answer, intent)
-    assert unchanged == answer
+    accepted = ConversationQAOrchestrator._ensure_assessment_recommendation_link(
+        answer, intent, consent=True
+    )
+    assert accepted.count("https://nav.ac/dma7t") == 1
+
+    unchanged = ConversationQAOrchestrator._ensure_assessment_recommendation_link(accepted, intent, consent=True)
+    assert unchanged == accepted
 
     objected = ConversationQAOrchestrator._ensure_assessment_recommendation_link(
         "Understood; we can discuss another approach.", intent, suppressed=True

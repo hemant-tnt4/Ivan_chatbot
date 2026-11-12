@@ -1,6 +1,9 @@
 import pytest
 
-from app.conversation.assessment_engagement import AssessmentEngagementTracker
+from app.conversation.assessment_engagement import (
+    AssessmentEngagementTracker,
+    AssessmentReplyDecision,
+)
 from app.orchestration.qa_orchestrator import ConversationQAOrchestrator
 
 
@@ -24,12 +27,13 @@ async def test_assessment_offer_after_three_distinct_topic_questions_and_accepta
     assert "https://nav.ac/dma7t" in response
     assert response.count("https://nav.ac/dma7t") == 1
 
-    result = await AssessmentEngagementTracker.resolve_offer(
-        metadata,
-        "Yes, please",
-    )
+    decision = await AssessmentEngagementTracker.resolve_offer(metadata, "Yes, please")
 
-    assert result == "accepted"
+    assert decision.classification == "accepted"
+    assert decision.standalone_reply is True
+    assert decision.has_follow_up_request is False
+    assert decision.follow_up_request is None
+    assert decision.confidence == 1.0
     assert metadata["assessment_engagement"]["status"] == "accepted"
     assert ConversationQAOrchestrator._ensure_assessment_recommendation_link(
         "I can share it.", None, consent=True
@@ -47,37 +51,30 @@ async def test_assessment_tracking_ignores_repeats_unrelated_topics_and_honors_d
         metadata, question, topic, True
     )
     assert not AssessmentEngagementTracker.record_response(
-        metadata,
-        "What is the weather forecast today?",
-        "weather",
-        True,
+        metadata, "What is the weather forecast today?", "weather", True
     )
 
     state = metadata["assessment_engagement"]
     state["status"] = "offered"
 
-    result = await AssessmentEngagementTracker.resolve_offer(
-        metadata,
-        "No thanks",
-    )
+    decision = await AssessmentEngagementTracker.resolve_offer(metadata, "No thanks")
 
-    assert result == "declined"
+    assert decision.classification == "declined"
+    assert decision.standalone_reply is True
     assert state["status"] == "declined"
     assert not ConversationQAOrchestrator._record_assessment_discovery(
         "We can continue with practical steps.", metadata, topic, eligible=True
     ).endswith("this challenge?")
 
     # A terminal decline means there is no longer a pending offer to resolve.
-    assert await AssessmentEngagementTracker.resolve_offer(
-        metadata,
-        "maybe later",
-    ) == "none"
+    no_pending_decision = await AssessmentEngagementTracker.resolve_offer(
+        metadata, "maybe later"
+    )
+    assert no_pending_decision.classification == "none"
 
 
 @pytest.mark.asyncio
-async def test_assessment_offer_remains_pending_across_unrelated_interruption(
-    monkeypatch,
-):
+async def test_assessment_offer_remains_pending_across_unrelated_interruption(monkeypatch):
     metadata = {
         "assessment_engagement": {
             "topic": "customer operations",
@@ -86,26 +83,31 @@ async def test_assessment_offer_remains_pending_across_unrelated_interruption(
         }
     }
 
-    monkeypatch.setattr(
-        "app.conversation.assessment_engagement."
-        "_classify_offer_response_with_llm",
-        lambda _message: "unrelated",
+    unrelated_decision = AssessmentReplyDecision(
+        classification="unrelated",
+        standalone_reply=False,
+        has_follow_up_request=True,
+        follow_up_request="What is a vector database?",
+        confidence=0.98,
     )
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "app.conversation.assessment_engagement."
+            "_classify_offer_response_with_llm",
+            lambda _message, **_kwargs: unrelated_decision,
+        )
+        decision = await AssessmentEngagementTracker.resolve_offer(
+            metadata, "First, what is a vector database?"
+        )
 
-    result = await AssessmentEngagementTracker.resolve_offer(
-        metadata,
-        "First, what is a vector database?",
-    )
-
-    assert result == "unrelated"
+    assert decision.classification == "unrelated"
+    assert decision.has_follow_up_request is True
+    assert decision.follow_up_request == "What is a vector database?"
     assert metadata["assessment_engagement"]["status"] == "offered"
 
-    deferred = await AssessmentEngagementTracker.resolve_offer(
-        metadata,
-        "Maybe later",
-    )
-
-    assert deferred == "deferred"
+    deferred = await AssessmentEngagementTracker.resolve_offer(metadata, "Maybe later")
+    assert deferred.classification == "deferred"
+    assert deferred.standalone_reply is True
     assert metadata["assessment_engagement"]["status"] == "deferred"
 
 
@@ -119,9 +121,7 @@ async def test_assessment_offer_remains_pending_across_unrelated_interruption(
     ],
 )
 async def test_assessment_offer_understands_natural_replies_only_when_pending(
-    monkeypatch,
-    message,
-    classification,
+    monkeypatch, message, classification
 ):
     metadata = {
         "assessment_engagement": {
@@ -130,25 +130,32 @@ async def test_assessment_offer_understands_natural_replies_only_when_pending(
             "status": "offered",
         }
     }
-
+    expected_decision = AssessmentReplyDecision(
+        classification=classification,
+        standalone_reply=True,
+        has_follow_up_request=False,
+        follow_up_request=None,
+        confidence=0.99,
+    )
     monkeypatch.setattr(
         "app.conversation.assessment_engagement."
         "_classify_offer_response_with_llm",
-        lambda _message: classification,
+        lambda _message, **_kwargs: expected_decision,
     )
 
-    result = await AssessmentEngagementTracker.resolve_offer(
-        metadata,
-        message,
-    )
+    decision = await AssessmentEngagementTracker.resolve_offer(metadata, message)
 
-    assert result == classification
+    assert decision.classification == classification
+    assert decision.standalone_reply is True
     assert metadata["assessment_engagement"]["status"] == classification
 
 
 @pytest.mark.asyncio
 async def test_assessment_reply_is_ignored_when_no_offer_is_pending():
-    assert await AssessmentEngagementTracker.resolve_offer({}, "yes") == "none"
+    decision = await AssessmentEngagementTracker.resolve_offer({}, "yes")
+    assert decision.classification == "none"
+    assert decision.standalone_reply is False
+    assert decision.has_follow_up_request is False
 
 
 @pytest.mark.asyncio
@@ -160,10 +167,7 @@ async def test_assessment_reply_is_ignored_when_no_offer_is_pending():
         ("Maybe later", "deferred"),
     ],
 )
-async def test_assessment_accept_reject_and_defer_states_are_respected(
-    reply,
-    status,
-):
+async def test_assessment_accept_reject_and_defer_states_are_respected(reply, status):
     metadata = {
         "assessment_engagement": {
             "topic": "operations",
@@ -171,13 +175,47 @@ async def test_assessment_accept_reject_and_defer_states_are_respected(
         }
     }
 
-    result = await AssessmentEngagementTracker.resolve_offer(
-        metadata,
-        reply,
+    decision = await AssessmentEngagementTracker.resolve_offer(metadata, reply)
+
+    assert decision.classification == status
+    assert decision.standalone_reply is True
+    assert decision.has_follow_up_request is False
+    assert decision.follow_up_request is None
+    assert decision.confidence == 1.0
+    assert metadata["assessment_engagement"]["status"] == status
+
+
+@pytest.mark.asyncio
+async def test_decline_with_follow_up_request_preserves_both_meanings(monkeypatch):
+    metadata = {
+        "assessment_engagement": {
+            "topic": "approval workflow",
+            "status": "offered",
+        }
+    }
+    expected_decision = AssessmentReplyDecision(
+        classification="declined",
+        standalone_reply=False,
+        has_follow_up_request=True,
+        follow_up_request="Help me improve our approval workflow",
+        confidence=0.98,
+    )
+    monkeypatch.setattr(
+        "app.conversation.assessment_engagement."
+        "_classify_offer_response_with_llm",
+        lambda _message, **_kwargs: expected_decision,
     )
 
-    assert result == status
-    assert metadata["assessment_engagement"]["status"] == status
+    decision = await AssessmentEngagementTracker.resolve_offer(
+        metadata,
+        "I don't want the assessment, but help me improve our approval workflow.",
+    )
+
+    assert decision.classification == "declined"
+    assert decision.standalone_reply is False
+    assert decision.has_follow_up_request is True
+    assert decision.follow_up_request == "Help me improve our approval workflow"
+    assert metadata["assessment_engagement"]["status"] == "declined"
 
 
 def test_three_questions_in_one_assistant_turn_do_not_trigger_multi_turn_offer():

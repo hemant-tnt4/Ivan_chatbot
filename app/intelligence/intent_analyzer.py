@@ -1261,6 +1261,26 @@ class IntentAnalyzer:
             reason = data.get("assessment_relevance_reason")
             data["assessment_relevance_reason"] = str(reason)[:240] if reason else None
 
+            # --- ADD THIS BLOCK ---
+            problem = data.get("dynamic_problem_statement")
+            data["dynamic_problem_statement"] = str(problem).strip()[:250] if problem else None
+            # ----------------------
+
+            signals = data.get("engagement_signals")
+            if not isinstance(signals, dict):
+                signals = {}
+            if "topic_relation" in signals and signals.get("topic_relation") not in {"continuation", "new_topic", "interruption", "uncertain"}:
+                signals["topic_relation"] = "uncertain"
+            if "topic" in signals:
+                signals["topic"] = str(signals["topic"]).strip()[:160] if signals.get("topic") else None
+            for key in (
+                "meaningful_progress", "problem_understood", "impact_understood",
+                "desired_outcome_understood", "repeated_information",
+            ):
+                if key in signals:
+                    signals[key] = signals.get(key) is True
+            data["engagement_signals"] = signals
+
             # Validate confidence range
             data["confidence"] = max(0.0, min(1.0, float(data["confidence"])))
 

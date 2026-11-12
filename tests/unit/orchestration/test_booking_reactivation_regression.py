@@ -213,7 +213,7 @@ async def test_privacy_refusal_at_phone_stage_does_not_reactivate(db_session, mo
     r2 = await orchestrator.answer(QARequest(conversation_id=conv_id, session_id=sess_id, question="Cloud AI migration"))
     # 3. Name
     r3 = await orchestrator.answer(QARequest(conversation_id=conv_id, session_id=sess_id, question="Alice Smith"))
-    # 4. Email -> next missing field is asked; verification is deferred to post-slot selection
+    # 4. Email -> continue intake; OTP is deferred until slot selection
     r4 = await orchestrator.answer(QARequest(conversation_id=conv_id, session_id=sess_id, question="alice@example.com"))
     assert "What is your company or organization called?" in r4.answer
     # 5. Company

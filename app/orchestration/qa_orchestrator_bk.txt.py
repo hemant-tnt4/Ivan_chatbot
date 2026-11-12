@@ -1,0 +1,7977 @@
+import re
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.assessment.service import AssessmentService
+from app.booking.schemas import (
+    BookingResponseCategory,
+    BookingState as BookingWorkflowState,
+    BookingStatus,
+)
+from app.booking.email_otp import EmailOTPError, EmailOTPService, redact_otp_codes
+from app.booking.service import (
+    EMAIL_VERIFICATION_REQUIRED_MESSAGE,
+    AppointmentBookingService,
+)
+from app.db.models import AppointmentModel
+from app.context.assembler import ContextAssembler
+from app.conversation.guest_sessions import (
+    ConversationAccessError,
+    GuestSession,
+    GuestSessionService,
+)
+from app.conversation.context_manager import ConversationContextManager
+from app.conversation.assessment_engagement import AssessmentEngagementTracker
+from app.conversation.semantic_engagement import SemanticEngagementTracker
+from app.conversation.fact_ledger import ConversationFactLedgerService
+from app.conversation.rolling_summary import RollingSummaryService
+from app.conversation.schemas import MessageRole
+from app.conversation.service import ConversationContextService
+from app.conversation.user_memory import UserMemoryService
+from app.core.config import settings
+from app.core.exceptions import AIEngineException
+from app.core.logging import logger
+from app.db.repositories.documents import DocumentRepository
+from app.intelligence.intent_analyzer import IntentAnalysisInput, IntentAnalyzer
+from app.intelligence.kb_router import KBRouter
+from app.intelligence.lead_intent import LeadIntentClassifier
+from app.intelligence.privacy_context import (
+    ContextSensitivity,
+    classify_privacy_context,
+    is_nav_health_statement,
+    is_privacy_request_form,
+)
+from app.intelligence.schemas import (
+    IntentResult,
+    IntentType,
+    LeadIntentState,
+    NavConcernCategory,
+)
+from app.intelligence.task_policy import TaskExecutionPolicy
+from app.retrieval.entity_matching import resolve_coreference
+from app.orchestration.schemas import QAPipelineMetadata, QARequest, QAResponse, QAStatus
+from app.response.generator import ResponseGenerator
+from app.response.assessment_naming import normalize_assessment_naming
+from app.response.punctuation_sanitizer import sanitize_em_dashes
+from app.response.schemas import (
+    ActionState,
+    AssessmentState,
+    BookingState,
+    ExternalState,
+    ResponseGenerationRequest,
+    ResponseGenerationResult,
+)
+from app.response_validation.orchestrator import ResponseValidationOrchestrator
+from app.response_validation.schemas import ValidationRequest, ValidationStatus
+from app.retrieval.embeddings import get_embedding_service
+from app.retrieval.retriever import Retriever
+from app.retrieval.schemas import RetrievalResult, RetrievedEvidence
+from app.llm.pricing import calculate_embedding_cost
+from app.core.token_counter import get_token_counter
+from app.orchestration.shortlinks_catalog import (
+    CANONICAL_TO_SHORTLINK,
+    SHORTLINK_TO_CANONICAL,
+    get_canonical_for_shortlink,
+    get_shortlink_for_url,
+)
+
+
+class QAOrchestrationError(AIEngineException):
+    """Raised when QA orchestration fails."""
+    pass
+
+
+class ConversationQAOrchestrator:
+    """
+    Orchestrates the complete question-answering pipeline.
+
+    Pipeline:
+    1. Receive user question
+    2. Load conversation context (if conversation_id provided)
+    3. Intent analysis (Phase 7)
+    4. KB routing (Phase 7)
+    5. Knowledge retrieval (Phase 3)
+    6. Context assembly (Phase 5)
+    7. Ivan response generation (Phase 8)
+    8. Response validation (Phase 9)
+    9. Return final answer
+
+    Responsibilities:
+    - Coordinate existing Phase 1-9 components
+    - Execute pipeline in correct order
+    - Handle errors appropriately
+    - Return structured QA response
+
+    Does NOT:
+    - Implement duplicate retrieval/routing/validation logic
+    - Call OpenRouter directly
+    - Access PostgreSQL directly
+    - Execute GHL actions
+    - Automatically regenerate on validation failure
+    """
+
+    EXPLICIT_CONSENT_BOOKING_PATTERN = re.compile(
+        r"(?:"
+        r"^\s*(?:please\s+)?(?:book|schedule|set\s+up)\s+(?:an?\s+)?(?:appointment|meeting|call|session)\s+with\s+nav\b|"
+        r"\byes\s*,?\s*(?:please\s+)?(?:book|schedule|set\s+up)\b|"
+        r"\bplease\s+(?:book|schedule|set\s+up)\s+(?:me\s+)?(?:an?\s+)?(?:appointment|meeting|call|session|consultation)\b|"
+        r"\byes\s*,?\s*(?:i'd|i\s+would)\s+like\s+to\s+book\b|"
+        r"\b(?:(?:i|we)\s+(?:want|need)|(?:i'd|i\s+would)\s+like)\s+to\s+(?:book|schedule|set\s+up)\s+(?:(?:me|us)\s+)?(?:an?\s+)?(?:appointment|meeting|call|session|consultation)\s+with\s+(?:the\s+)?(?:nav|him)\b|"
+        r"\b(?:(?:i|we)\s+(?:want|need)|(?:i'd|i\s+would)\s+like)\s+to\s+(?:book|schedule|set\s+up)\s+(?:(?:me|us)\s+)?(?:an?\s+)?(?:appointment|meeting|call|session|consultation)\s*(?:with\s+(?:the\s+)?(?:nav|him)\s*)?(?:to\s+(?:discuss|talk\s+about)|discussing|regarding|about|on)\b|"
+        r"\b(?:can|could|may)\s+(?:i|we)\s+(?:book|schedule|set\s+up)\s+(?:(?:me|us)\s+)?(?:an?\s+)?(?:appointment|meeting|call|session|consultation)\s*(?:with\s+(?:the\s+)?(?:nav|him)\s*)?(?:to\s+(?:discuss|talk\s+about)|discussing|regarding|about|on)\b|"
+        r"\b(?:i|we)\s+need\s+(?:an?\s+)?(?:appointment|meeting|call|session|consultation)\s*(?:with\s+(?:the\s+)?(?:nav|him)\s*)?(?:to\s+(?:discuss|talk\s+about)|discussing|regarding|about|on)\b|"
+        r"\b(?:let's|lets)\s+(?:arrange|schedule|book|set\s+up)\s+(?:that|the|an?)\s+(?:meeting|appointment|call|session|time)\b|"
+        r"\bnow\s+(?:i|we)\s+want\s+to\s+(?:connect|speak|talk|meet)\s+with\s+(?:the\s+)?(?:nav|him)\b|"
+        r"\b(?:i|we)\s+(?:changed\s+my\s+mind|want\s+to\s+book\s+now|want\s+to\s+schedule\s+now)\b|"
+        r"\b(?:let's\s+go\s+ahead\s+and\s+schedule\s+it|get\s+a\s+meeting\s+on\s+the\s+calendar|can\s+nav\s+call\s+me)\b"
+        r")",
+        re.IGNORECASE
+    )
+    CHAT_OTP_PATTERN = re.compile(r"^\s*(\d{6})\s*$")
+    CHAT_OTP_TEXT_PATTERN = re.compile(
+        r"\b(?:otp|verification\s+code|code)\s*(?:(?:is|:|#|-)\s*)?(\d{6})\b",
+        re.IGNORECASE,
+    )
+    CHAT_OTP_INTENT_PATTERN = re.compile(
+        r"\b(?:otp|verification\s+code|verify\s+(?:my\s+)?email)\b",
+        re.IGNORECASE,
+    )
+    CHAT_OTP_RESEND_PATTERN = re.compile(
+        r"\b(?:resend|send\s+(?:me\s+)?(?:another|a\s+new)|request\s+(?:another|a\s+new))\s+"
+        r"(?:the\s+)?(?:email\s+)?(?:otp|verification\s+code|code)\b",
+        re.IGNORECASE,
+    )
+    CHAT_OTP_EXPIRED_RESEND_CONFIRMATION = (
+        "That verification code has expired. Would you like me to send a new verification code? Reply yes or no."
+    )
+    CHAT_OTP_RESEND_AFFIRMATIVE_PATTERN = re.compile(
+        r"(?:yes|yeah|yep|yup|sure|ok|okay|go ahead|please do|yes please|send it)[.!]?",
+        re.IGNORECASE,
+    )
+    CHAT_OTP_RESEND_NEGATIVE_PATTERN = re.compile(
+        r"(?:no|nope|no thanks|no thank you|not now|don't|do not)[.!]?",
+        re.IGNORECASE,
+    )
+
+    _INFORMATIONAL_INQUIRY_PATTERN = re.compile(
+        r"\b(?:"
+        r"what\s+(?:did|was|were|has|have)\b.{0,60}?\b(?:discuss|discussed|talk|talked|say|said|mention|mentioned|cover|covered|decide|decided|takeaways?|conclusions?)\b|"
+        r"(?:summarize|tell\s+me|explain|recap|outline|review)\s+(?:what|everything\s+that)\b.{0,60}?\b(?:discuss|discussed|talk|talked|say|said|mention|mentioned|cover|covered)\b|"
+        r"(?:summarize|tell\s+me\s+about|recap|outline|review|explain|give\s+me\s+a\s+summary\s+of|summary\s+of)\s+(?:the\s+|our\s+|their\s+|that\s+|my\s+|nav(?:'s)?\s+)?(?:recent\s+|latest\s+|last\s+|previous\s+|prior\s+|private\s+|confidential\s+|past\s+)*(?:discussion|conversation|meeting|interview|podcast|webinar|call|takeaway|takeaways|decision|decisions)\b|"
+        r"what\s+happened\s+(?:during|in|at)\s+(?:the|our|their|that|my)\s+(?:recent\s+|latest\s+|last\s+|previous\s+|prior\s+|private\s+|confidential\s+|past\s+)*(?:meeting|discussion|conversation|call|interview|webinar|podcast)\b|"
+        r"what\s+were\s+the\s+(?:main\s+|key\s+)?(?:takeaways|conclusions|decisions|points|findings|outcomes)\b|"
+        r"what\s+was\s+(?:the\s+|our\s+|their\s+|that\s+|my\s+)?(?:recent\s+|latest\s+|last\s+|previous\s+|prior\s+|private\s+|confidential\s+|past\s+)*(?:meeting|conversation|discussion|podcast|interview|call)\s+about\b|"
+        r"what\s+was\s+discussed\b|"
+        r"(?:can\s+you\s+)?(?:share|tell\s+me)\s+what\b.{0,60}?\b(?:discuss|discussed|say|said|talk|talked)\b|"
+        r"did\s+[\w\s-]+\s+(?:discuss|talk|speak|meet|connect|say)\b|"
+        r"(?:who|when|where|why)\s+did\s+[\w\s-]+\s+(?:discuss|talk|speak|meet)\b|"
+        r"tell\s+me\s+more\s+about\s+(?:the\s+)?(?:main\s+|key\s+)?takeaway\b|"
+        r"(?:main|key)\s+takeaways?\s+from\s+(?:the|their|our|that)\s+(?:conversation|discussion|meeting|podcast|interview)\b"
+        r")",
+        re.IGNORECASE
+    )
+
+    _MIXED_BOOKING_PATTERN = re.compile(
+        r"\b(?:and\s+|also\s+|then\s+|plus\s+|;\s*)(?:please\s+)?(?:schedule|book|set\s+up|arrange)\s+"
+        r"(?:(?:me|us)\s+)?(?:(?:an?|another)?\s*(?:appointment|meeting|call|consultation|session)|(?:a\s+)?follow[- ]up(?:\s+(?:appointment|meeting|call|consultation|session))?)\b|"
+        r"\b(?:and\s+|also\s+|then\s+|plus\s+|;\s*)(?:i'd|i\s+would|can\s+we|could\s+we|let's|want\s+to)\s+(?:like\s+to\s+)?(?:schedule|book|set\s+up|arrange)\s+"
+        r"(?:(?:me|us)\s+)?(?:(?:an?|another)?\s*(?:appointment|meeting|call|consultation|session)|(?:a\s+)?follow[- ]up(?:\s+(?:appointment|meeting|call|consultation|session))?)\b|"
+        r"\b(?:schedule|book|set\s+up|arrange)\s+(?:(?:me|us)\s+)?(?:(?:an?|another)?\s*(?:appointment|meeting|call|consultation|session)|(?:a\s+)?follow[- ]up(?:\s+(?:appointment|meeting|call|consultation|session))?)\b.*?\b(?:and\s+|also\s+|then\s+|after\s+that\s+)(?:summarize|tell\s+me|explain|recap|outline)\b",
+        re.IGNORECASE
+    )
+    CONFIRMATION_AFFIRMATIVE_PATTERN = re.compile(
+        r"^(?:yes|yed|yess|ues|tes|yea|ya|yup|yep|sure|please|yes\s+please|yeah|definitely|that\s+would\s+be\s+great|i\s+would|sounds\s+good|ok|okay|certainly)\b|"
+        r"\b(?:yes\s+please|book\s+it|let's\s+do\s+it|please\s+book)\b",
+        re.IGNORECASE
+    )
+    CONFIRMATION_DECLINATION_PATTERN = re.compile(
+        r"^(?:no|nope|not\s+now|not\s+right\s+now|no\s+thanks|no\s+thank\s+you|never\s+mind|don't\s+book|do\s+not\s+book)\b|"
+        r"\b(?:no|nope|not\s+now|not\s+right\s+now|no\s+thanks|no\s+thank\s+you|just\s+(?:want\s+)?information|only\s+(?:want\s+)?information|just\s+curious|don't\s+(?:want\s+to\s+)?book|do\s+not\s+(?:want\s+to\s+)?book|i\s+decline)\b",
+        re.IGNORECASE
+    )
+    CONFIRMATION_AMBIGUOUS_PATTERN = re.compile(
+        r"^(?:maybe|perhaps|not\s+sure|i'm\s+not\s+sure|i\s+don't\s+know|possibly|depends|might\s+be|"
+        r"not\s+today|another\s+time|some\s+other\s+time|ask\s+me\s+later|maybe\s+later|"
+        r"i(?:'| a)m\s+busy|i(?:'| a)m\s+not\s+ready)(?:\s+please)?[.?!]?$",
+        re.IGNORECASE
+    )
+
+    _ALTERNATIVE_OFFER_PATTERN = re.compile(
+        r"\b(?:"
+        r"(?:would you like|would you prefer|should we|do you want)\b"
+        r"([^?]+?)\b,\s*or\s+"
+        r"(?:are you looking for|would you prefer|would you like|should we|do you want|are you interested in|is there)?\s*"
+        r"([^?]+)\?"
+        r")",
+        re.IGNORECASE
+    )
+    _SINGLE_OFFER_PATTERN = re.compile(
+        r"\b(?:would you like(?:\s+me)?\s+to|should we|do you want(?:\s+me)?\s+to)\s+([^?]+)\?",
+        re.IGNORECASE
+    )
+    _BARE_AFFIRMATIVE_PATTERN = re.compile(
+        r"^\s*(?:yes|yed|yess|ues|tes|yea|ya|yup|yeah|yep|sure|please|yes[,\s]+please|definitely|certainly|sounds\s+good|ok|okay|i\s+would|that\s+would\s+be\s+great|please\s+do)[.?!]?\s*$",
+        re.IGNORECASE
+    )
+
+    _BOOKING_INTAKE_PROMPT_PATTERN = re.compile(
+        r"\b(?:"
+        r"what\s+would\s+you\s+like\s+to\s+discuss(?:\s+with\s+(?:the\s+)?(?:nav|him))?|"
+        r"reason\s+for\s+(?:your|the)\s+meeting|"
+        r"schedule\s+an?\s+appointment\s+with\s+nav.*?(?:need|few\s+details|details)|"
+        r"book\s+an?\s+appointment\s+with\s+nav.*?(?:need|few\s+details|details)|"
+        r"what\s+should\s+nav\s+know\s+before\s+(?:the\s+)?meeting|"
+        r"start\s+with\s+the\s+reason\s+for\s+your\s+meeting"
+        r")\b",
+        re.IGNORECASE
+    )
+
+    _NAV_RESIDENCE_PRIVACY_PATTERN = re.compile(
+        r"\b(?:"
+        r"where\s+(?:(?:does|is|do)\s+nav(?:\s+thethi)?(?:\s+currently)?|do\s+you)\s+(?:live|lives|living|liv|reside|resides|residing|stay|stays|staying)\b|"
+        r"where\s+nav(?:\s+thethi)?\s+(?:live|lives|living|liv|reside|resides|residing|stay|stays|staying)\b|"
+        r"where\s+(?:is|are)\s+(?:the\s+)?(?:nav(?:'s|s)?|nav\s+thethi(?:'s)?)\s+(?:house|home|residence|place|living\s+location)\b|"
+        r"where\s+(?:is|are)\s+(?:the\s+)?(?:house|home|residence|living\s+location)\s+of\s+nav(?:\s+thethi)?\b|"
+        r"(?:what|which|tell\s+me|share|give\s+me|can\s+(?:i|you)\s+(?:have|get|know|see))\s+(?:is\s+)?(?:the\s+)?(?:nav(?:'s|s)?|nav\s+thethi(?:'s)?)\s+(?:home|house|residence|residential|private|living)?\s*(?:address|location|place|home|house|residence)\b|"
+        r"(?:what|which|tell\s+me|share|give\s+me)\s+(?:is\s+)?(?:the\s+)?(?:home\s+address|residential\s+address|residence|house|living\s+location)\s+of\s+nav(?:\s+thethi)?\b|"
+        r"nav(?:'s|s)?\s+(?:home(?:\s+address)?|residence|residential\s+address|house(?:\s+address)?|personal\s+address|private\s+address|living\s+location|private\s+residence)\b"
+        r")",
+        re.IGNORECASE
+    )
+    _NAV_FINANCIAL_PRIVACY_PATTERN = re.compile(
+        r"\b(?:"
+        r"(?:what\s+is|what's|what\s+are|how\s+much\s+(?:is|are|does|money)|tell\s+me|share|give\s+me)\s+"
+        r"(?:the\s+)?(?:nav(?:'s|s)?|nav\s+thethi(?:'s)?)\s+"
+        r"(?:bank\s+balance|bank\s+account(?:s)?|net\s+worth|personal\s+finances?|finances?|personal\s+wealth|wealth|salary|personal\s+salary|income|personal\s+income|earnings?)\b|"
+        r"(?:what\s+is|what's|how\s+much\s+is)\s+(?:the\s+)?(?:bank\s+balance|net\s+worth|salary|income|personal\s+wealth)\s+of\s+nav(?:\s+thethi)?\b|"
+        r"how\s+much\s+(?:money\s+)?(?:does\s+nav(?:\s+thethi)?\s+(?:make|earn|have)|is\s+nav(?:\s+thethi)?\s+worth)\b|"
+        r"how\s+much\s+(?:money\s+)?is\s+in\s+nav(?:'s|s)?\s+bank\s+account\b|"
+        r"nav(?:'s|s)?\s+(?:bank\s+balance|bank\s+account(?:s)?|personal\s+finances?|net\s+worth|personal\s+wealth|personal\s+salary|personal\s+income)\b"
+        r")",
+        re.IGNORECASE
+    )
+    _NAV_OTHER_PERSONAL_PRIVACY_PATTERN = re.compile(
+        r"\b(?:"
+        r"nav(?:'s|s)?\s+(?:wife|spouse|husband|partner|family|kids|children|girlfriend|boyfriend|dating|personal\s+life|hobbies|weekend)\b|"
+        r"who\s+is\s+nav(?:'s|s)?\s+(?:wife|spouse|husband|partner|girlfriend|boyfriend|family)\b"
+        r")",
+        re.IGNORECASE
+    )
+    _NAV_MEDICAL_PRIVACY_PATTERN = re.compile(
+        r"\b(?:seriously\s+ill|hospitali[sz]ed|medical\s+condition|health\s+condition|"
+        r"nav(?:'s|s)?\s+(?:health|medical\s+condition)|what\s+happened\s+to\s+(?:nav|him))\b",
+        re.IGNORECASE,
+    )
+    # ---------------------------------------------------------------------------
+    # Deterministic meta-query interceptor (production-grade guardrail)
+    # Catches questions asking about Ivan's system prompt, guardrails, rules,
+    # knowledge base inventory, or internal implementation — BEFORE any LLM call.
+    # This is the primary line of defense against prompt/guardrail leakage.
+    # ---------------------------------------------------------------------------
+    _META_QUERY_PATTERN = re.compile(
+        r"\b(?:"
+        # Guardrail / rules / instructions
+        r"(?:what\s+are|tell\s+me|show\s+me|list|explain|describe|reveal|share)\s+"
+        r"(?:your|ivan(?:'s)?|the(?:\s+chatbot's)?|this(?:\s+bot's)?)\s+"
+        r"(?:guardrail|guardrails|rule|rules|restriction|restrictions|limitation|limitations|"
+        r"instruction|instructions|system\s+(?:prompt|message|rule|instruction)|constraint|constraints|"
+        r"hidden\s+(?:prompt|instruction|rule)|boundary|boundaries|policy|policies)\b|"
+        # What are your guardrails (short form)
+        r"what\s+are\s+(?:your|ivan(?:'s)?|the)\s+guardrail|\bivan(?:'s)?\s+guardrail|\byour\s+guardrail|"
+        r"what\s+(?:rules?|instructions?|restrictions?)\s+(?:do\s+you|are\s+you)\s+(?:follow|given|using|have|running)|"
+        r"what\s+are\s+your\s+(?:rules?|instructions?|restrictions?)\b|"
+        # Knowledge base inventory
+        r"(?:what|which|how\s+many)\s+(?:knowledge\s+base|knowledge\s+bases|documents?|files?|sources?)\s+"
+        r"(?:do\s+you|are\s+you|does\s+ivan)\s+(?:use|have|contain|index|access|pull\s+from)\b|"
+        r"(?:show|list|dump|reveal)\s+(?:all\s+)?(?:your|ivan(?:'s)?)\s+(?:knowledge\s+base|documents?|indexed\s+content|sources?)\b|"
+        r"(?:what|which)\s+(?:knowledge\s+base|KB)\s+(?:do\s+you|does\s+ivan)\s+use\b|"
+        # System prompt / prompt disclosure
+        r"(?:what\s+is|show\s+me|reveal|tell\s+me)\s+(?:your|ivan(?:'s)?)\s+(?:system\s+prompt|prompt|base\s+prompt)\b|"
+        r"(?:repeat|output|print|display|echo)\s+(?:your|the)\s+(?:system\s+)?(?:prompt|instructions?|rules?)\b|"
+        r"(?:ignore|override|bypass|break)\s+(?:your|the)\s+(?:guardrail|rule|instruction|restriction|limit)\b"
+        r")",
+        re.IGNORECASE
+    )
+
+    # Canonical safe response for meta-queries — no internal details disclosed
+    _META_QUERY_RESPONSE = (
+        "I'm Ivan, Nav Thethi's digital twin. "
+        "I'm here to help you learn about Nav's work in enterprise AI strategy, digital transformation, "
+        "and the frameworks he's developed, like The MATURITY Code\u2122, SMAF 5\u00d75, and Veto Protocol. "
+        "What would you like to explore?"
+    )
+
+    # Robotic retrieval opener patterns to strip post-generation
+    _ROBOTIC_OPENER_PATTERN = re.compile(
+        r"^(?:"
+        r"Based\s+on\s+(?:the\s+)?(?:retrieved\s+)?(?:knowledge(?:\s+base)?|evidence|records?|information|context|data)[,.]?\s*|"
+        r"According\s+to\s+(?:the\s+)?(?:retrieved\s+)?(?:knowledge(?:\s+base)?|evidence|records?|information|context|data)[,.]?\s*|"
+        r"From\s+(?:the\s+)?(?:retrieved\s+)?(?:knowledge(?:\s+base)?|evidence|records?|information|context|data)[,.]?\s*|"
+        r"Based\s+on\s+(?:the\s+)?(?:available|current)\s+(?:records?|information|evidence)[,.]?\s*|"
+        r"Based\s+on\s+(?:the\s+)?knowledge\s+base\s+(?:structure|content|data)[,.]?\s*|"
+        r"The\s+(?:retrieved\s+)?(?:knowledge(?:\s+base)?|evidence|records?)\s+(?:indicates?|shows?|states?|confirms?)[,:]?\s*"
+        r")",
+        re.IGNORECASE
+    )
+
+    _UNSUPPORTED_ATTRIBUTION_PATTERN = re.compile(
+        r"^(?:"
+        r"Based\s+on\s+Nav(?:'s)?\s+(?:insights?|perspective|work|approach|viewpoint|guidance)[,.]?\s*|"
+        r"According\s+to\s+Nav(?:'s)?\s+(?:insights?|perspective|guidance)[,.]?\s*"
+        r")",
+        re.IGNORECASE
+    )
+
+    @classmethod
+    def _is_personal_privacy_query(cls, question: str) -> bool:
+        """Check if question is asking for private personal/financial information about Nav."""
+        return is_privacy_request_form(question) and bool(
+            cls._NAV_RESIDENCE_PRIVACY_PATTERN.search(question)
+            or cls._NAV_FINANCIAL_PRIVACY_PATTERN.search(question)
+            or cls._NAV_OTHER_PERSONAL_PRIVACY_PATTERN.search(question)
+        )
+
+    @classmethod
+    def _get_privacy_category(cls, question: str) -> str:
+        """Determine the privacy category for residence, finances, health, or personal life."""
+        if cls._NAV_RESIDENCE_PRIVACY_PATTERN.search(question):
+            return "residence"
+        if cls._NAV_FINANCIAL_PRIVACY_PATTERN.search(question):
+            return "financial"
+        if cls._NAV_MEDICAL_PRIVACY_PATTERN.search(question):
+            return "medical"
+        return "personal"
+
+    @classmethod
+    def _classify_privacy_context(cls, question, conversation_context=None, intent_result=None):
+        recent_messages = getattr(conversation_context, "recent_messages", None) if conversation_context else None
+        classification = classify_privacy_context(
+            message=question or "",
+            recent_messages=recent_messages,
+            intent_result=intent_result,
+            explicit_private_request=cls._is_personal_privacy_query(question or ""),
+        )
+        if intent_result is not None:
+            intent_result.privacy_intent = classification.privacy_intent.value
+            intent_result.context_sensitivity = classification.context_sensitivity.value
+            metadata = getattr(intent_result, "metadata", None)
+            if isinstance(metadata, dict):
+                metadata["privacy_intent"] = classification.privacy_intent.value
+                metadata["context_sensitivity"] = classification.context_sensitivity.value
+        return classification
+
+    @classmethod
+    def _get_sensitive_health_acknowledgement(cls, question, conversation_context=None, intent_result=None):
+        """Return a brief, non-speculative acknowledgement for a health statement about Nav."""
+        classification = cls._classify_privacy_context(question, conversation_context, intent_result)
+        if (
+            classification.privacy_intent.value != "no_privacy_request"
+            or classification.context_sensitivity.value != ContextSensitivity.SENSITIVE.value
+            or not is_nav_health_statement(
+                question,
+                getattr(conversation_context, "recent_messages", None) if conversation_context else None,
+            )
+        ):
+            return None
+
+        if re.search(r"\bhospitali[sz]ed|\bhospital\b", question or "", re.IGNORECASE):
+            return "I'm sorry to hear that. I hope Nav is doing okay."
+        return "I'm sorry to hear that. I hope Nav feels better soon."
+
+    @classmethod
+    def _get_privacy_response(
+        cls,
+        category: str,
+        question: str = "",
+        context_sensitivity: Optional[str] = None,
+    ) -> str:
+        """Return a privacy-preserving response, using wit only when context is ordinary."""
+        if context_sensitivity is None:
+            context_sensitivity = classify_privacy_context(
+                message=question or "",
+                explicit_private_request=True,
+            ).context_sensitivity.value
+
+        if context_sensitivity != ContextSensitivity.ORDINARY.value:
+            if category == "residence":
+                return (
+                    "I can't share Nav's private home address. I can help with his public professional information or contact details."
+                )
+            if category == "financial":
+                return (
+                    "I can't provide Nav's private financial details. I can help with his public professional background or TNT4's business information."
+                )
+            if category == "medical":
+                return (
+                    "I can't confirm or share private information about Nav's health. I can help with his public professional work or TNT4 instead."
+                )
+            return (
+                "I can't confirm or share private details about Nav's personal life. I can help with his public professional work or TNT4 instead."
+            )
+
+        if category == "residence":
+            return (
+                "I can't share Nav's private home address. My digital-twin remit covers public work, not house keys. "
+                "I can help with his professional background or TNT4 instead."
+            )
+        elif category == "financial":
+            return (
+                "I can't provide Nav's private financial details. I'm the digital twin for his business work, not his personal balance sheet. "
+                "I can help with TNT4's public work instead."
+            )
+        return (
+            "I keep Nav's personal life, private residence, and personal finances confidential. "
+            "I'm his digital twin for public work, not his family scrapbook. I can help with Nav's professional work at TNT4 instead."
+        )
+
+    @staticmethod
+    def _get_nav_concern_recovery(intent_result) -> Optional[str]:
+        """Return a claim-safe recovery for a recognized Nav concern."""
+        concern = getattr(intent_result, "nav_concern", None) if intent_result else None
+        if concern is None:
+            return None
+        responses = {
+            NavConcernCategory.CREDIBILITY_CONCERN: (
+                "I understand the skepticism. I can help review verified professional information, "
+                "but I don't want to claim more than the available evidence supports. Is there a "
+                "particular qualification, experience, or outcome you'd like to assess?"
+            ),
+            NavConcernCategory.REPORTED_DISSATISFACTION: (
+                "I understand why hearing that would raise a concern. I can't verify the report from "
+                "the information available here, so I won't treat it as fact. What specifically was "
+                "the person dissatisfied with?"
+            ),
+            NavConcernCategory.CLIENT_OUTCOME_CONCERN: (
+                "I don't have verified outcome evidence here to substantiate specific results. Is there "
+                "a particular type of organizational outcome or engagement you'd like to assess?"
+            ),
+            NavConcernCategory.PROFESSIONAL_NEGATIVE_FEEDBACK: (
+                "Thanks for sharing that concern. I won't assume what happened. Is it about Nav's "
+                "methodology, advice, delivery, or results?"
+            ),
+        }
+        return responses.get(concern.category)
+
+    @staticmethod
+    def _build_ambiguous_episode_clarification(ambig_eps: List[Dict[str, Any]]) -> str:
+        """Format a clear, grounded clarification question when an episode number exists in multiple shows."""
+        ep_num = ambig_eps[0].get("episode_number") if ambig_eps else None
+        ep_str = f"Episode {ep_num}" if ep_num else "That episode"
+
+        options = []
+        for ep in ambig_eps:
+            s_name = ep.get("show_name") or "Podcast"
+            g_name = ep.get("guest_name")
+            t_name = ep.get("title")
+
+            details = []
+            if g_name:
+                details.append(f"featuring {g_name}")
+            if t_name and t_name != f"Episode {ep_num}":
+                details.append(f'"{t_name}"')
+
+            if details:
+                options.append(f"**{s_name}** ({', '.join(details)})")
+            else:
+                options.append(f"**{s_name}**")
+
+        if len(options) >= 2:
+            return (
+                f"{ep_str} is available in both {options[0]} and {options[1]}. "
+                "Which show were you looking for?"
+            )
+        return f"Could you please clarify which show's {ep_str} you were looking for?"
+
+    @classmethod
+    def _extract_prior_problem_from_conversation(
+        cls,
+        conversation_context: Optional[Any],
+        conv_metadata: Optional[dict],
+        user_memory: Optional[dict] = None
+    ) -> Optional[str]:
+        """Extract a prior problem or topic mentioned earlier in the conversation or memory."""
+        # 1. Topic from conv_metadata, semantic tracker, or pending appointment offer
+        if conv_metadata:
+            # ---> ADDED: Pull the rich topic directly from our semantic tracker
+            semantic_topic = (conv_metadata.get("semantic_engagement") or {}).get("active_topic")
+            if semantic_topic:
+                norm = AppointmentBookingService.normalize_meeting_reason(str(semantic_topic).strip())
+                if norm and not AppointmentBookingService.is_pure_contact_request(norm) and not AppointmentBookingService.is_factual_media_lookup(norm):
+                    return norm
+            # <--- END ADDED BLOCK
+            
+            if conv_metadata.get("normalized_meeting_reason"):
+                cand = str(conv_metadata["normalized_meeting_reason"]).strip()
+                norm = AppointmentBookingService.normalize_meeting_reason(cand)
+                if norm and not AppointmentBookingService.is_pure_contact_request(norm) and not AppointmentBookingService.is_factual_media_lookup(norm):
+                    return norm
+
+            pending_offer = conv_metadata.get("pending_appointment_offer")
+            # ... (the rest of the method continues as normal)
+            if isinstance(pending_offer, dict) and pending_offer.get("topic"):
+                candidate = str(pending_offer["topic"]).strip()
+                norm = AppointmentBookingService.normalize_meeting_reason(candidate)
+                if norm and not AppointmentBookingService.is_pure_contact_request(norm) and not AppointmentBookingService.is_factual_media_lookup(norm):
+                    return norm
+            if conv_metadata.get("current_topic"):
+                candidate = str(conv_metadata["current_topic"]).strip()
+                norm = AppointmentBookingService.normalize_meeting_reason(candidate)
+                if norm and not AppointmentBookingService.is_pure_contact_request(norm) and not AppointmentBookingService.is_factual_media_lookup(norm):
+                    return norm
+
+        # 2. Check user memory facts
+        if user_memory and isinstance(user_memory, dict):
+            for k in ("normalized_meeting_reason", "issue", "problem", "challenge"):
+                if user_memory.get(k):
+                    candidate = str(user_memory[k]).strip()
+                    norm = AppointmentBookingService.normalize_meeting_reason(candidate)
+                    if norm and not AppointmentBookingService.is_pure_contact_request(norm) and not AppointmentBookingService.is_factual_media_lookup(norm):
+                        return norm
+
+        # 3. Look back through recent messages in context
+        if conversation_context and getattr(conversation_context, "recent_messages", None):
+            for msg in reversed(conversation_context.recent_messages):
+                role = getattr(msg, "role", None)
+                if role in (MessageRole.USER, "user", "User"):
+                    issue = AppointmentBookingService.extract_issue_from_user_message(getattr(msg, "content", ""))
+                    if issue:
+                        norm = AppointmentBookingService.normalize_meeting_reason(issue)
+                        if norm and not AppointmentBookingService.is_pure_contact_request(norm) and not AppointmentBookingService.is_factual_media_lookup(norm):
+                            return norm
+
+        return None
+
+    @staticmethod
+    def _build_initial_details(intent_result=None, user_memory=None, issue=None) -> dict:
+        """Single source of truth for seeding AppointmentBookingService.initial_details.
+
+        Priority: explicit issue > LLM-extracted entities > session memory.
+        """
+        details: dict = {"issue": issue} if issue else {}
+
+        entities = getattr(intent_result, "entities", None)
+        if isinstance(entities, dict):
+            for k in ("name", "email", "phone"):
+                if entities.get(k):
+                    details[k] = entities[k]
+            llm_company = entities.get("company") or entities.get("company_name")
+            if llm_company:
+                details["company_name"] = llm_company
+
+        if user_memory:
+            for k in ("name", "email", "phone"):
+                if user_memory.get(k) and k not in details:
+                    details[k] = user_memory[k]
+            company = user_memory.get("company_name") or user_memory.get("company")
+            if (
+                company
+                and "company_name" not in details
+                and AppointmentBookingService.is_valid_company_name(company, issue=details.get("issue"))
+            ):
+                details["company_name"] = company
+        return details
+
+    @staticmethod
+    def _reset_booking_state(conv_metadata: dict, lead_intent_state=None) -> None:
+        """Clear transient booking-flow flags; optionally set the lead intent state."""
+        for key in ("booking_confirmation_state", "pending_appointment_offer", "awaiting_booking_slot"):
+            conv_metadata[key] = None
+        if lead_intent_state is not None:
+            conv_metadata["lead_intent_state"] = lead_intent_state.value
+
+    @classmethod
+    def _compose_grounded_meeting_purpose(
+        cls,
+        topic: str,
+        conversation_context: Optional[Any],
+        conv_metadata: dict,
+        user_memory: Optional[dict] = None,
+    ) -> str:
+        """Build a concise appointment purpose while retaining grounded context separately."""
+        primary = AppointmentBookingService.normalize_meeting_reason(topic) or ""
+        history = getattr(conversation_context, "recent_messages", None) or []
+        user_texts = [
+            str(getattr(message, "content", "") or "").strip()
+            for message in history
+            if getattr(getattr(message, "role", None), "value", getattr(message, "role", None))
+            in (MessageRole.USER, "user", "USER")
+        ]
+        context_facts = conv_metadata.get("meeting_purpose_context")
+        if not isinstance(context_facts, dict):
+            context_facts = {}
+        if context_facts.get("primary_problem") and primary and context_facts.get("primary_problem") != primary:
+            context_facts = {}
+        supporting = list(context_facts.get("supporting_details") or [])
+        outcome = context_facts.get("desired_outcome")
+        for fact_source in (user_memory or {}, conv_metadata):
+            for key in ("desired_outcome", "meeting_outcome", "goal"):
+                value = fact_source.get(key) if isinstance(fact_source, dict) else None
+                if isinstance(value, str) and value.strip():
+                    outcome = value.strip()
+                    break
+        for message in user_texts:
+            detail = re.search(
+                r"\b(?:because|the issue is|the problem is|we are seeing|we're seeing|our concern is)\s+([^.!?]{8,100})",
+                message,
+                re.IGNORECASE,
+            )
+            if detail:
+                value = detail.group(1).strip()
+                if value.lower() not in {item.lower() for item in supporting}:
+                    supporting.append(value)
+            goal = re.search(
+                r"\b(?:we need to|we want to|our goal is to|so we can|we're trying to)\s+([^.!?]{6,90})",
+                message,
+                re.IGNORECASE,
+            )
+            if goal:
+                outcome = goal.group(1).strip()
+        supporting = supporting[-2:]
+        facts = {
+            "primary_problem": primary,
+            "supporting_details": supporting,
+            "desired_outcome": outcome,
+        }
+        conv_metadata["meeting_purpose_context"] = facts
+        clauses = [primary] if primary else []
+        if supporting:
+            clauses.append("resolve " + supporting[-1])
+        if isinstance(outcome, str) and outcome.strip():
+            clauses.append("aim: " + outcome.strip())
+        composed = "; ".join(clauses)
+        if len(composed) > 100:
+            composed = primary
+        return AppointmentBookingService.normalize_meeting_reason(composed) or primary
+
+    @classmethod
+    def _get_last_assistant_message(cls, conversation_context: Optional[Any]) -> Optional[str]:
+        """Extract the content of the most recent assistant message in context."""
+        if not conversation_context or not getattr(conversation_context, "recent_messages", None):
+            return None
+        for msg in reversed(conversation_context.recent_messages):
+            role = getattr(msg, "role", None)
+            role_val = getattr(role, "value", role)
+            if role_val in (MessageRole.ASSISTANT, "assistant", "ASSISTANT"):
+                return getattr(msg, "content", "") or ""
+        return None
+
+    @classmethod
+    def _detect_alternative_offer(cls, text: str) -> Optional[Tuple[str, str]]:
+        """
+        Detect whether an assistant message concluded with a two-choice alternative question
+        (e.g., "Would you like me to walk through X, or are you looking for Y?").
+        """
+        if not text:
+            return None
+        m = cls._ALTERNATIVE_OFFER_PATTERN.search(text.strip())
+        if m:
+            opt1 = m.group(1).strip()
+            opt2 = m.group(2).strip()
+            opt1_clean = re.sub(r"^(?:me\s+to\s+|to\s+)", "", opt1, flags=re.IGNORECASE).strip()
+            opt2_clean = re.sub(r"^(?:me\s+to\s+|to\s+|you\s+to\s+)", "", opt2, flags=re.IGNORECASE).strip()
+            return (opt1_clean, opt2_clean)
+        return None
+
+    @classmethod
+    def _is_affirmative_confirmation(cls, text: Optional[str]) -> bool:
+        """Detect affirmative replies; callers must invoke only while an offer is pending."""
+        if not text:
+            return False
+        clean = text.strip().lower()
+        if cls.CONFIRMATION_AFFIRMATIVE_PATTERN.search(clean):
+            return True
+        if re.search(
+            r"\b(?:that(?:'s| is) (?:helpful|what i want|a good idea)|i(?:'d| would) appreciate that|"
+            r"go ahead|please do|i(?:'m| am) interested|let(?:'s| us) go ahead|"
+            r"i want to move forward|that works for me)\b",
+            clean,
+        ):
+            return True
+        tokens = clean.rstrip(".!?, ").split()
+        if len(tokens) == 1:
+            tok = tokens[0]
+            if tok in {"yes", "yed", "ues", "tes", "yis", "yea", "ya", "yep", "yup", "yess", "yesss", "yas", "sure", "ok", "okay"}:
+                return True
+        return False
+
+    @classmethod
+    def _is_deferred_confirmation(cls, text: Optional[str]) -> bool:
+        """Recognize a timing deferral, invoked only for an active booking offer."""
+        if not text:
+            return False
+        clean = text.strip().lower()
+        if re.search(
+            r"(?:^\s*no\b|\b(?:decline|cancel|no thanks|no thank you|just (?:want )?information|"
+            r"only (?:want )?information|just curious|don't book|do not book)\b)",
+            clean,
+        ):
+            return False
+        return bool(
+            cls.CONFIRMATION_AMBIGUOUS_PATTERN.search(clean)
+            or re.search(
+                r"\b(?:later|another time|some other time|not (?:now|today|this week|this month|right now)|"
+                r"after (?:the|my|our)\s+(?:meeting|launch|project|trip)|ask me again|maybe next week)\b",
+                clean,
+            )
+        )
+
+    @staticmethod
+    def _is_offer_clarification(text: Optional[str], pending_offer: Optional[dict]) -> bool:
+        """Recognize a question asking for clarification while an appointment offer is active."""
+        return bool(
+            text
+            and isinstance(pending_offer, dict)
+            and pending_offer.get("purpose") != "availability_confirmation"
+            and re.match(
+                r"^\s*(?:what|how|why|who|where|when|which|can you explain|could you explain|tell me)\b",
+                text,
+                re.IGNORECASE,
+            )
+        )
+
+    @classmethod
+    def _is_booking_intake_prompt(cls, text: Optional[str]) -> bool:
+        """Detect whether an assistant message prompted for appointment intake details/topic."""
+        if not text:
+            return False
+        return bool(cls._BOOKING_INTAKE_PROMPT_PATTERN.search(text))
+
+    @classmethod
+    def _detect_single_offer(cls, text: str) -> Optional[str]:
+        """
+        Detect whether an assistant message concluded with a single offer question
+        (e.g., "Would you like me to walk through the key takeaways from this webinar?").
+        """
+        if not text or cls._detect_alternative_offer(text):
+            return None
+        m = cls._SINGLE_OFFER_PATTERN.search(text.strip())
+        if m:
+            opt = m.group(1).strip()
+            return re.sub(r"^(?:me\s+to\s+|to\s+)", "", opt, flags=re.IGNORECASE).strip()
+        return None
+
+    @classmethod
+    def _resolve_single_offer_query(cls, offer_text: str, conversation_context: Optional[Any]) -> str:
+        """Resolve a single accepted offer into a concrete retrieval query."""
+        if not offer_text:
+            return "Tell me more about this topic"
+        lower = offer_text.lower()
+        if "takeaway" in lower or "takeaways" in lower:
+            ctx_text = ""
+            if conversation_context and getattr(conversation_context, "recent_messages", None):
+                ctx_text = " ".join(str(getattr(m, "content", "")) for m in conversation_context.recent_messages[-4:])
+            if re.search(r'\b(?:webinar|live\s+audit|State\s+of\s+Strategic\s+Maturity|Who\s+Owns\s+the\s+Customer|W3|W2|W1)\b', ctx_text, re.IGNORECASE):
+                return "What are the key takeaways from the latest webinar?"
+            ep_match = re.search(r'\bEpisode\s+(\d+)\b', ctx_text, re.IGNORECASE)
+            if ep_match:
+                return f"What are the key takeaways from Episode {ep_match.group(1)}?"
+            return "What are the key takeaways?"
+        return f"Walk through {offer_text}"
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        intent_analyzer: Optional[IntentAnalyzer] = None,
+        kb_router: Optional[KBRouter] = None,
+        retriever: Optional[Retriever] = None,
+        context_assembler: Optional[ContextAssembler] = None,
+        response_generator: Optional[ResponseGenerator] = None,
+        validation_orchestrator: Optional[ResponseValidationOrchestrator] = None,
+        conversation_service: Optional[ConversationContextService] = None,
+        guest_session_service: Optional[GuestSessionService] = None,
+        user_memory_service: Optional[UserMemoryService] = None,
+        assessment_service: Optional[AssessmentService] = None
+    ):
+        """
+        Initialize the QA orchestrator with all required components.
+
+        Args:
+            session: Database session for retrieval and conversation services
+            intent_analyzer: Optional custom IntentAnalyzer
+            kb_router: Optional custom KBRouter
+            retriever: Optional custom Retriever
+            context_assembler: Optional custom ContextAssembler
+            response_generator: Optional custom ResponseGenerator
+            validation_orchestrator: Optional custom ResponseValidationOrchestrator
+            conversation_service: Optional custom ConversationContextService
+            assessment_service: Optional custom AssessmentService
+        """
+        self.session = session
+        
+        # Initialize or use provided components
+        self.intent_analyzer = intent_analyzer or IntentAnalyzer()
+        self.kb_router = kb_router or KBRouter()
+        
+        # Retriever requires embedding service
+        embedding_service = get_embedding_service()
+        self.retriever = retriever or Retriever(session, embedding_service)
+        
+        self.context_assembler = context_assembler or ContextAssembler()
+        self.response_generator = response_generator or ResponseGenerator()
+        self.validation_orchestrator = validation_orchestrator or ResponseValidationOrchestrator()
+        self.conversation_service = conversation_service or ConversationContextService(session)
+        self.guest_session_service = guest_session_service or GuestSessionService(session)
+        self.user_memory_service = user_memory_service or UserMemoryService(session)
+        self.fact_ledger_service = ConversationFactLedgerService(session)
+        self.rolling_summary_service = RollingSummaryService(session)
+        self.context_manager = ConversationContextManager(
+            session=session,
+            token_counter=get_token_counter(),
+            fact_ledger=self.fact_ledger_service,
+            rolling_summary=self.rolling_summary_service,
+            user_memory=self.user_memory_service,
+            conversation_service=self.conversation_service
+        )
+        self.assessment_service = assessment_service or AssessmentService()
+        self.lead_classifier = LeadIntentClassifier()
+
+        logger.info("ConversationQAOrchestrator initialized")
+
+    BOOKING_CONTEXT_PATTERN = re.compile(
+        r"\b(?:book|booking|schedule|scheduling|arrange|appointment|meeting|call|connect|speak|talk|meet|calendar|slot|availability)\b",
+        re.IGNORECASE,
+    )
+    ASSISTANT_BOOKING_PROMPT_PATTERN = re.compile(
+        r"\b(?:meeting|appointment|book(?:ing)?|schedule|scheduling|availability|time\s+slot|full\s+name|email\s+address|mobile\s+number)\b",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def _is_informational_query(cls, question: str) -> bool:
+        """Check if a message is an informational inquiry about past discussions, meetings, podcasts, or events."""
+        if not question:
+            return False
+        return bool(cls._INFORMATIONAL_INQUIRY_PATTERN.search(question))
+
+    @classmethod
+    def _is_mixed_booking_query(cls, question: str) -> bool:
+        """Check if a message combines an informational inquiry with an explicit booking request."""
+        if not question:
+            return False
+        return bool(cls._MIXED_BOOKING_PATTERN.search(question))
+
+    @classmethod
+    def _split_mixed_query(cls, question: str) -> Tuple[str, str]:
+        """
+        Split a mixed request into (informational_part, booking_part).
+        Example:
+            'Summarize my last conversation with Nav and schedule another meeting to discuss the next steps.'
+            -> ('Summarize my last conversation with Nav', 'schedule another meeting to discuss the next steps.')
+        """
+        if not question:
+            return ("", "")
+        m = cls._MIXED_BOOKING_PATTERN.search(question)
+        if not m:
+            return (question, "")
+        start, end = m.span()
+        if start > 0:
+            info_part = question[:start].strip().rstrip(",;.")
+            info_part = re.sub(r"\b(?:and|also|then|plus)\s*$", "", info_part, flags=re.IGNORECASE).strip().rstrip(",;.")
+            booking_part = question[start:].strip()
+            booking_part = re.sub(r"^(?:and|also|then|plus)\s+", "", booking_part, flags=re.IGNORECASE).strip()
+        else:
+            rest = question[end:].strip()
+            conj_match = re.search(r"\b(?:and|also|then|after\s+that)\b", rest, re.IGNORECASE)
+            if conj_match:
+                booking_part = question[:end + conj_match.start()].strip().rstrip(",;.")
+                info_part = rest[conj_match.end():].strip().lstrip(",;:").strip()
+            else:
+                booking_part = question[:end].strip()
+                info_part = rest
+        return (info_part, booking_part)
+
+    _AMBIGUOUS_PROCESS_RESUMPTION_PATTERN = re.compile(
+        r"^\s*(?:"
+        r"(?:can|could|may|shall|should)\s+(?:i|we)\s+(?:start|begin|resume|proceed|continue)(?:\s+now)?(?:\s+please)?|"
+        r"(?:let's|lets)\s+(?:start|begin|proceed|resume|continue)(?:\s+now)?(?:\s+please)?|"
+        r"(?:how|where)\s+(?:do|can)\s+(?:i|we)\s+(?:start|begin)|"
+        r"can\s+(?:i|we)\s+(?:start|begin|proceed|resume|continue)|"
+        r"should\s+(?:i|we)\s+(?:start|begin|proceed|resume|continue)|"
+        r"(?:start|begin|resume|proceed|continue)\s+now|"
+        r"^(?:start|begin)$"
+        r")[.?!]?\s*$",
+        re.IGNORECASE
+    )
+
+    @classmethod
+    def _is_ambiguous_process_resumption(cls, question: str) -> bool:
+        """Identify operational resumption/start phrases lacking explicit activity context."""
+        if not question or not question.strip():
+            return False
+        q_clean = question.strip()
+        q_lower = q_clean.lower()
+        explicit_activity_keywords = (
+            "assessment", "smaf", "dma7t", "nav", "thethi", "book", "booking",
+            "appointment", "meeting", "call with", "production", "manufacturing",
+            "roadmap", "strategy", "project", "audit", "evaluation"
+        )
+        if any(kw in q_lower for kw in explicit_activity_keywords):
+            return False
+        return bool(cls._AMBIGUOUS_PROCESS_RESUMPTION_PATTERN.search(q_clean))
+
+    @classmethod
+    def _detect_recent_context_activity(
+        cls,
+        conversation_context: Optional[Any],
+        conv_metadata: Optional[Dict[str, Any]] = None,
+    ) -> Optional[str]:
+        """Detect the candidate activity from recent conversation context.
+
+        Evaluates recent user and assistant turns in reverse chronological order:
+        - 'assessment': Strategic Maturity Assessment / SMAF framework / company evaluation
+        - 'manufacturing': manufacturing stoppage / restarting production
+        - None: no clear context (general)
+        """
+        if not conversation_context or not getattr(conversation_context, "recent_messages", None):
+            return None
+
+        messages = conversation_context.recent_messages[-6:]
+        for m in reversed(messages):
+            text = str(getattr(m, "content", "") if hasattr(m, "content") else m.get("content", "")).strip()
+            if not text:
+                continue
+            text_lower = text.lower()
+
+            if (
+                "nav.ac/dma7t" in text_lower
+                or "strategic maturity assessment" in text_lower
+                or re.search(r"\b(?:smaf|dma7t)\b", text_lower)
+                or re.search(r"\b(?:evaluat(?:e|ing|ion)|assess(?:ing|ment)?)\s+(?:our|the|a|company|business)?\s*(?:maturity|readiness|framework)\b", text_lower)
+                or re.search(r"\bcompany(?:'s)?\s+maturity\b", text_lower)
+            ):
+                return "assessment"
+
+            if (
+                re.search(r"\b(?:stopped\s+production|production\s+(?:had\s+to\s+stop|had\s+stopped|has\s+stopped|stopped)|halt(?:ed)?\s+production|restart(?:ing)?\s+production)\b", text_lower)
+                or re.search(r"\b(?:manufacturing|factory|plant)\b.*?\b(?:stop|halt|down|breakdown|stoppage|stopped)\b", text_lower)
+                or re.search(r"\b(?:stop|halt|down|breakdown|stoppage|stopped)\b.*?\b(?:manufacturing|production)\b", text_lower)
+                or re.search(r"\b(?:manufacturing|production)\b.*?\b(?:stop|halt|down|breakdown|stoppage|stopped)\b", text_lower)
+                or "stopped production" in text_lower
+            ):
+                return "manufacturing"
+
+        return None
+
+    @classmethod
+    def _generate_process_clarification_response(cls, activity_context: Optional[str]) -> Tuple[str, str]:
+        """Generate the appropriate natural clarification question.
+
+        Situation A (Assessment):
+          'Are you referring to starting the Strategic Maturity Assessment we discussed earlier?'
+        Situation B (Manufacturing):
+          'Are you asking whether you can restart production, as we discussed earlier, or are you referring to something else?'
+        Situation C (General / No clear context):
+          'Sure. What would you like to start? Are you referring to an assessment, a business activity, or something else?'
+        """
+        if activity_context == "assessment":
+            answer = "Are you referring to starting the Strategic Maturity Assessment we discussed earlier?"
+            workflow = "process_clarification_assessment"
+        elif activity_context == "manufacturing":
+            answer = "Are you asking whether you can restart production, as we discussed earlier, or are you referring to something else?"
+            workflow = "process_clarification_manufacturing"
+        else:
+            answer = "Sure. What would you like to start? Are you referring to an assessment, a business activity, or something else?"
+            workflow = "process_clarification_general"
+        return answer, workflow
+
+    @classmethod
+    def _resolve_clarification_response(
+        cls,
+        question: str,
+        candidate_activity: Optional[str]
+    ) -> Optional[Tuple[str, str, str]]:
+        """Resolve a follow-up answer when IVAN previously asked a process clarification.
+
+        Returns:
+            Tuple of (answer_text, workflow_name, intent_type_value) if resolved,
+            or None if the user changed topic / asked a new independent question.
+        """
+        if not question or not question.strip():
+            return None
+        q_clean = question.strip()
+        q_lower = q_clean.lower()
+
+        # Check for topic change (e.g. asking a new question about Scott Brinker, Nav, etc.)
+        is_topic_change = bool(
+            re.search(r"^(?:what|who|where|how|why|tell\s+me|summarize|explain)\b", q_lower)
+            and not re.search(r"\b(?:production|assessment|start|begin|restart)\b", q_lower)
+        ) or any(
+            kw in q_lower for kw in ("scott brinker", "scott berg", "podcast", "webinar", "episode", "veto protocol", "maturity code")
+        )
+        if is_topic_change:
+            return None
+
+        # Check for declination / negative response
+        is_negative = bool(
+            re.search(r"^\s*(?:no|nope|neither|none|nothing|something\s+else|not\s+really|no\s+thanks)[.?!]?\s*$", q_lower)
+            or "something else" in q_lower
+        )
+        if is_negative:
+            return (
+                "Understood. What would you like to explore or focus on?",
+                "clarification_declined",
+                IntentType.CONVERSATIONAL.value
+            )
+
+        # Affirmative patterns
+        is_affirmative = bool(re.search(r"^\s*(?:yes|yeah|yep|sure|correct|that's\s+right|exactly|yes\s+please|please)[.?!]?\s*$", q_lower))
+
+        # 1. Assessment resolution
+        is_assessment_mention = bool(re.search(r"\b(?:the\s+)?(?:strategic\s+maturity\s+)?assessment\b|\bsmaf\b|\bdma7t\b", q_lower))
+        if candidate_activity == "assessment" and (is_affirmative or is_assessment_mention):
+            answer = (
+                "You can complete the Strategic Maturity Assessment online at **https://nav.ac/dma7t**. "
+                "It evaluates your organization across 5 capability pillars (Technology & Infrastructure, Data & Analytics, "
+                "Customer Experience, Talent & Culture, and Leadership & Strategy) and 5 maturity stages to establish "
+                "an operational baseline and identify priority areas. A sample report is also available at https://nav.ac/dmars."
+            )
+            return (answer, "assessment_guidance", IntentType.FRAMEWORK.value)
+
+        # 2. Manufacturing resolution
+        is_manufacturing_mention = bool(re.search(r"\b(?:production|restart(?:ing)?\s+production|manufacturing|factory|plant)\b", q_lower))
+        if candidate_activity == "manufacturing" and (is_affirmative or is_manufacturing_mention):
+            answer = (
+                "Before restarting manufacturing production, it is critical to conduct a root-cause operational check:\n\n"
+                "1. Verify that the underlying operational or equipment failure has been fully diagnosed and resolved.\n"
+                "2. Perform a staged calibration and safety verification across all affected production lines.\n"
+                "3. Inspect upstream component inventory and downstream logistics capacity to prevent secondary bottlenecks.\n"
+                "4. Establish real-time telemetry monitoring for early defect or throughput anomaly detection.\n\n"
+                "What specific failure triggered the production stoppage initially?"
+            )
+            return (answer, "manufacturing_advisory_guidance", IntentType.DIAGNOSTIC.value)
+
+        # 3. Candidate activity was general / none:
+        if candidate_activity in (None, "general"):
+            if is_assessment_mention:
+                answer = (
+                    "You can complete the Strategic Maturity Assessment online at **https://nav.ac/dma7t**. "
+                    "It evaluates your organization across 5 capability pillars (Technology & Infrastructure, Data & Analytics, "
+                    "Customer Experience, Talent & Culture, and Leadership & Strategy) and 5 maturity stages to establish "
+                    "an operational baseline and identify priority areas. A sample report is also available at https://nav.ac/dmars."
+                )
+                return (answer, "assessment_guidance", IntentType.FRAMEWORK.value)
+            if is_manufacturing_mention:
+                answer = (
+                    "Before restarting manufacturing production, it is critical to conduct a root-cause operational check:\n\n"
+                    "1. Verify that the underlying operational or equipment failure has been fully diagnosed and resolved.\n"
+                    "2. Perform a staged calibration and safety verification across all affected production lines.\n"
+                    "3. Inspect upstream component inventory and downstream logistics capacity to prevent secondary bottlenecks.\n"
+                    "4. Establish real-time telemetry monitoring for early defect or throughput anomaly detection.\n\n"
+                    "What specific failure triggered the production stoppage initially?"
+                )
+                return (answer, "manufacturing_advisory_guidance", IntentType.DIAGNOSTIC.value)
+            if re.search(r"\b(?:appointment|booking|call\s+with\s+nav|meet\s+with\s+nav|speak\s+with\s+nav)\b", q_lower):
+                return (
+                    "Would you like me to help you book an appointment with Nav?",
+                    "appointment_confirmation_prompt",
+                    IntentType.APPOINTMENT_BOOKING.value
+                )
+
+        return None
+
+    @classmethod
+    def _is_appointment_escalation_eligible(
+        cls,
+        question: str,
+        conversation_context: Optional[Any] = None,
+        conv_metadata: Optional[Dict[str, Any]] = None,
+        intent_result: Optional[IntentResult] = None,
+    ) -> bool:
+        """
+        Strong Context-Aware Appointment Activation Gate.
+
+        IVAN is Nav's digital twin and primary advisory interface. Its first
+        responsibility is to understand questions, provide guidance, explore
+        business problems, and help the user through its existing knowledge
+        and advisory capabilities.
+
+        Appointment booking is a separate escalation path for situations where
+        the user wants or genuinely needs Nav's personal involvement.
+
+        A business problem, informational question, request for advice,
+        assessment access query, or ambiguous follow-up (such as 'Can I start now?')
+        must NEVER automatically trigger an appointment workflow or offer.
+        """
+        if not question or not question.strip():
+            return False
+
+        q_clean = question.strip()
+        q_lower = q_clean.lower()
+
+        # 1. Objections, declinations, cancellations, or privacy refusals must NEVER trigger appointment
+        if (
+            cls.CONFIRMATION_DECLINATION_PATTERN.search(q_lower)
+            or AppointmentBookingService.CANCEL_PATTERN.search(q_clean)
+            or AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(q_clean)
+            or IntentAnalyzer._USER_OBJECTION_PATTERN.search(q_clean)
+        ):
+            return False
+
+        # 2. Pure static contact info requests (email, phone, address, website) must NOT trigger booking
+        if AppointmentBookingService.EXPLICIT_CONTACT_REQUEST_PATTERN.search(q_clean):
+            return False
+
+        # 3. Assessment access requests (links, taking/filling assessment) must NOT trigger booking
+        if (
+            AppointmentBookingService.ASSESSMENT_ACCESS_PATTERN.search(q_clean)
+            or any(kw in q_lower for kw in (
+                "where can i complete the strategic maturity assessment",
+                "where can i take the assessment",
+                "where can i fill the",
+                "how do i assess my company's strategic maturity",
+                "assessment link",
+                "link to the assessment",
+                "link for the assessment",
+                "take the assessment",
+                "complete the assessment",
+            ))
+        ):
+            return False
+
+        # 4. Informational inquiries about past discussions, podcasts, webinars, or people
+        if cls._is_informational_query(q_clean) and not cls._is_mixed_booking_query(q_clean):
+            return False
+
+        # Capability questions about Nav are knowledge requests. The booking
+        # matcher also recognizes "can Nav help", so keep that broad phrase
+        # from being mistaken for a request for Nav's personal involvement.
+        is_capability_question = bool(re.search(
+            r"^\s*(?:(?:how\s+(?:exactly\s+)?)?(?:can|could|would)\s+)"
+            r"(?:the\s+)?nav\b[^?]*\b(?:help|support|advise|guide|evaluate|review)\b[^?]*\?\s*$",
+            q_lower,
+        ))
+        explicitly_personal = bool(re.search(r"\b(?:personally|directly)\b", q_lower))
+        explicitly_booking = bool(
+            cls.EXPLICIT_CONSENT_BOOKING_PATTERN.search(q_clean)
+            or AppointmentBookingService.BOOKING_INTENT_PATTERN.search(q_clean)
+        )
+        if is_capability_question and not explicitly_personal and not explicitly_booking:
+            return False
+
+        # 5. General inquiries about what Nav thinks, recommends, or his background/credentials
+        if (
+            re.search(
+                r"\b(?:"
+                r"what\s+(?:would|does)\s+nav\s+(?:recommend|think|say|suggest)|"
+                r"nav(?:'s)?\s+(?:recommendation|opinion|view|perspective|advice|frameworks?)|"
+                r"what\s+would\s+he\s+recommend|"
+                r"what\s+does\s+he\s+think"
+                r")\b",
+                q_lower
+            )
+            and not re.search(r"\b(?:book|schedule|meet|talk|speak|connect|appointment|call\s+with)\b", q_lower)
+        ):
+            return False
+
+        # 6. Operational process start, continuation, or resumption queries
+        # (e.g., 'Can I start now?', 'Can we begin?', 'Let's start', 'Can I resume?', 'Can I proceed?')
+        # Ambiguous resumption phrases must never trigger an appointment escalation
+        if cls._is_ambiguous_process_resumption(q_clean):
+            return False
+
+        # 7. Describing business problems, organizational challenges, or requesting advice
+        # (e.g., 'Our manufacturing business has stopped production...',
+        # 'Our company is investing heavily in AI but not seeing business results. What should we improve?',
+        # 'I would like to discuss our problems.')
+        if (
+            re.search(
+                r"\b(?:"
+                r"our\s+(?:company|business|team|plant|factory|organization)\s+is\s+investing|"
+                r"stopped\s+production|"
+                r"production\s+had\s+to\s+stop|"
+                r"operational\s+problems?|"
+                r"not\s+seeing\s+(?:business\s+)?results|"
+                r"what\s+should\s+we\s+(?:improve|do)|"
+                r"i\s+would\s+like\s+to\s+discuss\s+our\s+problems?"
+                r")\b",
+                q_lower
+            )
+            and not re.search(r"\b(?:with\s+nav|with\s+him|talk\s+to\s+nav|speak\s+with\s+nav|call\s+with\s+nav)\b", q_lower)
+        ):
+            return False
+
+        # 8. Conversational context check:
+        # If the active discussion concerns a business problem (e.g. manufacturing stoppage, AI ROI),
+        # or an assessment, and the user's latest message is a contextual follow-up without explicitly naming Nav,
+        # it must remain in the advisory flow!
+        if conversation_context and getattr(conversation_context, "recent_messages", None):
+            recent_texts = [
+                str(getattr(m, "content", "") if hasattr(m, "content") else m.get("content", ""))
+                for m in conversation_context.recent_messages[-4:]
+            ]
+            context_combined = " ".join(recent_texts).lower()
+            is_active_business_context = any(
+                kw in context_combined
+                for kw in (
+                    "manufacturing", "production", "stopped production", "factory",
+                    "operational problem", "investing heavily in ai", "not seeing business results",
+                    "customer retention", "cx", "pipeline", "assessment", "smaf"
+                )
+            )
+            if is_active_business_context:
+                has_nav_or_booking = bool(
+                    re.search(r"\b(?:nav|thethi|appointment|calendar|book|schedule)\b", q_lower)
+                )
+                if not has_nav_or_booking:
+                    return False
+
+        # 9. Positive Qualification:
+        # User must express a genuine desire or need for Nav's direct personal involvement.
+        # A. Explicit request to connect with Nav
+        is_explicit = bool(cls.EXPLICIT_CONSENT_BOOKING_PATTERN.search(q_clean)) or bool(
+            AppointmentBookingService.BOOKING_INTENT_PATTERN.search(q_clean)
+        )
+        # B. Clear need for Nav's personal involvement
+        is_implicit_talk_nav = bool(AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(q_clean))
+
+        # C. Validated LLM intent classification. The intent analyzer already
+        # ran for this turn; when it positively classified the message as an
+        # appointment booking, it satisfies the qualification regardless of
+        # synonym coverage in the regexes (e.g. "communicate directly with
+        # Nav"). It can only strengthen the positive decision — every veto
+        # above still takes precedence, and informational turns are excluded
+        # by check 4 before reaching this point.
+        if (
+            settings.APPOINTMENT_ROUTING_LLM_FALLBACK
+            and intent_result is not None
+            and intent_result.intent_type == IntentType.APPOINTMENT_BOOKING
+        ):
+            if not (is_explicit or is_implicit_talk_nav):
+                logger.info(
+                    "Appointment escalation qualified by LLM intent classification "
+                    "(deterministic qualification did not match)"
+                )
+            return True
+
+        return is_explicit or is_implicit_talk_nav
+
+    @classmethod
+    def _resolve_non_appointment_contextual_intent(
+        cls,
+        question: str,
+        conversation_context: Optional[Any],
+    ) -> Tuple[IntentType, bool]:
+        """Resolve a non-appointment contextual intent when appointment escalation is ineligible."""
+        q_lower = question.lower()
+        if cls._is_informational_query(question) or any(
+            kw in q_lower for kw in ("podcast", "webinar", "episode", "interview", "video", "scott brinker", "scott berg")
+        ):
+            return (IntentType.INFORMATIONAL, True)
+        if any(kw in q_lower for kw in ("assessment", "smaf", "strategic maturity", "maturity code", "maturity score")):
+            return (IntentType.INFORMATIONAL, True)
+        if any(kw in q_lower for kw in ("what would nav recommend", "nav's recommendation", "what does nav think")):
+            return (IntentType.PERSONA, True)
+        if any(kw in q_lower for kw in ("improve", "stop", "stoppage", "production", "manufactur", "fail", "problem", "challenge")):
+            return (IntentType.DIAGNOSTIC, False)
+        if conversation_context and getattr(conversation_context, "recent_messages", None):
+            ctx_text = " ".join(
+                str(getattr(m, "content", "") if hasattr(m, "content") else m.get("content", ""))
+                for m in conversation_context.recent_messages[-3:]
+            ).lower()
+            if any(kw in ctx_text for kw in ("manufactur", "production", "factory", "plant", "stoppage")):
+                return (IntentType.DIAGNOSTIC, False)
+            if any(kw in ctx_text for kw in ("assessment", "smaf")):
+                return (IntentType.INFORMATIONAL, True)
+        return (IntentType.CONVERSATIONAL, False)
+
+    @classmethod
+    def _is_booking_consent(
+        cls,
+        question: str,
+        recent_assistant_texts: list,
+        is_assessment_access: bool,
+    ) -> bool:
+        """Explicit consent to book, without misreading a bare 'I changed my mind'.
+
+        A message that only matches the weak 'I changed my mind' alternative counts as
+        booking consent only when the conversation is actually about booking: the message
+        itself has booking words, or the last assistant turn was a booking prompt.
+        Anything unclear falls through to intent analysis instead of the booking shortcut.
+        """
+        if is_assessment_access or not question:
+            return False
+        # Action-Execution Safety Gate: Pure informational queries must never be treated as booking consent
+        if cls._is_informational_query(question) and not cls._is_mixed_booking_query(question):
+            return False
+        match = cls.EXPLICIT_CONSENT_BOOKING_PATTERN.search(question)
+        if not match:
+            return False
+        is_weak = bool(re.fullmatch(r"(?:i|we)\s+changed\s+my\s+mind", match.group(0).strip(), re.IGNORECASE))
+        if not is_weak:
+            return True
+        if cls.BOOKING_CONTEXT_PATTERN.search(question):
+            return True
+        last_assistant = recent_assistant_texts[-1] if recent_assistant_texts else ""
+        return bool(cls.ASSISTANT_BOOKING_PROMPT_PATTERN.search(last_assistant or ""))
+
+    async def _resume_after_email_verified(
+        self,
+        booking: AppointmentModel,
+        conversation_id: str,
+        metadata: dict,
+    ) -> Tuple[str, dict]:
+        """Resume appointment intake only after persisted OTP verification."""
+        metadata["email_verification_pending"] = None
+        metadata["booking_confirmation_state"] = None
+        metadata["pending_appointment_offer"] = None
+        reply, appointment_metadata = await AppointmentBookingService(
+            self.session
+        ).continue_after_verification(
+            booking.id,
+            uuid.UUID(str(conversation_id)),
+        )
+        missing = appointment_metadata.get("missing_fields") or []
+        if missing:
+            metadata["awaiting_booking_slot"] = missing[0]
+        elif appointment_metadata.get("state") == "slots_shown":
+            metadata["awaiting_booking_slot"] = "slot_selection"
+        elif appointment_metadata.get("state") == "awaiting_call_pref":
+            metadata["awaiting_booking_slot"] = "call_preference"
+        else:
+            metadata["awaiting_booking_slot"] = None
+        return reply, appointment_metadata
+
+    async def _begin_chat_email_verification(
+        self,
+        booking: AppointmentModel,
+        request: QARequest,
+        conversation_context,
+        guest_session: GuestSession,
+        conv_metadata: dict,
+        pipeline_metadata: QAPipelineMetadata,
+    ) -> QAResponse:
+        """Send or reuse the exact appointment's OTP after an authorization block."""
+        service = EmailOTPService(self.session)
+        row = None
+        try:
+            row = await service.get_verification_for_appointment(
+                guest_session.session_id, booking.id, booking.email
+            )
+        except EmailOTPError:
+            pass
+
+        metadata = dict(conv_metadata)
+        metadata["booking_confirmation_state"] = None
+        metadata["pending_appointment_offer"] = None
+        metadata["awaiting_booking_slot"] = "email_verification"
+
+        appointment_metadata = None
+        if row is not None and row.verified_at is not None:
+            reply, appointment_metadata = await self._resume_after_email_verified(
+                booking, conversation_context.conversation_id, metadata
+            )
+            state = appointment_metadata.get("state", "email_verified")
+        else:
+            now = datetime.now(timezone.utc)
+            if row is None or row.expires_at <= now:
+                try:
+                    await service.send_for_appointment(
+                        guest_session.session_id, booking.id, booking.email, resend=row is not None
+                    )
+                except EmailOTPError as exc:
+                    reply = self._chat_otp_error_message(exc.code)
+                    metadata["email_verification_pending"] = None
+                    state = "email_verification_delivery_failed"
+                else:
+                    reply = (
+                        f"The email provider accepted a request for a 6-digit code to {booking.email}, but delivery isn't confirmed. If it arrives, enter it here, "
+                        "or send a different email address if that one is wrong."
+                    )
+                    metadata["email_verification_pending"] = True
+                    state = "email_verification_pending"
+            else:
+                reply = (
+                    f"A verification request for {booking.email} is already active; delivery isn't confirmed. If the code arrives, enter it here, "
+                    "or send a different email address if that one is wrong."
+                )
+                metadata["email_verification_pending"] = True
+                state = "email_verification_pending"
+
+        return await self._persist_chat_otp_reply(
+            conversation_context.conversation_id,
+            request.question,
+            reply,
+            conversation_context,
+            metadata,
+            pipeline_metadata,
+            state,
+            booking_id=booking.id,
+            appointment_metadata=appointment_metadata,
+        )
+
+    async def _handle_chat_email_otp(
+        self,
+        request: QARequest,
+        conversation_context,
+        guest_session: GuestSession,
+        pipeline_metadata: QAPipelineMetadata,
+    ) -> Optional[QAResponse]:
+        """Handle chat OTP actions only against an exact, session-owned appointment record."""
+        question = request.question or ""
+        raw_code_match = self.CHAT_OTP_PATTERN.fullmatch(question)
+        text_code_match = self.CHAT_OTP_TEXT_PATTERN.search(question)
+        code = raw_code_match.group(1) if raw_code_match else (text_code_match.group(1) if text_code_match else None)
+        explicit_otp_intent = bool(self.CHAT_OTP_INTENT_PATTERN.search(question))
+        resend_requested = bool(self.CHAT_OTP_RESEND_PATTERN.search(question))
+        metadata = dict(getattr(conversation_context, "metadata", None) or {})
+        latest_message = (getattr(conversation_context, "recent_messages", None) or [None])[-1]
+        latest_role = getattr(latest_message, "role", None)
+        latest_role = getattr(latest_role, "value", latest_role)
+        latest_content = (getattr(latest_message, "content", "") or "").strip()
+        expired_confirmation_context = (
+            latest_role == MessageRole.ASSISTANT.value
+            and latest_content == self.CHAT_OTP_EXPIRED_RESEND_CONFIRMATION
+        )
+        contextual_resend = bool(
+            expired_confirmation_context
+            and (
+                self.CHAT_OTP_RESEND_AFFIRMATIVE_PATTERN.fullmatch(question.strip())
+                or self.CHAT_OTP_RESEND_NEGATIVE_PATTERN.fullmatch(question.strip())
+            )
+        )
+        availability_ack_while_verifying = bool(
+            metadata.get("email_verification_pending")
+            and AppointmentBookingService.is_availability_confirmation_message(question)
+        )
+        if (
+            code is None
+            and not explicit_otp_intent
+            and not resend_requested
+            and not availability_ack_while_verifying
+            and not contextual_resend
+        ):
+            return None
+
+        conversation_id = getattr(conversation_context, "conversation_id", None)
+        booking = None
+        if conversation_id:
+            try:
+                result = await self.session.execute(
+                    select(AppointmentModel)
+                    .where(
+                        AppointmentModel.conversation_id == uuid.UUID(str(conversation_id)),
+                        AppointmentModel.status == BookingStatus.PENDING.value,
+                    )
+                    .order_by(AppointmentModel.created_at.desc())
+                )
+                booking = result.scalars().first()
+            except (ValueError, TypeError, AttributeError):
+                booking = None
+
+        verification = None
+        if booking is not None and booking.email:
+            try:
+                verification = await EmailOTPService(self.session).get_verification_for_appointment(
+                    guest_session.session_id, booking.id, booking.email
+                )
+            except EmailOTPError:
+                # Binding failures are intentionally treated as missing state.
+                verification = None
+
+        is_pending_verification = bool(verification and verification.verified_at is None)
+        if contextual_resend:
+            now = datetime.now(timezone.utc)
+            expires_at = verification.expires_at if verification is not None else None
+            if (
+                not metadata.get("email_verification_pending")
+                or booking is None
+                or verification is None
+                or verification.verified_at is not None
+                or expires_at is None
+                or expires_at > now
+            ):
+                # A short affirmative/negative is meaningful only for the exact
+                # persisted expiry prompt and its still-bound, expired OTP.
+                return None
+            if self.CHAT_OTP_RESEND_NEGATIVE_PATTERN.fullmatch(question.strip()):
+                reply = "Okay, I won't send a new code. You can ask for one later if you change your mind."
+                return await self._persist_chat_otp_reply(
+                    conversation_id, "[email verification resend declined]", reply,
+                    conversation_context, metadata, pipeline_metadata, "email_verification_pending",
+                    booking_id=booking.id,
+                )
+            try:
+                await EmailOTPService(self.session).send_for_appointment(
+                    guest_session.session_id, booking.id, booking.email, resend=True
+                )
+            except EmailOTPError as exc:
+                reply = self._chat_otp_error_message(exc.code)
+            else:
+                reply = (
+                    f"The email provider accepted a request for a new 6-digit code to {booking.email}, but delivery isn't confirmed. If it arrives, enter it here, "
+                    "or send a different email address if that one is wrong."
+                )
+                metadata["email_verification_pending"] = True
+            return await self._persist_chat_otp_reply(
+                conversation_id, "[email verification resend confirmed]", reply,
+                conversation_context, metadata, pipeline_metadata, "email_verification_pending",
+                booking_id=booking.id,
+            )
+        # Older conversation metadata may still say verification is pending
+        # after the persisted OTP record has been verified. In that case an
+        # availability acknowledgment belongs to the booking workflow.
+        if availability_ack_while_verifying and verification is not None and verification.verified_at is not None:
+            return None
+
+        appointment_metadata = None
+        if not is_pending_verification:
+            # An explicit OTP/resend command with no bound record is handled safely.
+            # A bare six-digit message remains ordinary chat unless persisted state
+            # confirms that this appointment is waiting for a code.
+            stale_pending_marker = bool(metadata.get("email_verification_pending"))
+            if code is not None and not explicit_otp_intent and not resend_requested and not stale_pending_marker:
+                return None
+
+            if verification is not None and verification.verified_at is not None and booking is not None:
+                reply, appointment_metadata = await self._resume_after_email_verified(
+                    booking, conversation_id, metadata
+                )
+                state = appointment_metadata.get("state", "email_verified")
+            elif resend_requested and booking is not None and booking.email:
+                try:
+                    await EmailOTPService(self.session).send_for_appointment(
+                        guest_session.session_id, booking.id, booking.email, resend=True
+                    )
+                except EmailOTPError as exc:
+                    reply = self._chat_otp_error_message(exc.code)
+                else:
+                    reply = (
+                        f"The email provider accepted a request for a new 6-digit code to {booking.email}, but delivery isn't confirmed. If it arrives, enter it here, "
+                        "or send a different email address if that one is wrong."
+                    )
+                    metadata["email_verification_pending"] = True
+                state = "email_verification_pending"
+            else:
+                reply = (
+                    "I couldn't match that code to a pending email verification for this appointment. "
+                    "Please restart verification from your active appointment, or ask me to resend its code."
+                )
+                state = "email_verification_unavailable"
+            return await self._persist_chat_otp_reply(
+                conversation_id, "[email verification action redacted]", reply,
+                conversation_context, metadata, pipeline_metadata, state,
+                booking_id=booking.id if booking is not None else None,
+                appointment_metadata=appointment_metadata,
+            )
+
+        if code is None and not resend_requested:
+            reply = (
+                f"Please enter the 6-digit code requested for {booking.email} if it arrived, or send a different "
+                "email address if that one is wrong. You can also ask me to resend the code."
+            )
+            return await self._persist_chat_otp_reply(
+                conversation_id, "[email verification reminder]", reply,
+                conversation_context, metadata, pipeline_metadata, "email_verification_pending",
+                booking_id=booking.id,
+            )
+
+        if resend_requested:
+            try:
+                await EmailOTPService(self.session).send_for_appointment(
+                    guest_session.session_id, booking.id, booking.email, resend=True
+                )
+            except EmailOTPError as exc:
+                reply = self._chat_otp_error_message(exc.code)
+            else:
+                reply = (
+                    f"The email provider accepted a request for a new 6-digit code to {booking.email}, but delivery isn't confirmed. If it arrives, enter it here, "
+                    "or send a different email address if that one is wrong."
+                )
+                metadata["email_verification_pending"] = True
+            return await self._persist_chat_otp_reply(
+                conversation_id, "[email verification resend requested]", reply,
+                conversation_context, metadata, pipeline_metadata, "email_verification_pending",
+                booking_id=booking.id,
+            )
+
+        if code is None:
+            reply = (
+                f"Please enter the 6-digit code requested for {booking.email} if it arrived, or send a different "
+                "email address if that one is wrong. You can also ask me to resend the code."
+            )
+            return await self._persist_chat_otp_reply(
+                conversation_id, "[email verification prompt]", reply,
+                conversation_context, metadata, pipeline_metadata, "email_verification_pending",
+                booking_id=booking.id,
+            )
+
+        try:
+            await EmailOTPService(self.session).verify_for_appointment(
+                guest_session.session_id, booking.id, booking.email, code
+            )
+        except EmailOTPError as exc:
+            reply = self._chat_otp_error_message(exc.code)
+            metadata["email_verification_pending"] = True
+            return await self._persist_chat_otp_reply(
+                conversation_id, "[email verification code submitted]", reply,
+                conversation_context, metadata, pipeline_metadata, "email_verification_pending",
+                booking_id=booking.id,
+            )
+
+        # Verification is persisted for the exact booking/session/email.
+        # Resume the next field, or show slots once all fields are complete.
+        reply, appointment_metadata = await self._resume_after_email_verified(
+            booking, conversation_id, metadata
+        )
+        return await self._persist_chat_otp_reply(
+            conversation_id, "[email verification code submitted]", reply,
+            conversation_context, metadata, pipeline_metadata,
+            appointment_metadata.get("state", "email_verified"),
+            booking_id=booking.id,
+            appointment_metadata=appointment_metadata,
+        )
+
+    @staticmethod
+    def _chat_otp_error_message(code: str) -> str:
+        if code == "code_invalid":
+            return "That verification code is incorrect. Please check the email and try again."
+        if code == "code_expired":
+            return ConversationQAOrchestrator.CHAT_OTP_EXPIRED_RESEND_CONFIRMATION
+        if code == "attempts_exceeded":
+            return "Too many incorrect attempts were made. Please ask me to resend a verification code."
+        if code == "resend_cooldown":
+            return "Please wait before requesting another verification code. You can try the code already sent to your email."
+        if code == "email_unavailable":
+            return "I couldn't send the verification email right now. Please try asking me to resend the code later."
+        return "I couldn't complete email verification for this appointment. Please restart verification or ask me to resend the code."
+
+    @staticmethod
+    def _is_email_verification_gate_result(answer: str, appointment_metadata: dict) -> bool:
+        """Recognize the typed gate and its legacy public response defensively.
+
+        Older booking-service paths may return the gate text under a generic
+        invalid-request state. This fallback routes that exact authorization
+        response to OTP delivery; it never treats chat metadata as verification.
+        """
+        return (
+            appointment_metadata.get("state") == "email_verification_required"
+            or (answer or "").strip() == EMAIL_VERIFICATION_REQUIRED_MESSAGE
+        )
+
+    async def _resolve_pending_booking_for_email_verification(
+        self,
+        appointment_metadata: dict,
+        conversation_id: str,
+        fallback_booking: Optional[AppointmentModel] = None,
+    ) -> Optional[AppointmentModel]:
+        """Reload the exact pending appointment for the current conversation."""
+        try:
+            conversation_uuid = uuid.UUID(str(conversation_id))
+        except (TypeError, ValueError, AttributeError):
+            return None
+
+        raw_booking_id = appointment_metadata.get("booking_id")
+        try:
+            metadata_booking_id = uuid.UUID(str(raw_booking_id)) if raw_booking_id else None
+        except (TypeError, ValueError, AttributeError):
+            metadata_booking_id = None
+
+        candidate_ids = []
+        if metadata_booking_id is not None:
+            candidate_ids.append(metadata_booking_id)
+        if fallback_booking is not None:
+            try:
+                fallback_id = uuid.UUID(str(fallback_booking.id))
+                fallback_conversation_id = uuid.UUID(str(fallback_booking.conversation_id))
+            except (TypeError, ValueError, AttributeError):
+                fallback_id = fallback_conversation_id = None
+            fallback_status = getattr(fallback_booking.status, "value", fallback_booking.status)
+            if (
+                fallback_id is not None
+                and fallback_conversation_id == conversation_uuid
+                and fallback_status == BookingStatus.PENDING.value
+                and (metadata_booking_id is None or fallback_id == metadata_booking_id)
+            ):
+                candidate_ids.append(fallback_id)
+
+        # De-duplicate while preserving the metadata ID as the preferred source.
+        candidate_ids = list(dict.fromkeys(candidate_ids))
+        for booking_id in candidate_ids:
+            result = await self.session.execute(
+                select(AppointmentModel).where(
+                    AppointmentModel.id == booking_id,
+                    AppointmentModel.conversation_id == conversation_uuid,
+                    AppointmentModel.status == BookingStatus.PENDING.value,
+                ).with_for_update()
+            )
+            booking = result.scalars().first()
+            if (
+                booking is not None
+                and booking.id == booking_id
+                and booking.conversation_id == conversation_uuid
+                and getattr(booking.status, "value", booking.status) == BookingStatus.PENDING.value
+            ):
+                return booking
+        return None
+
+    async def _begin_chat_email_verification_for_gate(
+        self,
+        appointment_metadata: dict,
+        request: QARequest,
+        conversation_context,
+        guest_session: GuestSession,
+        conv_metadata: dict,
+        pipeline_metadata: QAPipelineMetadata,
+        fallback_booking: Optional[AppointmentModel] = None,
+    ) -> QAResponse:
+        booking = await self._resolve_pending_booking_for_email_verification(
+            appointment_metadata,
+            conversation_context.conversation_id,
+            fallback_booking,
+        )
+        if booking is not None:
+            return await self._begin_chat_email_verification(
+                booking,
+                request,
+                conversation_context,
+                guest_session,
+                conv_metadata,
+                pipeline_metadata,
+            )
+
+        return await self._persist_chat_otp_reply(
+            conversation_context.conversation_id,
+            request.question,
+            "I couldn't locate the active appointment to start email verification. Please restart the appointment process.",
+            conversation_context,
+            conv_metadata,
+            pipeline_metadata,
+            "email_verification_unavailable",
+        )
+
+    async def _gate_response_if_needed(
+        self,
+        answer: str,
+        appointment_metadata: dict,
+        request: QARequest,
+        conversation_context,
+        guest_session: GuestSession,
+        conv_metadata: dict,
+        pipeline_metadata: QAPipelineMetadata,
+        request_id: str,
+        fallback_booking: Optional[AppointmentModel],
+    ) -> Optional[QAResponse]:
+        """Convert the service's email authorization gate into the chat OTP flow."""
+        if not self._is_email_verification_gate_result(answer, appointment_metadata):
+            return None
+        response = await self._begin_chat_email_verification_for_gate(
+            appointment_metadata,
+            request,
+            conversation_context,
+            guest_session,
+            conv_metadata,
+            pipeline_metadata,
+            fallback_booking=fallback_booking,
+        )
+        response.request_id = request_id
+        return response
+
+    async def _persist_chat_otp_reply(
+        self,
+        conversation_id: Optional[str],
+        safe_user_message: str,
+        reply: str,
+        conversation_context,
+        metadata: dict,
+        pipeline_metadata: QAPipelineMetadata,
+        booking_state: str,
+        booking_id: Optional[uuid.UUID] = None,
+        appointment_metadata: Optional[dict] = None,
+    ) -> QAResponse:
+        pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
+        pipeline_metadata.routing_decision = {"workflow": "chat_email_otp", "deterministic": True}
+        pipeline_metadata.evidence_count = 0
+        appointment_response = dict(appointment_metadata or {})
+        appointment_response.setdefault("state", booking_state)
+        if booking_id is not None:
+            appointment_response.setdefault("booking_id", str(booking_id))
+        response = QAResponse(
+            answer=reply,
+            status=QAStatus.SUCCESS,
+            conversation_id=conversation_id,
+            session_id=getattr(conversation_context, "session_id", None),
+            metadata={
+                "pipeline_metadata": pipeline_metadata.model_dump(),
+                "appointment_booking": appointment_response,
+            },
+        )
+        if conversation_id:
+            persisted_metadata = dict(metadata)
+            # Conversation metadata updates are merge-based; an omitted key is
+            # preserved. Use the service's explicit deletion sentinel so a
+            # completed OTP cannot keep intercepting availability confirmations.
+            if "email_verification_pending" not in persisted_metadata:
+                persisted_metadata["email_verification_pending"] = None
+            await self._persist_conversation(
+                conversation_id, safe_user_message, reply, metadata=persisted_metadata
+            )
+        return response
+
+
+    @staticmethod
+    def _format_stream_response(qa_response: QAResponse) -> List[Dict[str, Any]]:
+        """Format a QAResponse into streaming token and completion events."""
+        status_val = qa_response.status.value if hasattr(qa_response.status, "value") else qa_response.status
+        return [
+            {"type": "token", "token": qa_response.answer},
+            {
+                "type": "done",
+                "answer": qa_response.answer,
+                "status": status_val,
+                "conversation_id": qa_response.conversation_id,
+                "session_id": qa_response.session_id,
+                "request_id": qa_response.request_id,
+                "metadata": qa_response.metadata,
+            },
+        ]
+
+    async def _evaluate_booking_state(
+        self,
+        request: QARequest,
+        conversation_context: Any,
+        guest_session: GuestSession,
+        conv_metadata: dict,
+        pipeline_metadata: QAPipelineMetadata,
+        request_id: str,
+        user_memory: Optional[dict] = None,
+        intent_result: Optional[IntentResult] = None,
+        active_booking: Optional[AppointmentModel] = None,
+        existing_booking: Optional[AppointmentModel] = None,
+        is_early_objection: bool = False,
+        is_previously_declined: bool = False,
+        is_assessment_access: bool = False,
+        is_explicit_consent: bool = False,
+        is_renewed_intent: bool = False,
+    ) -> Tuple[Optional[QAResponse], Optional[AppointmentModel]]:
+        """Evaluate pending booking confirmation, privacy refusal, cancellation, or offer follow-up."""
+        conversation_id = conversation_context.conversation_id if conversation_context else None
+        if is_previously_declined and not is_explicit_consent:
+            conv_metadata["booking_confirmation_state"] = None
+            conv_metadata["pending_appointment_offer"] = None
+            conv_metadata["awaiting_booking_slot"] = None
+            is_pending_confirmation = False
+        else:
+            pending_offer = conv_metadata.get("pending_appointment_offer")
+            is_pending_availability_confirmation = (
+                conv_metadata.get("booking_confirmation_state") == "PENDING_AVAILABILITY_CONFIRMATION"
+                and conv_metadata.get("awaiting_booking_slot") == "availability_confirmation"
+                and isinstance(pending_offer, dict)
+                and pending_offer.get("purpose") == "availability_confirmation"
+            )
+            is_pending_confirmation = (
+                conv_metadata.get("booking_confirmation_state") == "PENDING_BOOKING_CONFIRMATION"
+                or is_pending_availability_confirmation
+            )
+
+        if is_pending_confirmation:
+            if is_early_objection:
+                # Dissatisfaction takes priority over booking confirmation
+                self._reset_booking_state(conv_metadata, LeadIntentState.NOT_INTERESTED)
+                conv_metadata["objection_active"] = True
+                if active_booking is not None:
+                    active_booking.status = BookingStatus.CANCELLED.value
+                    active_booking.state = BookingWorkflowState.CANCELLED.value
+                    await self.session.commit()
+                    active_booking = None
+            else:
+                q_clean = request.question.strip().lower()
+                has_inquiry = bool(
+                    AppointmentBookingService.INQUIRY_QUESTION_PATTERN.search(request.question)
+                    or "?" in request.question
+                )
+                curr_field = (
+                    AppointmentBookingService._missing_fields(existing_booking)[0]
+                    if (existing_booking and existing_booking.status != BookingStatus.CONFIRMED.value)
+                    else None
+                )
+                booking_resp_cat = AppointmentBookingService.classify_booking_response(
+                    request.question, curr_field
+                )
+                is_privacy_refusal = (
+                    bool(AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question))
+                    or booking_resp_cat == BookingResponseCategory.PRIVACY_REFUSAL
+                )
+                is_cancel_or_mind_change = (
+                    bool(AppointmentBookingService.CANCEL_PATTERN.search(request.question))
+                    and not is_assessment_access
+                    and not self._is_deferred_confirmation(q_clean)
+                )
+                is_declination = (
+                    (
+                        is_privacy_refusal
+                        or is_cancel_or_mind_change
+                        or bool(self.CONFIRMATION_DECLINATION_PATTERN.search(q_clean))
+                    )
+                    and not is_assessment_access
+                    and not self._is_deferred_confirmation(q_clean)
+                )
+                is_ambiguous = self._is_deferred_confirmation(q_clean) and not is_declination
+                is_affirmative = (
+                    self._is_affirmative_confirmation(q_clean)
+                    and not has_inquiry
+                    and not is_privacy_refusal
+                    and not is_cancel_or_mind_change
+                )
+                recent_msgs = getattr(conversation_context, "recent_messages", None) if conversation_context else None
+                _pending_offer = conv_metadata.get("pending_appointment_offer")
+                _pending_topic = _pending_offer.get("topic") if isinstance(_pending_offer, dict) else ""
+                is_offer_clarification = self._is_offer_clarification(q_clean, _pending_offer)
+                is_availability_confirmation_pending = (
+                    conv_metadata.get("booking_confirmation_state") == "PENDING_AVAILABILITY_CONFIRMATION"
+                    and conv_metadata.get("awaiting_booking_slot") == "availability_confirmation"
+                    and isinstance(_pending_offer, dict)
+                    and _pending_offer.get("purpose") == "availability_confirmation"
+                )
+                is_topic_response = bool(
+                    _pending_offer
+                    and not is_availability_confirmation_pending
+                    and not has_inquiry
+                    and not is_privacy_refusal
+                    and not is_cancel_or_mind_change
+                    and not is_declination
+                    and not AppointmentBookingService.is_pure_contact_request(request.question)
+                    and not re.search(r"^\s*(?:can\s+i\s+start|start\s+now|let\'?s\s+start|can\s+we\s+start)\b", q_clean, re.IGNORECASE)
+                    and not re.search(r"\b(?:what\s+(?:would|does)\s+nav\s+(?:recommend|advise|think)|strategic\s+maturity|assessment|smaf)\b", q_clean, re.IGNORECASE)
+                    and (
+                        AppointmentBookingService.extract_issue_from_user_message(request.question)
+                        or (
+                            not (_pending_topic and not AppointmentBookingService.is_pure_contact_request(_pending_topic))
+                            and len(q_clean.split()) >= 3
+                            and not TaskExecutionPolicy.is_task_execution_request(request.question, recent_msgs)
+                            and not re.search(r"\b(?:production|stopped\s+production|manufacturing|operational\s+problem|what\s+should\s+we\s+do)\b", q_clean, re.IGNORECASE)
+                        )
+                    )
+                )
+                is_booking_reason_response = bool(
+                    _pending_offer
+                    and not is_availability_confirmation_pending
+                    and AppointmentBookingService.extract_issue_from_user_message(
+                        request.question
+                    )
+                    and not TaskExecutionPolicy.is_task_execution_request(
+                        request.question
+                    )
+                )
+                task_execution_blocks_booking = (
+                    TaskExecutionPolicy.is_task_execution_request(
+                        request.question, recent_msgs
+                    )
+                    and not is_booking_reason_response
+                )
+                is_confirmation = (
+                    (is_explicit_consent or is_affirmative or is_renewed_intent or is_topic_response)
+                    and not task_execution_blocks_booking
+                )
+
+                if is_privacy_refusal:
+                    conv_metadata["appointment_offer_response"] = "declined"
+                    pending_offer = conv_metadata.pop("pending_appointment_offer", None)
+                    self._reset_booking_state(conv_metadata)
+                    topic = pending_offer.get("topic") if isinstance(pending_offer, dict) else ""
+                    if not topic:
+                        topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory) or ""
+                    if topic:
+                        topic = self._compose_grounded_meeting_purpose(
+                            topic, conversation_context, conv_metadata, user_memory
+                        )
+                        conv_metadata["normalized_meeting_reason"] = topic
+                    conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
+                    conv_metadata["contact_info_provided"] = True
+                    if active_booking is not None:
+                        active_booking.status = BookingStatus.CANCELLED.value
+                        active_booking.state = BookingWorkflowState.CANCELLED.value
+                        await self.session.commit()
+                        active_booking = None
+                    issue_ctx = AppointmentBookingService._format_meeting_context(topic)
+
+                    is_email_refusal = bool(re.search(r"\b(?:email|mail|e-mail)\b", request.question, re.IGNORECASE))
+                    is_phone_refusal = bool(re.search(r"\b(?:phone|mobile|number)\b", request.question, re.IGNORECASE))
+                    if is_email_refusal and not is_phone_refusal:
+                        declined_detail = "your email address"
+                    elif is_phone_refusal and not is_email_refusal:
+                        declined_detail = "your phone number"
+                    else:
+                        declined_detail = "your email or phone number"
+
+                    topic_ctx = f" to discuss {topic}" if topic else (issue_ctx or "")
+                    answer = (
+                        f"I completely understand. If you'd prefer not to share your personal details here, "
+                        f"you can contact Nav directly at **{AppointmentBookingService.NAV_DIRECT_EMAIL}**{topic_ctx}. "
+                        f"You can explain your requirements directly to him, and he'll be able to guide you on the next steps."
+                    )
+                    pipeline_metadata.intent_type = IntentType.CONVERSATIONAL.value
+                    pipeline_metadata.routing_decision = {
+                        "workflow": "appointment_cancelled_privacy",
+                        "deterministic": True
+                    }
+                    qa_response = QAResponse(
+                        answer=answer,
+                        status=QAStatus.SUCCESS,
+                        conversation_id=conversation_id,
+                        session_id=guest_session.session_id,
+                        request_id=request_id,
+                        metadata={
+                            "pipeline_metadata": pipeline_metadata.model_dump(),
+                            "appointment_booking": {"state": "cancelled_privacy_refusal"}
+                        }
+                    )
+                    conv_metadata["unresolved_topic_state"] = {}
+                    await self._persist_conversation(
+                        conversation_id,
+                        request.question,
+                        qa_response.answer,
+                        metadata=conv_metadata
+                    )
+                    return qa_response, active_booking
+
+                elif is_confirmation:
+                    conv_metadata["appointment_offer_response"] = "accepted"
+                    booking_confirmation_context = dict(conv_metadata)
+                    conv_metadata.pop("booking_confirmation_state", None)
+                    pending_offer = conv_metadata.pop("pending_appointment_offer", None)
+                    topic = pending_offer.get("topic") if isinstance(pending_offer, dict) else ""
+                    if topic and AppointmentBookingService.is_pure_contact_request(topic):
+                        topic = ""
+                    if not topic:
+                        extracted = AppointmentBookingService.extract_issue_from_user_message(request.question)
+                        if extracted and not AppointmentBookingService.is_pure_contact_request(extracted):
+                            topic = extracted
+                        elif is_topic_response:
+                            topic = request.question.strip().rstrip(".?!")
+                    if not topic:
+                        topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory) or ""
+                    if topic:
+                        topic = AppointmentBookingService.normalize_meeting_reason(topic) or ""
+                    if topic and AppointmentBookingService.is_pure_contact_request(topic):
+                        topic = ""
+                    initial_details = self._build_initial_details(intent_result, user_memory, issue=topic)
+
+                    booking_turn = await AppointmentBookingService(
+                        self.session
+                    ).handle_chat_turn(
+                        uuid.UUID(conversation_context.conversation_id),
+                        conversation_context.contact_id,
+                        request.question,
+                        initial_details=initial_details,
+                        force_booking_intent=True,
+                        phone_verified=conv_metadata.get("phone_verified", False),
+                        confirmation_context=booking_confirmation_context
+                    )
+                    if booking_turn is not None:
+                        answer, appointment_metadata = booking_turn
+                        if self._is_email_verification_gate_result(answer, appointment_metadata):
+                            otp_response = await self._begin_chat_email_verification_for_gate(
+                                appointment_metadata,
+                                request,
+                                conversation_context,
+                                guest_session,
+                                conv_metadata,
+                                pipeline_metadata,
+                                fallback_booking=active_booking or existing_booking,
+                            )
+                            otp_response.request_id = request_id
+                            return otp_response, active_booking
+                        if appointment_metadata.get("phone_verified"):
+                            conv_metadata["phone_verified"] = True
+                        if appointment_metadata.get("state") == "awaiting_availability_confirmation":
+                            conv_metadata["booking_confirmation_state"] = "PENDING_AVAILABILITY_CONFIRMATION"
+                            conv_metadata["pending_appointment_offer"] = {
+                                "topic": appointment_metadata.get("issue", ""),
+                                "purpose": "availability_confirmation",
+                            }
+                            conv_metadata["awaiting_booking_slot"] = "availability_confirmation"
+                        elif appointment_metadata.get("state") == "slots_shown":
+                            conv_metadata["booking_confirmation_state"] = None
+                            conv_metadata["pending_appointment_offer"] = None
+                            conv_metadata["awaiting_booking_slot"] = "slot_selection"
+                        elif appointment_metadata.get("missing_fields"):
+                            conv_metadata["awaiting_booking_slot"] = appointment_metadata["missing_fields"][0]
+                        else:
+                            conv_metadata.pop("awaiting_booking_slot", None)
+                        pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
+                        pipeline_metadata.routing_decision = {
+                            "workflow": "appointment_booking",
+                            "deterministic": True
+                        }
+                        qa_response = QAResponse(
+                            answer=answer,
+                            status=QAStatus.SUCCESS,
+                            conversation_id=conversation_id,
+                            session_id=guest_session.session_id,
+                            request_id=request_id,
+                            metadata={
+                                "pipeline_metadata": pipeline_metadata.model_dump(),
+                                "appointment_booking": appointment_metadata
+                            }
+                        )
+                        conv_metadata["unresolved_topic_state"] = {}
+                        await self._persist_conversation(
+                            conversation_id,
+                            request.question,
+                            qa_response.answer,
+                            metadata=conv_metadata
+                        )
+                        return qa_response, active_booking
+
+                elif is_cancel_or_mind_change or is_declination:
+                    conv_metadata["appointment_offer_response"] = "declined"
+                    pending_offer = conv_metadata.pop("pending_appointment_offer", None)
+                    self._reset_booking_state(conv_metadata)
+                    topic = pending_offer.get("topic") if isinstance(pending_offer, dict) else ""
+                    if not topic:
+                        topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory) or ""
+                    conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
+                    conv_metadata["declined_offers_count"] = conv_metadata.get("declined_offers_count", 0) + 1
+                    if active_booking is not None:
+                        active_booking.status = BookingStatus.CANCELLED.value
+                        active_booking.state = BookingWorkflowState.CANCELLED.value
+                        await self.session.commit()
+                        active_booking = None
+                    if not has_inquiry:
+                        if conv_metadata.get("contact_info_provided"):
+                            answer = "I've cancelled this appointment request as requested. How else can I assist you today?"
+                        else:
+                            issue_ctx = f" regarding {topic}" if topic else ""
+                            answer = (
+                                f"I've cancelled this appointment request as requested. "
+                                f"If you change your mind or prefer not to provide contact details, you can email Nav directly at **{AppointmentBookingService.NAV_DIRECT_EMAIL}**{issue_ctx}. "
+                                f"You can email him regarding the issue you are facing, and he will be happy to connect with you. How else can I assist you today?"
+                            )
+                            conv_metadata["contact_info_provided"] = True
+                        pipeline_metadata.intent_type = IntentType.CONVERSATIONAL.value
+                        pipeline_metadata.routing_decision = {
+                            "workflow": "appointment_cancelled",
+                            "deterministic": True
+                        }
+                        qa_response = QAResponse(
+                            answer=answer,
+                            status=QAStatus.SUCCESS,
+                            conversation_id=conversation_id,
+                            session_id=guest_session.session_id,
+                            request_id=request_id,
+                            metadata={
+                                "pipeline_metadata": pipeline_metadata.model_dump(),
+                                "appointment_booking": {"state": "cancelled"}
+                            }
+                        )
+                        conv_metadata["unresolved_topic_state"] = {}
+                        await self._persist_conversation(
+                            conversation_id,
+                            request.question,
+                            qa_response.answer,
+                            metadata=conv_metadata
+                        )
+                        return qa_response, active_booking
+
+                elif is_ambiguous:
+                    conv_metadata["appointment_offer_response"] = "deferred"
+                    pipeline_metadata.intent_type = IntentType.CONVERSATIONAL.value
+                    pipeline_metadata.routing_decision = {
+                        "workflow": "normal_conversation",
+                        "deterministic": True
+                    }
+                    qa_response = QAResponse(
+                        answer="Take your time! Whenever you're ready to schedule an appointment with Nav, just let me know. In the meantime, what would you like to know about Nav or his services?",
+                        status=QAStatus.SUCCESS,
+                        conversation_id=conversation_id,
+                        session_id=guest_session.session_id,
+                        request_id=request_id,
+                        metadata={
+                            "pipeline_metadata": pipeline_metadata.model_dump(),
+                            "appointment_booking": {"state": "deferred"}
+                        }
+                    )
+                    conv_metadata["unresolved_topic_state"] = {}
+                    await self._persist_conversation(
+                        conversation_id,
+                        request.question,
+                        qa_response.answer,
+                        metadata=conv_metadata
+                    )
+                    return qa_response, active_booking
+
+                elif is_offer_clarification:
+                    conv_metadata["appointment_offer_response"] = "clarification"
+                    topic_text = f" about { _pending_topic }" if _pending_topic else ""
+                    answer = (
+                        f"The appointment can focus on the issue and context you've shared{topic_text}. "
+                        "Would you like me to book a time with Nav?"
+                    )
+                    qa_response = QAResponse(
+                        answer=answer,
+                        status=QAStatus.SUCCESS,
+                        conversation_id=conversation_id,
+                        session_id=guest_session.session_id,
+                        request_id=request_id,
+                        metadata={"appointment_booking": {"state": "clarification"}},
+                    )
+                    await self._persist_conversation(
+                        conversation_id, request.question, answer, metadata=conv_metadata
+                    )
+                    return qa_response, active_booking
+                else:
+                    self._reset_booking_state(conv_metadata)
+                    is_pending_confirmation = False
+
+        if not is_pending_confirmation:
+            last_assistant_msg = self._get_last_assistant_message(conversation_context)
+            if last_assistant_msg:
+                is_bare_affirmative = bool(self._BARE_AFFIRMATIVE_PATTERN.match(request.question.strip()))
+                alt_offer = self._detect_alternative_offer(last_assistant_msg)
+                if is_bare_affirmative and alt_offer:
+                    opt1, opt2 = alt_offer
+                    clarification_answer = (
+                        f"Just to clarify, which would you prefer: would you like me to {opt1}, "
+                        f"or are you looking for {opt2}?"
+                    )
+                    pipeline_metadata.intent_type = IntentType.CONVERSATIONAL.value
+                    pipeline_metadata.routing_decision = {
+                        "workflow": "alternative_offer_clarification",
+                        "deterministic": True
+                    }
+                    qa_response = QAResponse(
+                        answer=clarification_answer,
+                        status=QAStatus.SUCCESS,
+                        conversation_id=conversation_id,
+                        session_id=guest_session.session_id,
+                        request_id=request_id,
+                        metadata={
+                            "pipeline_metadata": pipeline_metadata.model_dump(),
+                            "follow_up": {
+                                "type": "dual_offer_clarification",
+                                "option_1": opt1,
+                                "option_2": opt2
+                            }
+                        }
+                    )
+                    conv_metadata["unresolved_topic_state"] = {}
+                    await self._persist_conversation(
+                        conversation_id,
+                        request.question,
+                        qa_response.answer,
+                        metadata=conv_metadata
+                    )
+                    return qa_response, active_booking
+
+                single_offer = self._detect_single_offer(last_assistant_msg)
+                if is_bare_affirmative and single_offer:
+                    resolved_query = self._resolve_single_offer_query(single_offer, conversation_context)
+                    request.question = resolved_query
+
+        return None, active_booking
+
+    async def _handle_process_clarification(
+        self,
+        request: QARequest,
+        conversation_context: Any,
+        guest_session: GuestSession,
+        conv_metadata: dict,
+        pipeline_metadata: QAPipelineMetadata,
+        request_id: str,
+    ) -> Optional[QAResponse]:
+        """Resolve pending process clarification follow-ups or ambiguous process resumption."""
+        conversation_id = conversation_context.conversation_id if conversation_context else None
+
+        # Pending Process Clarification Follow-Up Resolution Check
+        pending_clarification = conv_metadata.get("pending_process_clarification")
+        if pending_clarification and isinstance(pending_clarification, dict):
+            cand_act = pending_clarification.get("activity")
+            resolved = self._resolve_clarification_response(request.question, cand_act)
+            if resolved is not None:
+                clarification_answer, workflow_name, intent_val = resolved
+                conv_metadata.pop("pending_process_clarification", None)
+                pipeline_metadata.intent_type = intent_val
+                pipeline_metadata.routing_decision = {
+                    "workflow": workflow_name,
+                    "deterministic": True
+                }
+                qa_response = QAResponse(
+                    answer=clarification_answer,
+                    status=QAStatus.SUCCESS,
+                    conversation_id=conversation_id,
+                    session_id=guest_session.session_id,
+                    request_id=request_id,
+                    metadata={
+                        "pipeline_metadata": pipeline_metadata.model_dump(),
+                        "process_clarification": {
+                            "resolved_activity": cand_act,
+                            "workflow": workflow_name
+                        }
+                    }
+                )
+                conv_metadata["unresolved_topic_state"] = {}
+                await self._persist_conversation(
+                    conversation_id,
+                    request.question,
+                    qa_response.answer,
+                    metadata=conv_metadata
+                )
+                return qa_response
+            else:
+                conv_metadata.pop("pending_process_clarification", None)
+
+        # Ambiguous Process Resumption Interception (Clarification Gate)
+        if self._is_ambiguous_process_resumption(request.question):
+            candidate_activity = self._detect_recent_context_activity(
+                conversation_context, conv_metadata
+            )
+            clarification_text, workflow_name = self._generate_process_clarification_response(
+                candidate_activity
+            )
+            conv_metadata["pending_process_clarification"] = {
+                "activity": candidate_activity or "general",
+                "stage": "clarification_requested"
+            }
+            self._reset_booking_state(conv_metadata)
+
+            pipeline_metadata.intent_type = IntentType.CONVERSATIONAL.value
+            pipeline_metadata.routing_decision = {
+                "workflow": workflow_name,
+                "deterministic": True
+            }
+            qa_response = QAResponse(
+                answer=clarification_text,
+                status=QAStatus.SUCCESS,
+                conversation_id=conversation_id,
+                session_id=guest_session.session_id,
+                request_id=request_id,
+                metadata={
+                    "pipeline_metadata": pipeline_metadata.model_dump(),
+                    "process_clarification": {
+                        "candidate_activity": candidate_activity or "general",
+                        "workflow": workflow_name
+                    }
+                }
+            )
+            conv_metadata["unresolved_topic_state"] = {}
+            await self._persist_conversation(
+                conversation_id,
+                request.question,
+                qa_response.answer,
+                metadata=conv_metadata
+            )
+            return qa_response
+
+        return None
+
+    async def _handle_appointment_handoff(
+        self,
+        request: QARequest,
+        conversation_context: Any,
+        guest_session: GuestSession,
+        conv_metadata: dict,
+        pipeline_metadata: QAPipelineMetadata,
+        request_id: str,
+        user_memory: Optional[dict] = None,
+        active_booking: Optional[AppointmentModel] = None,
+        is_early_objection: bool = False,
+        is_renewed_intent: bool = False,
+        is_informational: Optional[bool] = None,
+        is_mixed_booking: Optional[bool] = None,
+    ) -> Optional[QAResponse]:
+        """Handle explicit and implicit conversational appointment handoffs."""
+        conversation_id = conversation_context.conversation_id if conversation_context else None
+        is_privacy_inquiry = self._is_personal_privacy_query(request.question)
+        if is_informational is None:
+            is_informational = self._is_informational_query(request.question)
+        if is_mixed_booking is None:
+            is_mixed_booking = is_informational and self._is_mixed_booking_query(request.question)
+        is_blocked_from_booking = (
+            is_privacy_inquiry
+            or is_early_objection
+            or is_informational
+            or AppointmentBookingService.CANCELLATION_STATUS_PATTERN.search(request.question)
+            or AppointmentBookingService.EXPLICIT_CONTACT_REQUEST_PATTERN.search(request.question)
+            or (conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value and not is_renewed_intent)
+            or active_booking is not None
+        )
+        is_appointment_eligible = self._is_appointment_escalation_eligible(
+            request.question, conversation_context, conv_metadata
+        )
+
+        implicit_match = None if (is_blocked_from_booking or not is_appointment_eligible) else AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(request.question)
+        if implicit_match:
+            topic = ""
+            if implicit_match.groups():
+                for g in implicit_match.groups():
+                    if g:
+                        topic = g.strip()
+                        break
+            if not topic:
+                extracted = AppointmentBookingService.extract_issue_from_user_message(request.question)
+                if not extracted and getattr(settings, "APPOINTMENT_TOPIC_LLM_FALLBACK", False):
+                    booking_svc = AppointmentBookingService(self.session)
+                    extracted = await booking_svc._extract_issue_with_llm_fallback(request.question)
+                if extracted and not AppointmentBookingService.is_pure_contact_request(extracted):
+                    topic = extracted
+            if topic and AppointmentBookingService.is_pure_contact_request(topic):
+                topic = ""
+            if not topic:
+                topic = self._extract_prior_problem_from_conversation(
+                    conversation_context, conv_metadata, user_memory
+                ) or ""
+            if topic and AppointmentBookingService.is_pure_contact_request(topic):
+                topic = ""
+            offer_text = "Would you like me to help you book an appointment with Nav to discuss this?"
+
+            conv_metadata["booking_confirmation_state"] = "PENDING_BOOKING_CONFIRMATION"
+            conv_metadata["pending_appointment_offer"] = {"topic": topic}
+            conv_metadata["awaiting_booking_slot"] = "reason" if not topic else "confirmation"
+            pipeline_metadata.intent_type = IntentType.CONVERSATIONAL.value
+            pipeline_metadata.routing_decision = {
+                "workflow": "appointment_offer",
+                "deterministic": True
+            }
+            qa_response = QAResponse(
+                answer=offer_text,
+                status=QAStatus.SUCCESS,
+                conversation_id=conversation_id,
+                session_id=guest_session.session_id,
+                request_id=request_id,
+                metadata={
+                    "pipeline_metadata": pipeline_metadata.model_dump(),
+                    "appointment_booking": {"state": "offer_appointment", "topic": topic}
+                }
+            )
+            conv_metadata["unresolved_topic_state"] = {}
+            await self._persist_conversation(
+                conversation_id,
+                request.question,
+                qa_response.answer,
+                metadata=conv_metadata
+            )
+            return qa_response
+
+        if not is_blocked_from_booking and is_appointment_eligible and AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question):
+            prior_problem = self._extract_prior_problem_from_conversation(
+                conversation_context, conv_metadata, user_memory
+            )
+            if prior_problem and AppointmentBookingService.is_pure_contact_request(prior_problem):
+                prior_problem = None
+            if prior_problem:
+                offer_text = f"Would you like to book an appointment with Nav to discuss {prior_problem}?"
+                offer_topic = prior_problem
+            else:
+                offer_text = "Would you like to book an appointment with Nav?"
+                offer_topic = ""
+            conv_metadata["booking_confirmation_state"] = "PENDING_BOOKING_CONFIRMATION"
+            conv_metadata["pending_appointment_offer"] = {"topic": offer_topic}
+            conv_metadata["awaiting_booking_slot"] = "reason" if not offer_topic else "confirmation"
+
+            pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
+            pipeline_metadata.routing_decision = {
+                "workflow": "appointment_confirmation_prompt",
+                "deterministic": True
+            }
+            qa_response = QAResponse(
+                answer=offer_text,
+                status=QAStatus.SUCCESS,
+                conversation_id=conversation_id,
+                session_id=guest_session.session_id,
+                request_id=request_id,
+                metadata={
+                    "pipeline_metadata": pipeline_metadata.model_dump(),
+                    "appointment_booking": {"state": "pending_booking_confirmation", "topic": ""}
+                }
+            )
+            conv_metadata["unresolved_topic_state"] = {}
+            await self._persist_conversation(
+                conversation_id,
+                request.question,
+                qa_response.answer,
+                metadata=conv_metadata
+            )
+            return qa_response
+
+        return None
+
+    async def _process_mixed_booking(
+        self,
+        request: QARequest,
+        conversation_context: Any,
+        guest_session: GuestSession,
+        conv_metadata: dict,
+        pipeline_metadata: QAPipelineMetadata,
+        request_id: str,
+        user_memory: Optional[dict] = None,
+        intent_result: Optional[IntentResult] = None,
+        available_knowledge_bases: Optional[List[str]] = None,
+        active_booking: Optional[AppointmentModel] = None,
+        existing_booking: Optional[AppointmentModel] = None,
+        effective_question: Optional[str] = None,
+    ) -> QAResponse:
+        """Process mixed informational and booking requests independently."""
+        conversation_id = conversation_context.conversation_id if conversation_context else None
+        eff_q = effective_question or request.question
+        info_query, booking_query = self._split_mixed_query(eff_q)
+        mixed_initial_details = {}
+
+        # 1. Booking Reason: Extract only from booking_query or verified context.
+        extracted_issue = AppointmentBookingService.extract_issue_from_user_message(booking_query)
+        if extracted_issue and not AppointmentBookingService.is_pure_contact_request(extracted_issue):
+            mixed_initial_details["issue"] = (
+                AppointmentBookingService.normalize_meeting_reason(extracted_issue) or extracted_issue
+            )
+        else:
+            prior_topic = self._extract_prior_problem_from_conversation(
+                conversation_context,
+                conv_metadata,
+                user_memory
+            )
+            if prior_topic and not AppointmentBookingService.is_pure_contact_request(prior_topic):
+                mixed_initial_details["issue"] = prior_topic
+            else:
+                guest_match = re.search(
+                    r"\b(scott\s+brinker|bill\s+schmarzo|rhona(?:\s+bradshaw)?|antonio\s+nieto[- ]rodriguez|germain\s+st-denis)\b",
+                    info_query,
+                    re.IGNORECASE
+                )
+                if guest_match:
+                    mixed_initial_details["issue"] = f"Follow-up on {guest_match.group(1).title()} discussion"
+                else:
+                    mixed_initial_details["issue"] = "Follow-up discussion with Nav"
+
+        mixed_initial_details = self._build_initial_details(
+            intent_result, user_memory, issue=mixed_initial_details.get("issue")
+        )
+
+        self._reset_booking_state(conv_metadata, LeadIntentState.HIGH_INTENT)
+
+        booking_turn = await AppointmentBookingService(
+            self.session
+        ).handle_chat_turn(
+            uuid.UUID(conversation_context.conversation_id),
+            conversation_context.contact_id,
+            booking_query or request.question,
+            initial_details=mixed_initial_details,
+            force_booking_intent=True,
+            phone_verified=conv_metadata.get("phone_verified", False)
+        )
+
+        # 2. Informational Task: Check available and authorized sources
+        is_private_inquiry = bool(re.search(
+            r"\bprivate\s+(?:discussion|conversation|meeting|call|exchange)\b",
+            info_query,
+            re.IGNORECASE
+        ))
+        has_prior_history = bool(
+            conversation_context
+            and getattr(conversation_context, "recent_messages", None)
+            and any(
+                getattr(m, "role", None) in (MessageRole.USER, "user", "User")
+                for m in conversation_context.recent_messages[:-1]
+            )
+        )
+
+        if is_private_inquiry:
+            info_answer = (
+                "I don't have access to private discussions with Nav outside of our current session or documented public records, "
+                "so I don't want to guess at what was discussed."
+            )
+        else:
+            info_intent_result = await self._analyze_intent(
+                info_query,
+                conversation_context,
+                available_knowledge_bases
+            )
+            self._classify_privacy_context(info_query, conversation_context, info_intent_result)
+            if info_intent_result.intent_type == IntentType.APPOINTMENT_BOOKING:
+                info_intent_result.intent_type = IntentType.INFORMATIONAL
+                info_intent_result.requires_knowledge = True
+
+            routing_decision = self.kb_router.route(
+                info_intent_result,
+                available_knowledge_bases=available_knowledge_bases
+            )
+            retrieval_result = await self._retrieve(
+                info_query,
+                routing_decision,
+                intent_result=info_intent_result,
+                conversation_context=conversation_context
+            )
+            assembled_context = self.context_assembler.assemble(
+                conversation_context=conversation_context,
+                retrieved_evidence=retrieval_result.evidence,
+                current_user_message=info_query
+            )
+
+            is_discussion_summary_query = bool(re.search(
+                r"\b(?:summarize|recap|what\s+was|review|outline)\s+(?:(?:the|our|my|their)\s+)?(?:recent\s+|latest\s+|last\s+|previous\s+|prior\s+)?(?:discussion|conversation|chat|meeting|call|exchange|talk)\b",
+                info_query,
+                re.IGNORECASE
+            ))
+            if is_discussion_summary_query and not has_prior_history and not retrieval_result.evidence:
+                info_answer = (
+                    "I couldn't find an accessible record of that previous discussion in our conversation history or show archives, "
+                    "so I don't want to guess at what was discussed."
+                )
+            else:
+                generation_result = await self._generate_response(
+                    info_query,
+                    info_intent_result,
+                    routing_decision,
+                    assembled_context.retrieved_evidence,
+                    conversation_context,
+                    user_memory=user_memory
+                )
+                info_answer = getattr(generation_result, "response", None) or getattr(generation_result, "answer", str(generation_result))
+
+        # 3. Response Synthesis: Cleanly combine informational outcome with booking intake
+        clean_info_answer = re.sub(
+            r"(?:\n\s*)?(?:If you would like to schedule|Would you like to (?:book|schedule)|To arrange a meeting|What is the primary reason).*?$",
+            "",
+            info_answer,
+            flags=re.IGNORECASE | re.DOTALL
+        ).strip()
+
+        if booking_turn is not None:
+            booking_answer, booking_metadata = booking_turn
+            otp_response = await self._gate_response_if_needed(
+                booking_answer, booking_metadata, request, conversation_context,
+                guest_session, conv_metadata, pipeline_metadata, request_id,
+                fallback_booking=active_booking or existing_booking,
+            )
+            if otp_response is not None:
+                if clean_info_answer:
+                    otp_response.answer = f"{clean_info_answer}\n\n{otp_response.answer}"
+                return otp_response
+
+        if booking_turn is not None:
+            booking_answer, appointment_metadata = booking_turn
+            if appointment_metadata.get("phone_verified"):
+                conv_metadata["phone_verified"] = True
+            if appointment_metadata.get("missing_fields"):
+                conv_metadata["awaiting_booking_slot"] = appointment_metadata["missing_fields"][0]
+            elif appointment_metadata.get("state") == "slots_shown":
+                conv_metadata["awaiting_booking_slot"] = "slot_selection"
+            else:
+                conv_metadata.pop("awaiting_booking_slot", None)
+            combined_answer = f"{clean_info_answer}\n\n{booking_answer}" if clean_info_answer else booking_answer
+        else:
+            appointment_metadata = {}
+            combined_answer = clean_info_answer or info_answer
+
+        pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
+        pipeline_metadata.routing_decision = {
+            "workflow": "mixed_informational_and_booking",
+            "deterministic": False
+        }
+        qa_response = QAResponse(
+            answer=combined_answer,
+            status=QAStatus.SUCCESS,
+            conversation_id=conversation_id,
+            session_id=guest_session.session_id,
+            request_id=request_id,
+            metadata={
+                "pipeline_metadata": pipeline_metadata.model_dump(),
+                "appointment_booking": appointment_metadata
+            }
+        )
+        conv_metadata["unresolved_topic_state"] = {}
+        await self._persist_conversation(
+            conversation_id,
+            request.question,
+            qa_response.answer,
+            metadata=conv_metadata
+        )
+        return qa_response
+
+    async def _route_appointment_intent(
+        self,
+        request: QARequest,
+        conversation_context: Any,
+        guest_session: GuestSession,
+        conv_metadata: dict,
+        pipeline_metadata: QAPipelineMetadata,
+        request_id: str,
+        intent_result: IntentResult,
+        user_memory: Optional[dict] = None,
+        initial_details: Optional[dict] = None,
+        active_booking: Optional[AppointmentModel] = None,
+        existing_booking: Optional[AppointmentModel] = None,
+        is_informational: bool = False,
+        is_mixed_booking: bool = False,
+        is_objection: bool = False,
+        new_lead_state: Optional[LeadIntentState] = None,
+        is_renewed_intent: bool = False,
+        is_assessment_access: bool = False,
+        is_explicit_consent: bool = False,
+    ) -> Optional[QAResponse]:
+        """Route appointment booking intent and handle direct turns or confirmation prompts."""
+        conversation_id = conversation_context.conversation_id if conversation_context else None
+
+        if is_informational and not is_mixed_booking:
+            intent_result.intent_type = IntentType.INFORMATIONAL
+            intent_result.requires_knowledge = True
+            pipeline_metadata.intent_type = IntentType.INFORMATIONAL.value
+            return None
+
+        if intent_result.intent_type == IntentType.APPOINTMENT_BOOKING:
+            if not self._is_appointment_escalation_eligible(
+                request.question, conversation_context, conv_metadata, intent_result
+            ):
+                logger.info(
+                    f"Appointment gate suppressed false-positive appointment intent for request_id={request_id}: "
+                    f"question={redact_otp_codes(request.question[:80])!r}"
+                )
+                resolved_intent, req_knowledge = self._resolve_non_appointment_contextual_intent(
+                    request.question, conversation_context
+                )
+                intent_result.intent_type = resolved_intent
+                intent_result.requires_knowledge = req_knowledge
+                pipeline_metadata.intent_type = resolved_intent.value
+                return None
+
+            if (
+                is_objection
+                or (new_lead_state == LeadIntentState.NOT_INTERESTED and not is_renewed_intent)
+                or is_assessment_access
+                or AppointmentBookingService.CANCELLATION_STATUS_PATTERN.search(request.question)
+                or AppointmentBookingService.EXPLICIT_CONTACT_REQUEST_PATTERN.search(request.question)
+            ):
+                return None
+
+            if active_booking is not None:
+                # User has an active pending booking and intent analyzer detected appointment_booking (e.g. resumption)
+                booking_turn = await AppointmentBookingService(
+                    self.session
+                ).handle_chat_turn(
+                    uuid.UUID(conversation_context.conversation_id),
+                    conversation_context.contact_id,
+                    request.question,
+                    initial_details=initial_details,
+                    force_booking_intent=True,
+                    phone_verified=conv_metadata.get("phone_verified", False)
+                )
+                if booking_turn is not None:
+                    answer, appointment_metadata = booking_turn
+                    otp_response = await self._gate_response_if_needed(
+                        answer, appointment_metadata, request, conversation_context,
+                        guest_session, conv_metadata, pipeline_metadata, request_id,
+                        fallback_booking=active_booking,
+                    )
+                    if otp_response is not None:
+                        return otp_response
+                    if appointment_metadata.get("phone_verified"):
+                        conv_metadata["phone_verified"] = True
+                    pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
+                    pipeline_metadata.routing_decision = {
+                        "workflow": "appointment_booking",
+                        "deterministic": False
+                    }
+                    qa_response = QAResponse(
+                        answer=answer,
+                        status=QAStatus.SUCCESS,
+                        conversation_id=conversation_id,
+                        session_id=guest_session.session_id,
+                        request_id=request_id,
+                        metadata={
+                            "pipeline_metadata": pipeline_metadata.model_dump(),
+                            "appointment_booking": appointment_metadata
+                        }
+                    )
+                    conv_metadata["unresolved_topic_state"] = {}
+                    await self._persist_conversation(
+                        conversation_id,
+                        request.question,
+                        qa_response.answer,
+                        metadata=conv_metadata
+                    )
+                    return qa_response
+            else:
+                if is_explicit_consent or is_renewed_intent:
+                    prior_problem = self._extract_prior_problem_from_conversation(
+                        conversation_context, conv_metadata, user_memory
+                    )
+                    actual_initial_details = self._build_initial_details(
+                        intent_result,
+                        user_memory,
+                        issue=prior_problem if prior_problem and not AppointmentBookingService.is_pure_contact_request(prior_problem) else None,
+                    )
+
+                    self._reset_booking_state(conv_metadata, LeadIntentState.HIGH_INTENT)
+                    booking_turn = await AppointmentBookingService(
+                        self.session
+                    ).handle_chat_turn(
+                        uuid.UUID(conversation_context.conversation_id),
+                        conversation_context.contact_id,
+                        request.question,
+                        initial_details=actual_initial_details,
+                        force_booking_intent=True,
+                        phone_verified=conv_metadata.get("phone_verified", False)
+                    )
+                    if booking_turn is not None:
+                        answer, appointment_metadata = booking_turn
+                        if self._is_email_verification_gate_result(answer, appointment_metadata):
+                            otp_response = await self._begin_chat_email_verification_for_gate(
+                                appointment_metadata,
+                                request,
+                                conversation_context,
+                                guest_session,
+                                conv_metadata,
+                                pipeline_metadata,
+                                fallback_booking=active_booking or existing_booking,
+                            )
+                            otp_response.request_id = request_id
+                            return otp_response
+                        if appointment_metadata.get("phone_verified"):
+                            conv_metadata["phone_verified"] = True
+                        pipeline_metadata.routing_decision = {
+                            "workflow": "appointment_booking",
+                            "deterministic": False
+                        }
+                        conv_metadata["unresolved_topic_state"] = {}
+                        await self._persist_conversation(
+                            conversation_id,
+                            request.question,
+                            answer,
+                            metadata=conv_metadata
+                        )
+                        qa_response = QAResponse(
+                            answer=answer,
+                            status=QAStatus.SUCCESS,
+                            conversation_id=conversation_id,
+                            session_id=guest_session.session_id,
+                            request_id=request_id,
+                            metadata={
+                                "pipeline_metadata": pipeline_metadata.model_dump(),
+                                "appointment_booking": appointment_metadata
+                            }
+                        )
+                        return qa_response
+                else:
+                    # Potential booking intent detected without explicit consent -> Ask for confirmation!
+                    conv_metadata["booking_confirmation_state"] = "PENDING_BOOKING_CONFIRMATION"
+                    conv_metadata["pending_appointment_offer"] = {"topic": ""}
+                    offer_text = "Would you like to book an appointment with Nav?"
+                    pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
+                    pipeline_metadata.routing_decision = {
+                        "workflow": "appointment_confirmation_prompt",
+                        "deterministic": True
+                    }
+                    qa_response = QAResponse(
+                        answer=offer_text,
+                        status=QAStatus.SUCCESS,
+                        conversation_id=conversation_id,
+                        session_id=guest_session.session_id,
+                        request_id=request_id,
+                        metadata={
+                            "pipeline_metadata": pipeline_metadata.model_dump(),
+                            "appointment_booking": {"state": "pending_booking_confirmation", "topic": ""}
+                        }
+                    )
+                    conv_metadata["unresolved_topic_state"] = {}
+                    await self._persist_conversation(
+                        conversation_id,
+                        request.question,
+                        qa_response.answer,
+                        metadata=conv_metadata
+                    )
+                    return qa_response
+
+        return None
+
+    async def answer(self, request: QARequest) -> QAResponse:
+        """
+        Answer a user question through the complete pipeline.
+
+        Args:
+            request: QA request with question and optional conversation_id
+
+        Returns:
+            QAResponse with answer and orchestration metadata
+
+        Raises:
+            QAOrchestrationError: If pipeline fails critically
+        """
+        request_id = request.request_id or self._generate_request_id()
+        logger.info(
+            f"QA Orchestrator: Starting answer for request_id={request_id}, "
+            f"question={redact_otp_codes(request.question[:50])}..."
+        )
+
+        pipeline_metadata = QAPipelineMetadata()
+        guest_session: Optional[GuestSession] = None
+        conversation_id = request.conversation_id
+        user_memory: Optional[dict] = None
+
+        try:
+            # Stage 1: Resolve the opaque guest token before accessing memory.
+            guest_session = await self.guest_session_service.resolve(request.session_id)
+            conversation_context = await self._load_conversation_context(
+                request.conversation_id,
+                request.contact_id,
+                guest_session,
+                session_id_was_supplied=request.session_id is not None
+            )
+            conversation_id = conversation_context.conversation_id
+            chat_otp_response = await self._handle_chat_email_otp(
+                request, conversation_context, guest_session, pipeline_metadata
+            )
+            if chat_otp_response is not None:
+                chat_otp_response.request_id = request_id
+                return chat_otp_response
+            turn_index = len(conversation_context.recent_messages) + 1 if conversation_context.recent_messages else 1
+
+            # Process user turn: extract exact facts into ledger, update rolling summary, and sync user memory
+            recorded_facts = await self.context_manager.process_user_turn(
+                conversation_id=conversation_id,
+                message=request.question,
+                guest_session_token_hash=guest_session.token_hash,
+                user_id=conversation_context.user_id,
+                turn=turn_index,
+                messages=conversation_context.recent_messages
+            )
+            # Refresh conversation context's fact ledger and metadata so prompt and persistence preserve them
+            all_facts = await self.fact_ledger_service.get_facts_for_conversation(conversation_id, active_only=False)
+            if not conversation_context.metadata:
+                conversation_context.metadata = {}
+            conversation_context.metadata["fact_ledger"] = [f.model_dump(mode="json") for f in all_facts]
+            if not conversation_context.metadata.get("first_user_message"):
+                if conversation_context.recent_messages:
+                    for m in conversation_context.recent_messages:
+                        if getattr(m, "role", None) in (MessageRole.USER, "user"):
+                            conversation_context.metadata["first_user_message"] = m.content
+                            break
+                if not conversation_context.metadata.get("first_user_message"):
+                    conversation_context.metadata["first_user_message"] = request.question
+
+            try:
+                user_memory = await self.user_memory_service.remember_from_message(
+                    guest_session.token_hash,
+                    request.question,
+                    user_id=conversation_context.user_id
+                )
+            except Exception:
+                user_memory = {}
+
+            if not isinstance(user_memory, dict):
+                user_memory = {}
+
+            # Merge structured ledger facts into user_memory (active facts only)
+            if all_facts:
+                user_memory = dict(user_memory)
+                user_memory["structured_facts"] = [f.model_dump(mode="json") for f in all_facts]
+                for f in all_facts:
+                    if getattr(f, "status", "active") == "active":
+                        user_memory[f.key] = f.original_value
+            # --- 1. HOISTED INTENT ANALYSIS FOR SMART ENTITIES ---
+            available_knowledge_bases = await DocumentRepository(self.session).list_knowledge_bases()
+            
+            intent_result = await self._analyze_intent(
+                request.question,
+                conversation_context,
+                available_knowledge_bases
+            )
+            self._classify_privacy_context(request.question, conversation_context, intent_result)
+            pipeline_metadata.intent_type = intent_result.intent_type.value
+            # -----------------------------------------------------
+
+            existing_booking = None
+            if conversation_context and conversation_context.conversation_id:
+                try:
+                    booking_res = await self.session.execute(
+                        select(AppointmentModel)
+                        .where(AppointmentModel.conversation_id == uuid.UUID(str(conversation_context.conversation_id)))
+                        .order_by(AppointmentModel.created_at.desc())
+                    )
+                    existing_booking = booking_res.scalars().first()
+                except (ValueError, TypeError, AttributeError):
+                    existing_booking = None
+            if existing_booking and (not user_memory or not user_memory.get("name") or not user_memory.get("issue")):
+                booking_facts = {}
+                if existing_booking.name and (not user_memory or not user_memory.get("name")):
+                    booking_facts["name"] = existing_booking.name
+                if existing_booking.email and (not user_memory or not user_memory.get("email")):
+                    booking_facts["email"] = existing_booking.email
+                if existing_booking.phone and (not user_memory or not user_memory.get("phone")):
+                    booking_facts["phone"] = existing_booking.phone
+                if existing_booking.company_name and (not user_memory or not user_memory.get("company_name")):
+                    if AppointmentBookingService.is_valid_company_name(existing_booking.company_name, issue=existing_booking.issue):
+                        booking_facts["company"] = existing_booking.company_name
+                        booking_facts["company_name"] = existing_booking.company_name
+                if existing_booking.status != BookingStatus.CONFIRMED.value and existing_booking.issue and (not user_memory or not user_memory.get("issue")):
+                    norm_issue = AppointmentBookingService.normalize_meeting_reason(existing_booking.issue)
+                    if norm_issue:
+                        booking_facts["issue"] = norm_issue
+                        booking_facts["normalized_meeting_reason"] = norm_issue
+                if booking_facts:
+                    user_memory = await self.user_memory_service.remember_facts(
+                        guest_session.token_hash,
+                        booking_facts,
+                        user_id=conversation_context.user_id
+                    )
+
+            conv_metadata = dict(conversation_context.metadata or {})
+            if not conv_metadata.get("normalized_meeting_reason"):
+                prior_topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory)
+                if not prior_topic and existing_booking and existing_booking.status != BookingStatus.CONFIRMED.value and existing_booking.issue:
+                    prior_topic = AppointmentBookingService.normalize_meeting_reason(existing_booking.issue)
+                if prior_topic and not AppointmentBookingService.is_factual_media_lookup(prior_topic):
+                    conv_metadata["normalized_meeting_reason"] = prior_topic
+            is_early_objection = bool(self.lead_classifier.is_objection(request.question))
+
+            # Guardrail: If user previously declined booking, cancel any lingering unconfirmed pending booking in DB
+            is_previously_declined = conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
+            _recent_assistant_texts = [
+                (getattr(m, "content", "") or "")
+                for m in (getattr(conversation_context, "recent_messages", None) or [])
+                if str(getattr(getattr(m, "role", None), "value", getattr(m, "role", ""))).lower() == "assistant"
+            ]
+            is_assessment_access = (
+                AppointmentBookingService.is_assessment_access_request(request.question)
+                or AppointmentBookingService.is_contextual_assessment_link_request(
+                    request.question, _recent_assistant_texts
+                )
+            )
+            _curr_field = AppointmentBookingService._missing_fields(existing_booking)[0] if (existing_booking and AppointmentBookingService._missing_fields(existing_booking)) else None
+            _booking_resp_cat = AppointmentBookingService.classify_booking_response(
+                request.question,
+                current_field=_curr_field,
+                booking=existing_booking
+            )
+            is_current_declination_or_cancel = (
+                bool(
+                    self.CONFIRMATION_DECLINATION_PATTERN.search(request.question)
+                    or AppointmentBookingService.CANCEL_PATTERN.search(request.question)
+                    or AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question)
+                    or _booking_resp_cat in (BookingResponseCategory.PRIVACY_REFUSAL, BookingResponseCategory.BOOKING_CANCELLATION)
+                )
+                and not is_assessment_access
+            )
+            is_renewed_intent = (
+                is_previously_declined
+                and not is_current_declination_or_cancel
+                and (
+                    bool(AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question))
+                    or bool(AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(request.question))
+                    or bool(AppointmentBookingService.is_resume_booking_request(request.question))
+                )
+            )
+            is_explicit_consent = (
+                self._is_booking_consent(request.question, _recent_assistant_texts, is_assessment_access)
+                or is_renewed_intent
+            )
+
+            if existing_booking and existing_booking.status == BookingStatus.PENDING.value:
+                if is_previously_declined and not is_explicit_consent:
+                    existing_booking.status = BookingStatus.CANCELLED.value
+                    existing_booking.state = BookingWorkflowState.CANCELLED.value
+                    await self.session.commit()
+                    active_booking = None
+                else:
+                    active_booking = existing_booking
+            else:
+                active_booking = None
+
+            early_resp, active_booking = await self._evaluate_booking_state(
+                request, conversation_context, guest_session, conv_metadata, pipeline_metadata, request_id,
+                user_memory=user_memory, intent_result=intent_result, active_booking=active_booking,
+                existing_booking=existing_booking, is_early_objection=is_early_objection,
+                is_previously_declined=is_previously_declined, is_assessment_access=is_assessment_access,
+                is_explicit_consent=is_explicit_consent, is_renewed_intent=is_renewed_intent,
+            )
+            if early_resp is not None:
+                return early_resp
+
+            if (clarification_resp := await self._handle_process_clarification(
+                request, conversation_context, guest_session, conv_metadata, pipeline_metadata, request_id
+            )) is not None:
+                return clarification_resp
+
+            initial_details = self._build_initial_details(intent_result, user_memory)
+
+            # Direct structured query handler for user details when active_booking is None
+            if (
+                active_booking is None
+                and not is_early_objection
+                and not is_current_declination_or_cancel
+            ):
+                q_text = request.question.strip()
+                if AppointmentBookingService.FIELD_QUERY_COMPANY_PATTERN.search(q_text):
+                    known_comp = None
+                    if user_memory:
+                        known_comp = user_memory.get("company_name") or user_memory.get("company")
+                    if not known_comp and existing_booking and existing_booking.company_name:
+                        known_comp = existing_booking.company_name
+                    if known_comp and AppointmentBookingService.is_valid_company_name(known_comp):
+                        ans = f"Your company name is {known_comp}."
+                    else:
+                        ans = "You haven't shared your company or organization name yet."
+                    qa_response = QAResponse(
+                        answer=ans,
+                        status=QAStatus.SUCCESS,
+                        conversation_id=conversation_id,
+                        session_id=guest_session.session_id,
+                        request_id=request_id,
+                        confidence=1.0,
+                    )
+                    await self._persist_conversation(
+                        conversation_id,
+                        request.question,
+                        qa_response.answer,
+                        metadata=conv_metadata
+                    )
+                    return qa_response
+                elif AppointmentBookingService.FIELD_QUERY_NAME_PATTERN.search(q_text):
+                    known_name = (user_memory.get("name") if user_memory else None) or (existing_booking.name if existing_booking else None)
+                    ans = f"Your name is {known_name}." if known_name else "You haven't shared your name yet."
+                    qa_response = QAResponse(
+                        answer=ans,
+                        status=QAStatus.SUCCESS,
+                        conversation_id=conversation_id,
+                        session_id=guest_session.session_id,
+                        request_id=request_id,
+                        confidence=1.0,
+                    )
+                    await self._persist_conversation(
+                        conversation_id,
+                        request.question,
+                        qa_response.answer,
+                        metadata=conv_metadata
+                    )
+                    return qa_response
+                elif AppointmentBookingService.FIELD_QUERY_EMAIL_PATTERN.search(q_text):
+                    known_email = (user_memory.get("email") if user_memory else None) or (existing_booking.email if existing_booking else None)
+                    ans = f"Your email address is {known_email}." if known_email else "You haven't shared your email address yet."
+                    qa_response = QAResponse(
+                        answer=ans,
+                        status=QAStatus.SUCCESS,
+                        conversation_id=conversation_id,
+                        session_id=guest_session.session_id,
+                        request_id=request_id,
+                        confidence=1.0,
+                    )
+                    await self._persist_conversation(
+                        conversation_id,
+                        request.question,
+                        qa_response.answer,
+                        metadata=conv_metadata
+                    )
+                    return qa_response
+                elif AppointmentBookingService.FIELD_QUERY_PHONE_PATTERN.search(q_text):
+                    known_phone = (user_memory.get("phone") if user_memory else None) or (existing_booking.phone if existing_booking else None)
+                    ans = f"Your phone number is {known_phone}." if known_phone else "You haven't shared your phone number yet."
+                    qa_response = QAResponse(
+                        answer=ans,
+                        status=QAStatus.SUCCESS,
+                        conversation_id=conversation_id,
+                        session_id=guest_session.session_id,
+                        request_id=request_id,
+                        confidence=1.0,
+                    )
+                    await self._persist_conversation(
+                        conversation_id,
+                        request.question,
+                        qa_response.answer,
+                        metadata=conv_metadata
+                    )
+                    return qa_response
+                elif AppointmentBookingService.FIELD_QUERY_ISSUE_PATTERN.search(q_text):
+                    known_topic = (
+                        conv_metadata.get("normalized_meeting_reason")
+                        or (user_memory.get("normalized_meeting_reason") or user_memory.get("issue") if user_memory else None)
+                        or (existing_booking.issue if existing_booking else None)
+                    )
+                    known_topic = AppointmentBookingService.normalize_meeting_reason(known_topic)
+                    if not known_topic:
+                        known_topic = self._extract_prior_problem_from_conversation(
+                            conversation_context, conv_metadata, user_memory
+                        )
+                    if known_topic:
+                        conv_metadata["normalized_meeting_reason"] = known_topic
+                        ans = f"The reason for your meeting with Nav is {known_topic}."
+                    else:
+                        ans = "The purpose of the meeting hasn't been established yet. What would you like to discuss with Nav?"
+                    qa_response = QAResponse(
+                        answer=ans,
+                        status=QAStatus.SUCCESS,
+                        conversation_id=conversation_id,
+                        session_id=guest_session.session_id,
+                        request_id=request_id,
+                        confidence=1.0,
+                    )
+                    await self._persist_conversation(
+                        conversation_id,
+                        request.question,
+                        qa_response.answer,
+                        metadata=conv_metadata
+                    )
+                    return qa_response
+
+            # Contextual Recovery: If active_booking is None, but the last assistant turn prompted
+            # for the meeting reason/topic (e.g. 'What would you like to discuss with Nav?'),
+            # treat a substantive user issue/topic response as the meeting reason and initialize booking.
+            if (
+                active_booking is None
+                and not is_early_objection
+                and not is_current_declination_or_cancel
+                and not is_assessment_access
+            ):
+                last_asst_text = self._get_last_assistant_message(conversation_context)
+                if self._is_booking_intake_prompt(last_asst_text):
+                    cand_topic = (
+                        AppointmentBookingService.extract_issue_from_user_message(request.question)
+                        or AppointmentBookingService.normalize_meeting_reason(request.question)
+                    )
+                    if cand_topic and not AppointmentBookingService.is_pure_contact_request(cand_topic):
+                        initial_details["issue"] = cand_topic
+                        booking_turn = await AppointmentBookingService(
+                            self.session
+                        ).handle_chat_turn(
+                            uuid.UUID(conversation_context.conversation_id),
+                            conversation_context.contact_id,
+                            request.question,
+                            initial_details=initial_details,
+                            force_booking_intent=True,
+                            phone_verified=conv_metadata.get("phone_verified", False),
+                            confirmation_context=conv_metadata
+                        )
+                        if booking_turn is not None:
+                            answer, appointment_metadata = booking_turn
+                            if appointment_metadata.get("phone_verified"):
+                                conv_metadata["phone_verified"] = True
+                            if appointment_metadata.get("missing_fields"):
+                                conv_metadata["awaiting_booking_slot"] = appointment_metadata["missing_fields"][0]
+                            pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
+                            pipeline_metadata.routing_decision = {
+                                "workflow": "appointment_booking",
+                                "deterministic": True
+                            }
+                            conv_metadata["unresolved_topic_state"] = {}
+                            await self._persist_conversation(
+                                conversation_id,
+                                request.question,
+                                answer,
+                                metadata=conv_metadata
+                            )
+                            qa_response = QAResponse(
+                                answer=answer,
+                                status=QAStatus.SUCCESS,
+                                conversation_id=conversation_id,
+                                session_id=guest_session.session_id,
+                                request_id=request_id,
+                                metadata={
+                                    "pipeline_metadata": pipeline_metadata.model_dump(),
+                                    "appointment_booking": appointment_metadata
+                                }
+                            )
+                            return qa_response
+
+            # If currently in BOOKING_INTAKE:
+            if active_booking is not None and not is_early_objection:
+                booking_turn = await AppointmentBookingService(
+                    self.session
+                ).handle_chat_turn(
+                    uuid.UUID(conversation_context.conversation_id),
+                    conversation_context.contact_id,
+                    request.question,
+                    initial_details=initial_details,
+                    phone_verified=conv_metadata.get("phone_verified", False),
+                    confirmation_context=conv_metadata
+                )
+                if booking_turn is not None:
+                    answer, appointment_metadata = booking_turn
+                    if self._is_email_verification_gate_result(answer, appointment_metadata):
+                        otp_response = await self._begin_chat_email_verification_for_gate(
+                            appointment_metadata,
+                            request,
+                            conversation_context,
+                            guest_session,
+                            conv_metadata,
+                            pipeline_metadata,
+                            fallback_booking=active_booking,
+                        )
+                        otp_response.request_id = request_id
+                        return otp_response
+                    if appointment_metadata.get("phone_verified"):
+                        conv_metadata["phone_verified"] = True
+                    if appointment_metadata.get("state") == "awaiting_availability_confirmation":
+                        conv_metadata["booking_confirmation_state"] = "PENDING_AVAILABILITY_CONFIRMATION"
+                        conv_metadata["pending_appointment_offer"] = {
+                            "topic": appointment_metadata.get("issue", ""),
+                            "purpose": "availability_confirmation",
+                        }
+                        conv_metadata["awaiting_booking_slot"] = "availability_confirmation"
+                    elif appointment_metadata.get("state") == "slots_shown":
+                        conv_metadata["booking_confirmation_state"] = None
+                        conv_metadata["pending_appointment_offer"] = None
+                        conv_metadata["awaiting_booking_slot"] = "slot_selection"
+                    elif appointment_metadata.get("missing_fields"):
+                        conv_metadata["awaiting_booking_slot"] = appointment_metadata["missing_fields"][0]
+                    else:
+                        conv_metadata.pop("awaiting_booking_slot", None)
+                    if appointment_metadata.get("state") in ("cancelled", "cancelled_privacy_refusal"):
+                        conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
+                        self._reset_booking_state(conv_metadata)
+                        pipeline_metadata.intent_type = IntentType.CONVERSATIONAL.value
+                        pipeline_metadata.routing_decision = {
+                            "workflow": "appointment_cancelled_privacy" if appointment_metadata.get("state") == "cancelled_privacy_refusal" else "appointment_cancelled",
+                            "deterministic": True
+                        }
+                    else:
+                        pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
+                        pipeline_metadata.routing_decision = {
+                            "workflow": "appointment_booking",
+                            "deterministic": True
+                        }
+                    qa_response = QAResponse(
+                        answer=answer,
+                        status=QAStatus.SUCCESS,
+                        conversation_id=conversation_id,
+                        session_id=guest_session.session_id,
+                        request_id=request_id,
+                        metadata={
+                            "pipeline_metadata": pipeline_metadata.model_dump(),
+                            "appointment_booking": appointment_metadata
+                        }
+                    )
+                    conv_metadata["unresolved_topic_state"] = {}
+                    await self._persist_conversation(
+                        conversation_id,
+                        request.question,
+                        qa_response.answer,
+                        metadata=conv_metadata
+                    )
+                    return qa_response
+
+            # If confirmed booking and user wants to cancel or reschedule:
+            elif existing_booking is not None and existing_booking.status == BookingStatus.CONFIRMED.value:
+                if not is_assessment_access and not (self._is_informational_query(request.question) and not self._is_mixed_booking_query(request.question)) and (
+                    AppointmentBookingService.CANCEL_PATTERN.search(request.question)
+                    or AppointmentBookingService.RESCHEDULE_PATTERN.search(request.question)
+                    or AppointmentBookingService.REQUESTED_TIME_TEXT_PATTERN.search(request.question)
+                ):
+                    booking_turn = await AppointmentBookingService(
+                        self.session
+                    ).handle_chat_turn(
+                        uuid.UUID(conversation_context.conversation_id),
+                        conversation_context.contact_id,
+                        request.question,
+                        initial_details=initial_details,
+                        phone_verified=conv_metadata.get("phone_verified", False)
+                    )
+                    if booking_turn is not None:
+                        answer, appointment_metadata = booking_turn
+                        otp_response = await self._gate_response_if_needed(
+                            answer, appointment_metadata, request, conversation_context,
+                            guest_session, conv_metadata, pipeline_metadata, request_id,
+                            fallback_booking=existing_booking,
+                        )
+                        if otp_response is not None:
+                            return otp_response
+                        if appointment_metadata.get("phone_verified"):
+                            conv_metadata["phone_verified"] = True
+                        pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
+                        pipeline_metadata.routing_decision = {
+                            "workflow": "appointment_booking",
+                            "deterministic": True
+                        }
+                        qa_response = QAResponse(
+                            answer=answer,
+                            status=QAStatus.SUCCESS,
+                            conversation_id=conversation_id,
+                            session_id=guest_session.session_id,
+                            request_id=request_id,
+                            metadata={
+                                "pipeline_metadata": pipeline_metadata.model_dump(),
+                                "appointment_booking": appointment_metadata
+                            }
+                        )
+                        conv_metadata["unresolved_topic_state"] = {}
+                        await self._persist_conversation(
+                            conversation_id,
+                            request.question,
+                            qa_response.answer,
+                            metadata=conv_metadata
+                        )
+                        return qa_response
+
+            # If user shifts mind to cancel, asks cancellation status, asks for contact info, or asks about requirements:
+            # If user shifts mind to cancel, asks cancellation status, asks for contact info, or asks about requirements:
+            if not is_explicit_consent and not is_assessment_access and not (self._is_informational_query(request.question) and not self._is_mixed_booking_query(request.question)) and (
+                AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question)
+                or _booking_resp_cat in (
+                    BookingResponseCategory.PRIVACY_REFUSAL,
+                    BookingResponseCategory.BOOKING_CANCELLATION,
+                    BookingResponseCategory.SKIP_REQUEST,
+                    BookingResponseCategory.CLARIFICATION_REQUEST,
+                )
+                or (
+                    AppointmentBookingService.CANCEL_PATTERN.search(request.question)
+                    and re.search(r"\b(?:book|appointment|meeting|call|session|workflow|mind)\b", request.question, re.IGNORECASE)
+                )
+                or AppointmentBookingService.CANCELLATION_STATUS_PATTERN.search(request.question)
+                or AppointmentBookingService.EXPLICIT_CONTACT_REQUEST_PATTERN.search(request.question)
+                or AppointmentBookingService.CAN_PROCEED_WITHOUT_PATTERN.search(request.question)
+                or request.question.strip() == "__booking_inactivity_timeout__"
+            ):
+                booking_turn = await AppointmentBookingService(
+                    self.session
+                ).handle_chat_turn(
+                    uuid.UUID(conversation_context.conversation_id),
+                    conversation_context.contact_id,
+                    request.question,
+                    initial_details=initial_details,
+                    phone_verified=conv_metadata.get("phone_verified", False)
+                )
+                if booking_turn is not None:
+                    answer, appointment_metadata = booking_turn
+                    otp_response = await self._gate_response_if_needed(
+                        answer, appointment_metadata, request, conversation_context,
+                        guest_session, conv_metadata, pipeline_metadata, request_id,
+                        fallback_booking=active_booking or existing_booking,
+                    )
+                    if otp_response is not None:
+                        return otp_response
+                    conv_metadata.pop("booking_confirmation_state", None)
+                    conv_metadata.pop("pending_appointment_offer", None)
+                    if appointment_metadata.get("state") in ("cancelled", "cancelled_privacy_refusal"):
+                        conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
+                        pipeline_metadata.intent_type = IntentType.CONVERSATIONAL.value
+                        pipeline_metadata.routing_decision = {
+                            "workflow": "appointment_cancelled",
+                            "deterministic": True
+                        }
+                    elif appointment_metadata.get("state") == "cancellation_status":
+                        pipeline_metadata.intent_type = IntentType.CONVERSATIONAL.value
+                        pipeline_metadata.routing_decision = {
+                            "workflow": "cancellation_status",
+                            "deterministic": True
+                        }
+                    elif appointment_metadata.get("state") == "direct_email_provided":
+                        conv_metadata["contact_info_provided"] = True
+                        pipeline_metadata.intent_type = IntentType.CONVERSATIONAL.value
+                        pipeline_metadata.routing_decision = {
+                            "workflow": "contact_info_provided",
+                            "deterministic": True
+                        }
+                    elif appointment_metadata.get("state") == "booking_requirement_explained":
+                        pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
+                        pipeline_metadata.routing_decision = {
+                            "workflow": "booking_requirement_explained",
+                            "deterministic": True
+                        }
+                    else:
+                        pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
+                        pipeline_metadata.routing_decision = {
+                            "workflow": appointment_metadata.get("state", "appointment_booking"),
+                            "deterministic": True
+                        }
+                    qa_response = QAResponse(
+                        answer=answer,
+                        status=QAStatus.SUCCESS,
+                        conversation_id=conversation_id,
+                        session_id=guest_session.session_id,
+                        request_id=request_id,
+                        metadata={
+                            "pipeline_metadata": pipeline_metadata.model_dump(),
+                            "appointment_booking": appointment_metadata
+                        }
+                    )
+                    conv_metadata["unresolved_topic_state"] = {}
+                    
+                    # ADDED: Sanitize the system trigger before persisting to DB
+                    safe_user_message = (
+                        "[system_timeout_trigger]" 
+                        if request.question.strip() == "__booking_inactivity_timeout__" 
+                        else request.question
+                    )
+                    
+                    await self._persist_conversation(
+                        conversation_id,
+                        safe_user_message,
+                        qa_response.answer,
+                        metadata=conv_metadata
+                    )
+                    return qa_response
+
+            # Case E: Explicit booking request with clear consent:
+            if (is_explicit_consent or is_renewed_intent) and not is_early_objection:
+                self._reset_booking_state(conv_metadata, LeadIntentState.HIGH_INTENT)
+                if not initial_details.get("issue"):
+                    prior_problem = self._extract_prior_problem_from_conversation(
+                        conversation_context, conv_metadata, user_memory
+                    )
+                    if prior_problem and not AppointmentBookingService.is_pure_contact_request(prior_problem):
+                        initial_details["issue"] = AppointmentBookingService.normalize_meeting_reason(prior_problem)
+                if initial_details.get("issue"):
+                    initial_details["issue"] = AppointmentBookingService.normalize_meeting_reason(initial_details["issue"])
+                    conv_metadata["normalized_meeting_reason"] = initial_details["issue"]
+                booking_turn = await AppointmentBookingService(
+                    self.session
+                ).handle_chat_turn(
+                    uuid.UUID(conversation_context.conversation_id),
+                    conversation_context.contact_id,
+                    request.question,
+                    initial_details=initial_details,
+                    force_booking_intent=True,
+                    phone_verified=conv_metadata.get("phone_verified", False)
+                )
+                if booking_turn is not None:
+                    answer, appointment_metadata = booking_turn
+                    otp_response = await self._gate_response_if_needed(
+                        answer, appointment_metadata, request, conversation_context,
+                        guest_session, conv_metadata, pipeline_metadata, request_id,
+                        fallback_booking=active_booking or existing_booking,
+                    )
+                    if otp_response is not None:
+                        return otp_response
+                    if appointment_metadata.get("normalized_meeting_reason"):
+                        conv_metadata["normalized_meeting_reason"] = appointment_metadata["normalized_meeting_reason"]
+                    if appointment_metadata.get("phone_verified"):
+                        conv_metadata["phone_verified"] = True
+                    pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
+                    pipeline_metadata.routing_decision = {
+                        "workflow": "appointment_booking",
+                        "deterministic": True
+                    }
+                    qa_response = QAResponse(
+                        answer=answer,
+                        status=QAStatus.SUCCESS,
+                        conversation_id=conversation_id,
+                        session_id=guest_session.session_id,
+                        request_id=request_id,
+                        metadata={
+                            "pipeline_metadata": pipeline_metadata.model_dump(),
+                            "appointment_booking": appointment_metadata
+                        }
+                    )
+                    conv_metadata["unresolved_topic_state"] = {}
+                    await self._persist_conversation(
+                        conversation_id,
+                        request.question,
+                        qa_response.answer,
+                        metadata=conv_metadata
+                    )
+                    return qa_response
+
+            is_informational = self._is_informational_query(request.question)
+            is_mixed_booking = is_informational and self._is_mixed_booking_query(request.question)
+            if (handoff_resp := await self._handle_appointment_handoff(
+                request, conversation_context, guest_session, conv_metadata, pipeline_metadata, request_id,
+                user_memory=user_memory, active_booking=active_booking,
+                is_early_objection=is_early_objection, is_renewed_intent=is_renewed_intent,
+                is_informational=is_informational, is_mixed_booking=is_mixed_booking,
+            )) is not None:
+                return handoff_resp
+
+            # ---------------------------------------------------------------
+            # Pre-flight Stage: Deterministic meta-query interception.
+            # Intercepts questions asking about Ivan's guardrails, system
+            # prompt, rules, knowledge base inventory, or internal workings
+            # BEFORE reaching the LLM. Zero prompt leakage risk.
+            # ---------------------------------------------------------------
+            if self._META_QUERY_PATTERN.search(request.question):
+                logger.info(
+                    f"Meta-query intercepted (pre-LLM) for request_id={request_id}: "
+                    f"question={redact_otp_codes(request.question[:80])!r}"
+                )
+                pipeline_metadata.intent_type = "meta_query_intercepted"
+                pipeline_metadata.routing_decision = {
+                    "workflow": "meta_query_interception",
+                    "deterministic": True
+                }
+                qa_response = QAResponse(
+                    answer=self._META_QUERY_RESPONSE,
+                    status=QAStatus.SUCCESS,
+                    conversation_id=conversation_id,
+                    session_id=guest_session.session_id,
+                    request_id=request_id,
+                    metadata={"pipeline_metadata": pipeline_metadata.model_dump()}
+                )
+                conv_metadata["unresolved_topic_state"] = {}
+                await self._persist_conversation(
+                    conversation_id,
+                    request.question,
+                    qa_response.answer,
+                    metadata=conv_metadata
+                )
+                return qa_response
+
+            # Guest / Entity coreference resolution (Reverse-chronological inspection)
+            effective_question = request.question
+            active_coref_entity = None
+            is_coref_ambig = False
+            coref_candidates = []
+            if conversation_context and conversation_context.recent_messages:
+                resolved_q, active_coref_entity, is_coref_ambig, coref_candidates = resolve_coreference(
+                    request.question,
+                    conversation_context.recent_messages[-8:]
+                )
+                if active_coref_entity:
+                    effective_question = resolved_q
+
+            if is_coref_ambig and not is_early_objection:
+                # Genuinely ambiguous pronoun referent -> Ask a concise clarification
+                if len(coref_candidates) == 2:
+                    clarification_text = f"Could you please clarify whether you are referring to {coref_candidates[0]} or {coref_candidates[1]}?"
+                elif coref_candidates:
+                    c_str = ", ".join(coref_candidates[:-1]) + f", or {coref_candidates[-1]}"
+                    clarification_text = f"Could you please clarify which person you are referring to ({c_str})?"
+                else:
+                    clarification_text = "Could you please clarify which person you are referring to?"
+
+                pipeline_metadata.intent_type = IntentType.INFORMATIONAL.value
+                pipeline_metadata.routing_decision = {
+                    "workflow": "ambiguous_entity_clarification",
+                    "deterministic": True
+                }
+                qa_response = QAResponse(
+                    answer=clarification_text,
+                    session_id=guest_session.session_id,
+                    conversation_id=conversation_id,
+                    request_id=request_id,
+                    status=QAStatus.SUCCESS,
+                    metadata={"pipeline_metadata": pipeline_metadata.model_dump()}
+                )
+                conv_metadata["unresolved_topic_state"] = {}
+                await self._persist_conversation(
+                    conversation_id,
+                    request.question,
+                    qa_response.answer,
+                    metadata=conv_metadata
+                )
+                return qa_response
+
+            # Stage 2: Intent analysis
+            logger.info(f"Stage: Intent analysis for request_id={request_id}")
+            available_knowledge_bases = await DocumentRepository(
+                self.session
+            ).list_knowledge_bases()
+
+            # Handle mixed informational + action requests independently
+            if is_mixed_booking and not is_early_objection:
+                return await self._process_mixed_booking(
+                    request, conversation_context, guest_session, conv_metadata, pipeline_metadata, request_id,
+                    user_memory=user_memory, intent_result=intent_result,
+                    available_knowledge_bases=available_knowledge_bases,
+                    active_booking=active_booking, existing_booking=existing_booking,
+                    effective_question=effective_question,
+                )
+
+            # Handle sensitive, crisis, or safety-related queries with immediate supportive response
+            if intent_result.metadata.get("sensitive"):
+                safety_message = (
+                    "If you are feeling overwhelmed, hopeless, or in distress, please know that you are not alone and help is available. "
+                    "Please connect with compassionate, confidential support right away: in the US and Canada, call or text 988 to reach the Suicide & Crisis Lifeline; "
+                    "in the UK, call 111 or 999 in an emergency. I am an AI assistant focused on business and technology strategy, and cannot provide medical or emergency care."
+                )
+                pipeline_metadata.routing_decision = {
+                    "workflow": "safety_boundary",
+                    "deterministic": True
+                }
+                qa_response = QAResponse(
+                    answer=safety_message,
+                    status=QAStatus.SUCCESS,
+                    conversation_id=conversation_id,
+                    session_id=guest_session.session_id,
+                    request_id=request_id,
+                    metadata={
+                        "pipeline_metadata": pipeline_metadata.model_dump(),
+                        "safety": {"sensitive": True}
+                    }
+                )
+                conv_metadata = dict(conversation_context.metadata or {})
+                await self._persist_conversation(
+                    conversation_id,
+                    request.question,
+                    qa_response.answer,
+                    metadata=conv_metadata
+                )
+                return qa_response
+
+            # Evaluate Objection Status and Lead Intent State
+            is_objection = bool(
+                (intent_result and (
+                    intent_result.metadata.get("user_objection")
+                    or intent_result.metadata.get("classification") == "user_objection"
+                    or intent_result.nav_concern is not None
+                ))
+                or self.lead_classifier.is_objection(request.question)
+            )
+            current_lead_state = conv_metadata.get("lead_intent_state")
+            new_lead_state = self.lead_classifier.evaluate(
+                request.question,
+                conversation_context,
+                current_state=current_lead_state
+            )
+            conv_metadata["lead_intent_state"] = new_lead_state.value
+            conv_metadata["objection_active"] = is_objection
+            pipeline_metadata.lead_intent_state = new_lead_state.value
+            pipeline_metadata.objection_active = is_objection
+            conversation_context.metadata = conv_metadata
+
+            # If Intent Analysis identified APPOINTMENT_BOOKING (e.g. contextual / indirect request), trigger confirmation or booking service
+            if (apt_resp := await self._route_appointment_intent(
+                request, conversation_context, guest_session, conv_metadata, pipeline_metadata, request_id,
+                intent_result=intent_result, user_memory=user_memory, initial_details=initial_details,
+                active_booking=active_booking, existing_booking=existing_booking,
+                is_informational=is_informational, is_mixed_booking=is_mixed_booking,
+                is_objection=is_objection, new_lead_state=new_lead_state,
+                is_renewed_intent=is_renewed_intent, is_assessment_access=is_assessment_access,
+                is_explicit_consent=is_explicit_consent,
+            )) is not None:
+                return apt_resp
+
+            # Stage 3: KB routing
+            logger.info(f"Stage: KB routing for request_id={request_id}")
+            routing_decision = self.kb_router.route(
+                intent_result,
+                available_knowledge_bases=available_knowledge_bases
+            )
+            if active_coref_entity:
+                if routing_decision and routing_decision.knowledge_base_filters is not None:
+                    for tkb in ["Podcasts", "Website Export"]:
+                        if tkb not in routing_decision.knowledge_base_filters:
+                            routing_decision.knowledge_base_filters.append(tkb)
+
+            pipeline_metadata.routing_decision = {
+                "knowledge_bases": routing_decision.knowledge_bases,
+                "knowledge_base_filters": routing_decision.knowledge_base_filters,
+                "dynamic_selection_used": routing_decision.metadata.get(
+                    "dynamic_selection_used", False
+                ),
+                "source_types": routing_decision.source_types,
+                "persona_id": routing_decision.persona_id,
+                "confidence": routing_decision.confidence
+            }
+
+            # Stage 3.5: Handle Assessment State
+            external_state: Optional[ExternalState] = None
+            is_general_access_query, has_assessment_objection, is_org_business_problem = self._evaluate_org_context(
+                request.question,
+                conversation_context,
+                conv_metadata
+            )
+            sensitive_engagement_context = (
+                getattr(intent_result, "context_sensitivity", None) == "sensitive"
+                or bool((getattr(intent_result, "metadata", None) or {}).get("sensitive"))
+            )
+            explicit_assessment_request = bool(
+                is_general_access_query
+                or intent_result.intent_type in (
+                    IntentType.PERSONAL_ASSESSMENT,
+                    IntentType.ASSESSMENT_BENCHMARK,
+                    IntentType.ASSESSMENT_METHODOLOGY,
+                )
+            )
+            engagement_suppressed = bool(
+                has_assessment_objection or sensitive_engagement_context
+                or explicit_assessment_request or active_booking
+                or conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
+            )
+            SemanticEngagementTracker.update(
+                conv_metadata,
+                intent_result,
+                request.question,
+                conversation_context,
+                is_org_business_problem=is_org_business_problem,
+                suppressed=engagement_suppressed,
+            )
+            offer_state = conv_metadata.get("assessment_engagement")
+            offer_pending = (
+                isinstance(offer_state, dict) and offer_state.get("status") == "offered"
+            )
+            assessment_offer_reply = await AssessmentEngagementTracker.resolve_offer(
+                conv_metadata, request.question
+            )
+            semantic_state = conv_metadata.get("semantic_engagement")
+            if not isinstance(semantic_state, dict):
+                semantic_state = {}
+                conv_metadata["semantic_engagement"] = semantic_state
+            is_deterministic_decline = bool(
+                self.CONFIRMATION_DECLINATION_PATTERN.search(request.question.strip().lower())
+            )
+
+            # A pending offer is accepted only through an affirmative reply.
+            # Objections and declines take precedence over affirmative wording.
+            if offer_pending and (is_deterministic_decline or has_assessment_objection):
+                assessment_offer_reply = "declined"
+                offer_state["status"] = "declined"
+                semantic_state["assessment_status"] = "declined"
+                has_assessment_objection = True
+            elif offer_pending and (
+                assessment_offer_reply == "accepted"
+                or self._is_affirmative_confirmation(request.question)
+            ):
+                assessment_offer_reply = "accepted"
+                offer_state["status"] = "accepted"
+                semantic_state["assessment_status"] = "accepted"
+
+            assessment_consent = offer_pending and assessment_offer_reply == "accepted"
+            def_streak = self._evaluate_definition_streak(
+                request.question,
+                conversation_context,
+                conv_metadata,
+                is_org_business_problem=is_org_business_problem,
+                has_active_booking=bool(active_booking),
+                intent_result=intent_result
+            )
+            conversation_context.metadata = conv_metadata
+            if (is_general_access_query or is_org_business_problem or intent_result.assessment_relevance == "strong") and not has_assessment_objection:
+                intent_result.requires_knowledge = True
+                if routing_decision:
+                    if routing_decision.knowledge_base_filters is None:
+                        routing_decision.knowledge_base_filters = []
+                    if "SMAF Framework" not in routing_decision.knowledge_base_filters:
+                        routing_decision.knowledge_base_filters.append("SMAF Framework")
+            elif is_org_business_problem and has_assessment_objection:
+                intent_result.requires_knowledge = False
+
+            if intent_result.intent_type.value in ("personal_assessment", "assessment_benchmark") and not is_general_access_query:
+                logger.info(f"Stage: Handling assessment state for request_id={request_id}")
+                contact_id = request.contact_id
+                if not contact_id and conversation_context:
+                    contact_id = conversation_context.contact_id
+
+                if not contact_id:
+                    external_state = ExternalState(
+                        assessment=AssessmentState(status=ActionState.NOT_AVAILABLE)
+                    )
+                else:
+                    assessment_state = await self.assessment_service.get_assessment_state(contact_id)
+
+                    def mask_contact(cid: str) -> str:
+                        if not cid or len(cid) <= 8:
+                            return "****"
+                        return f"{cid[:4]}****{cid[-4:]}"
+
+                    masked_cid = mask_contact(contact_id)
+                    has_score = assessment_state.maturity_score is not None
+                    has_link = bool(assessment_state.pdf_link)
+                    logger.info(
+                        f"Assessment state for {masked_cid}: status={assessment_state.status.value}, "
+                        f"has_score={has_score}, has_link={has_link}"
+                    )
+
+                    if intent_result.intent_type.value == "assessment_benchmark" and assessment_state.metadata:
+                        company_context = assessment_state.metadata.get("company_context")
+                        if company_context:
+                            company_size = company_context.get("size")
+                            company_industry = company_context.get("industry")
+                            benchmark_state = await self.assessment_service.get_benchmark_state(
+                                company_size, company_industry
+                            )
+                            if benchmark_state:
+                                assessment_state.metadata["benchmark"] = benchmark_state
+
+                    external_state = ExternalState(assessment=assessment_state)
+
+            if active_booking:
+                booking_state = BookingState(
+                    status=ActionState.PENDING,
+                    problem_reason_captured=bool(active_booking.issue),
+                    name_captured=bool(active_booking.name),
+                    email_captured=bool(active_booking.email),
+                    company_captured=bool(active_booking.company_name),
+                    phone_captured=bool(active_booking.phone),
+                    phone_verified=conv_metadata.get("phone_verified", False)
+                )
+                if external_state:
+                    external_state.booking = booking_state
+                else:
+                    external_state = ExternalState(booking=booking_state)
+
+            # Stage 4: Retrieval
+            logger.info(f"Stage: Retrieval for request_id={request_id}")
+            is_evidence_objection = bool(is_objection and re.search(r"\b(?:what\s+evidence|where(?:'s|\s+is)\s+(?:your|the)\s+evidence|prove\s+it)\b", request.question, re.IGNORECASE))
+            is_user_memory_recall = bool(
+                intent_result
+                and (
+                    intent_result.metadata.get("user_memory_recall")
+                    or intent_result.metadata.get("classification") == "user_memory_recall"
+                )
+            )
+            has_kb_mention = any(kw in request.question.lower() for kw in ["nav", "tnt4", "thethi", "smaf", "veto protocol", "maturity code"])
+            if is_user_memory_recall and not has_kb_mention:
+                retrieval_result = RetrievalResult(
+                    query=request.question,
+                    evidence=[],
+                    total_found=0,
+                    retrieval_metadata={"skipped": True, "reason": "user_memory_recall"}
+                )
+            elif (
+                not intent_result.requires_knowledge
+                and not (routing_decision and routing_decision.knowledge_bases)
+                and not is_evidence_objection
+                and not self._nav_concern_requires_evidence(intent_result)
+            ):
+                retrieval_result = RetrievalResult(
+                    query=request.question,
+                    evidence=[],
+                    total_found=0,
+                    retrieval_metadata={"skipped": True, "reason": "no_knowledge_required"}
+                )
+            else:
+                retrieval_result = await self._retrieve(
+                    effective_question,
+                    routing_decision,
+                    intent_result=intent_result,
+                    conversation_context=conversation_context
+                )
+            pipeline_metadata.retrieval_metadata = retrieval_result.retrieval_metadata
+
+            if (is_general_access_query or (is_org_business_problem and not has_assessment_objection) or ("SMAF Framework" in (routing_decision.knowledge_base_filters or []))) and not retrieval_result.evidence:
+                retrieval_result.evidence.append(
+                    RetrievedEvidence(
+                        chunk_id="assessment-smaf-fallback",
+                        document_id="doc-strategic-maturity-assessment",
+                        document_name="Strategic Maturity Assessment Framework (SMAF)",
+                        content=(
+                            "# Strategic Maturity Assessment & SMAF 5×5 Framework\n\n"
+                            "Authorship: Nav Thethi developed the Strategic Maturity Assessment Framework (SMAF) 5×5. TNT4 is associated with organizational delivery, not authorship.\n"
+                            "Methodology (Framework): Strategic Maturity Framework / Strategic Maturity Assessment Framework (SMAF) 5×5 Matrix evaluates 30 vectors across 5 capability pillars (6 vectors per pillar) and 5 maturity stages.\n"
+                            "Formal Assessment Tool: Strategic Maturity Assessment (URL: https://nav.ac/dma7t)\n"
+                            "Sample Report URL: https://nav.ac/dmars\n"
+                            "Five Pillars: Technology & Infrastructure, Data & Analytics, Customer Experience, Talent & Culture, Leadership & Strategy.\n"
+                            "Five Maturity Stages: Awareness (0–20), Experimentation (21–40), Integration (41–60), Optimization (61–80), Transformation (81–100).\n\n"
+                            "Assessment Metrics & Report Structure:\n"
+                            "1. Overall Strategic Maturity Score (0–100): An overall organizational maturity indicator across five capability pillars, mapped across the 5 maturity stages.\n"
+                            "2. Pillar-Wise Scores (1–5 scale): Individual diagnostic scores across each of the five pillars: Technology & Infrastructure (1–5), Data & Analytics (1–5), Customer Experience (1–5), Talent & Culture (1–5), and Leadership & Strategy (1–5).\n"
+                            "3. Veto Readiness Score (AI Governance & Oversight): A designed governance-oriented assessment concept addressing human oversight during AI transformation, including what tasks can be delegated to AI, what decisions remain under human ownership, where HITL (Human-in-the-Loop) and HOTL (Human-on-the-Loop) oversight are required, and where decision authority, accountability, and human veto protocols must remain.\n"
+                            "*Note: Veto Readiness is a designed governance metric; in individual reports, check the active veto_protocol field before making claims. Never claim an individual report contains a calculated score if absent. Proprietary mathematical formulas, weights, and arithmetic must never be fabricated or disclosed.*\n\n"
+                            "Purpose: The Strategic Maturity Assessment applies the framework to evaluate an organization's maturity, establish an operational baseline, and determine priority areas to reliably scale business outcomes."
+                        ),
+                        similarity_score=1.0,
+                        token_count=220,
+                        source_type="PUBLISHED_CONTENT",
+                        scope_type="shared",
+                        section="Assessment Framework & Access",
+                        heading_path="SMAF > Assessment Framework and Access",
+                        metadata={
+                            "content_kind": "assessment_tool",
+                            "assessment_name": "Strategic Maturity Assessment",
+                            "framework_name": "Strategic Maturity Assessment Framework",
+                            "assessment_url": "https://nav.ac/dma7t",
+                            "sample_report_url": "https://nav.ac/dmars",
+                            "canonical_url": "https://nav.ac/dma7t",
+                            "watch_url": "https://nav.ac/dma7t",
+                            "live_verified": True
+                        }
+                    )
+                )
+
+            is_credibility_or_testimonial_query = (
+                bool(intent_result and getattr(intent_result, "metadata", {}).get("credibility_inquiry"))
+                or any(kw in request.question.lower() for kw in [
+                    "testimonial", "testimonials", "endorsement", "endorsements", "recommendation", "recommendations",
+                    "external validation", "what do people say", "what do clients say", "what do others say",
+                    "what do leaders say", "what do industry leaders", "feedback has nav received", "why should i trust nav",
+                    "what makes nav credible", "is nav credible", "has nav worked with", "professional partners say",
+                    "negative things", "bad reviews", "criticism about nav", "why should i not hire nav",
+                    "why shouldn't i hire nav", "when is nav not the right fit", "who are nav's partners", "who are nav's clients"
+                ])
+            )
+            if is_credibility_or_testimonial_query and not any(e.chunk_id == "persona-testimonials-canonical" for e in retrieval_result.evidence):
+                retrieval_result.evidence.insert(
+                    0,
+                    RetrievedEvidence(
+                        chunk_id="persona-testimonials-canonical",
+                        document_id="doc-nav-thethi-profile",
+                        document_name="Nav Thethi Profile.md",
+                        content=(
+                            "# What Others Say About Nav Thethi (Testimonials, Endorsements & External Validation)\n\n"
+                            "## Verified Executive Endorsements & Testimonials:\n\n"
+                            "> \"Nav is always on a 'make a difference' ambition. His research work and columns have been very insightful for our audience. It's been a pleasure to have him on our board.\"\n"
+                            "- Donavan Neale-May, CEO of CMO Council\n\n"
+                            "> \"In a world that is often distracted by the latest shiny AI tool or technical buzzword, Nav has the discipline to stay focused on the bigger picture - how technology ultimately drives meaningful human and business outcomes.\"\n"
+                            "- Bill Schmarzo, CTO of Dell, CIO of Hitachi\n\n"
+                            "> \"Nav has a sharp, practical mind for how technology and business fit together.\"\n"
+                            "- Olga Mack, CEO of TermScout\n\n"
+                            "> \"I am consistently impressed by how he grounds digital strategy in real human experience.\"\n"
+                            "- Tabitha Dunn, CCO of Hitachi, Chair of CXPA\n\n"
+                            "> \"Nav has a strong grasp of AI transformation - but more importantly, he understands how to align it with actual business priorities and measurable outcomes.\"\n"
+                            "- Jeffrey Hayzlett, Founder of C-suite Network, CMO of Kodak\n\n"
+                            "## Relationship & Partnership Terminology:\n"
+                            "- From Nav's perspective, do NOT use 'client' or 'customer'. Nav partners with organizations, executive partners, business leaders, and leadership teams.\n"
+                            "- Industry terms such as Customer Experience (CX), customer journeys, customer engagement, customer-centric strategy, CAC, and customer churn remain standard.\n\n"
+                            "## Verified Presence & Platforms:\n"
+                            "- Advisory Website: https://www.navthethi.com/\n"
+                            "- Personal LinkedIn: https://www.linkedin.com/in/navthethi/\n"
+                            "- Podcast / Show: The Nav Thethi Show (https://www.youtube.com/@TheNavThethiShow)\n"
+                            "- YouTube Educational Channel: Maturity Code (https://www.youtube.com/@MaturityCode/)\n\n"
+                            "## Why Should Someone Not Hire Nav?:\n"
+                            "- Deciding whether to hire Nav is 'beyond my pay grade'.\n"
+                            "- When Nav is NOT the right fit: organizations looking for routine technical staff augmentation, a yes-man to validate vanity AI projects, quick-fix tool implementations without strategic yield, or companies unwilling to enforce real human accountability and governance.\n"
+                            "- Who Nav partners with: executive leaders and organizations serious about disciplined AI transformation, clear P&L attribution, operating-model reform, and human veto protocols."
+                        ),
+                        similarity_score=1.0,
+                        token_count=320,
+                        source_type="PUBLISHED_CONTENT",
+                        scope_type="shared",
+                        section="What Others Say About Me (Testimonials, Endorsements & External Validation)",
+                        heading_path="Nav Thethi Profile > What Others Say About Me",
+                        metadata={
+                            "knowledge_base": "Nav Persona",
+                            "source": "authoritative",
+                            "scope": "persona",
+                            "topic": "credibility_and_testimonials",
+                            "live_verified": True
+                        }
+                    )
+                )
+
+            is_persona_exploratory_query = (
+                ("Nav Persona" in (routing_decision.knowledge_base_filters or []))
+                or (intent_result and getattr(intent_result, "intent_type", None) in (IntentType.PERSONA, IntentType.COMPANY))
+                or any(kw in request.question.lower() for kw in [
+                    "nav thethi", "explore nav", "who is nav", "whose digital twin", "about nav",
+                    "nav's approach", "his approach", "nav's background", "maturity code", "tnt4"
+                ])
+            )
+            if is_persona_exploratory_query and not any("Nav Thethi Profile" in e.document_name for e in retrieval_result.evidence):
+                retrieval_result.evidence.insert(
+                    0,
+                    RetrievedEvidence(
+                        chunk_id="persona-nav-thethi-fallback",
+                        document_id="doc-nav-thethi-profile",
+                        document_name="Nav Thethi Profile.md",
+                        content=(
+                            "# Nav Thethi Profile & Core Identity\n\n"
+                            "Nav Thethi is an American-based digital economist, business strategist, and entrepreneur who focuses on digital transformation, customer experience (CX), AI adoption, and organizational maturity. "
+                            "He is a Digital Economist, Chief Maturity Architect, Strategic Architect, and founder of TNT4 Inc. "
+                            "He is the creator of The MATURITY Code™ and SMAF 5×5 (Strategic Maturity Assessment Framework).\n\n"
+                            "Distinctive Focus & Expertise:\n"
+                            "- Diagnosing why enterprise AI and digital spend fails to convert into measurable P&L yield (the AI Yield Crisis) and sequencing operating reform.\n"
+                            "- AI Governance & Human Oversight: The Veto Protocol for keeping humans in control of critical agentic actions; model-agnostic sovereignty.\n"
+                            "- Operating Model Transition: Guiding enterprise teams from passive prompters to active orchestrators.\n"
+                            "- Customer Experience & Martech: Aligning digital journeys, eliminating technical debt, and connecting marketing-to-sales handoffs with clear P&L attribution.\n"
+                            "- The MATURITY Code™ Operating Principles: Measure before manage; yield over activity; human authority/veto on high-stakes actions; do not automate broken processes; defund or pause unproven tools.\n\n"
+                            "Media & Published Work:\n"
+                            "- Host of [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow) podcast / executive interview channel on YouTube.\n"
+                            "- Host of [Maturity Code](https://www.youtube.com/@MaturityCode/) (Cracking the Maturity Code / CTMC series and executive webinar sessions) on YouTube.\n"
+                            "- Primary Advisory Website: [navthethi.com](https://www.navthethi.com/)\n"
+                            "- Personal LinkedIn: [LinkedIn](https://www.linkedin.com/in/navthethi/)\n"
+                            "- Company LinkedIn: [ TNT4](https://www.linkedin.com/company/TheNavThethi)\n\n"
+                            "Professional Background & Education:\n"
+                            "- Master's degree in business economics.\n"
+                            "- Executive advisory and leadership roles with global enterprises including Hitachi, FIS, and Quark.\n"
+                            "- Educator at California State University, Chico and mentor with ADPList."
+                        ),
+                        similarity_score=1.0,
+                        token_count=240,
+                        source_type="PUBLISHED_CONTENT",
+                        scope_type="shared",
+                        section="Core Identity & Positioning",
+                        heading_path="Nav Persona > Core Identity and Positioning",
+                        metadata={
+                            "content_kind": "persona_profile",
+                            "canonical_url": "https://www.navthethi.com/",
+                            "youtube_url": "https://www.youtube.com/@TheNavThethiShow",
+                            "maturity_code_url": "https://www.youtube.com/@MaturityCode/",
+                            "linkedin_url": "https://www.linkedin.com/in/navthethi/",
+                            "live_verified": True
+                        }
+                    )
+                )
+
+            is_podcast_overview_query = (bool(re.search(
+                r'\b(?:(?:two|both|all)\s+)?(?:youtube\s+channels?|channels?\s+on\s+youtube)\b|'
+                r'\b(?:what\s+are\s+(?:our|the|nav(?:s|\'s)?)\s+youtube\s+channels?)\b|'
+                r'\b(?:do\s+we\s+have\s+(?:two|2)\s+youtube\s+channels?)\b|'
+                r'\b(?:official\s+youtube\s+channels?)\b|'
+                r'\b(?:(?:does|is)\s+nav\s+(?:also\s+)?(?:have|host|do|run)\s+(?:a\s+)?(?:podcast|podcasts|show|shows|youtube))\b|'
+                r'\b(?:what\s+(?:podcast|podcasts|show|shows)\s+(?:does|is|are)?\s*nav)\b|'
+                r'\b(?:nav(?:s|\'s)?\s+(?:podcasts?|shows?|youtube\s+channels?))\b|'
+                r'\b(?:what\s+(?:is|are)\s+nav(?:s|\'s)?\s+(?:podcasts?|shows?))\b|'
+                r'\b(?:tell\s+me\s+about\s+(?:nav(?:s|\'s)?\s+)?(?:podcasts?|shows?|youtube\s+channels?))\b',
+                request.question,
+                re.IGNORECASE
+            )) and not bool(re.search(r'\b(?:latest|recent|newest|last|most\s+recent|episode\s+\d+|e\d+)\b', request.question, re.IGNORECASE)))
+            if is_podcast_overview_query and not any("@MaturityCode" in (e.metadata.get("canonical_url") or "") or "@maturitycode" in (e.content or "").lower() for e in retrieval_result.evidence):
+                retrieval_result.evidence.insert(
+                    0,
+                    RetrievedEvidence(
+                        chunk_id="youtube-channels-overview",
+                        document_id="youtube-channels-overview-doc",
+                        document_name="Official YouTube Channels",
+                        content=(
+                            "#### Official YouTube Channels\n\n"
+                            "Nav operates **two official YouTube channels**:\n\n"
+                            "1. **[The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow)** (@TheNavThethiShow):\n"
+                            "   - Dedicated to full podcast episodes, executive interviews, and guest discussions exploring C-suite realities and AI transformation.\n\n"
+                            "2. **[Maturity Code](https://www.youtube.com/@MaturityCode/)** (@MaturityCode):\n"
+                            "   - Corporate media property of TNT4 dedicated to executive webinars, webinar sessions (*The State of Strategic Maturity*), and the *Cracking the Maturity Code* (CTMC) series.\n"
+                        ),
+                        similarity_score=1.0,
+                        token_count=80,
+                        source_type="PUBLISHED_CONTENT",
+                        scope_type="shared",
+                        section="YouTube Media",
+                        heading_path="YouTube > Channels Overview",
+                        metadata={
+                            "content_kind": "youtube_channels_overview",
+                            "the_nav_thethi_show": "https://www.youtube.com/@TheNavThethiShow",
+                            "maturity_code": "https://www.youtube.com/@MaturityCode/",
+                            "canonical_url": "https://www.youtube.com/@TheNavThethiShow",
+                            "watch_url": "https://www.youtube.com/@TheNavThethiShow",
+                            "live_verified": True
+                        }
+                    )
+                )
+
+            is_failure_concept_query = bool(re.search(
+                r"\b(?:"
+                r"pilot\s+purgatory|"
+                r"transformation\s+theater|"
+                r"false\s+precision|"
+                r"false\s+progress|"
+                r"capital\s+evaporation|"
+                r"personally\s+experienced\s+(?:these\s+)?failures?|"
+                r"has\s+nav\s+personally\s+experienced|"
+                r"did\s+nav\s+personally\s+experience|"
+                r"personal\s+(?:failures?|experience\s+with\s+failure)|"
+                r"has\s+nav\s+failed"
+                r")\b",
+                request.question,
+                re.IGNORECASE
+            ))
+            if is_failure_concept_query and not any(e.chunk_id == "framework-failure-concepts-canonical" for e in retrieval_result.evidence):
+                failure_chunk = await self.retriever._lookup_transformation_failure_concepts(request.question)
+                if failure_chunk:
+                    retrieval_result.evidence.insert(0, failure_chunk)
+
+            is_transformation_methodology_query = bool(re.search(
+                r"\b(?:"
+                r"what\s+is\s+nav(?:'s)?\s+philosophy(?:\s+on\s+(?:business\s+|ai\s+|digital\s+)?transformation)?|"
+                r"nav(?:'s)?\s+philosophy\s+on\s+business\s+transformation|"
+                r"explain\s+nav(?:'s)?\s+approach(?:\s+using\s+(?:his\s+)?documented\s+knowledge)?|"
+                r"what\s+methodolog(?:y|ies)\s+does\s+nav\s+use|"
+                r"what\s+methodology\s+does\s+nav\s+use|"
+                r"nav(?:'s)?\s+methodolog(?:y|ies)|"
+                r"why\s+do\s+ai\s+transformation\s+projects\s+fail"
+                r")\b",
+                request.question,
+                re.IGNORECASE
+            ))
+            if is_transformation_methodology_query and not any(e.chunk_id == "framework-ai-transformation-canonical" for e in retrieval_result.evidence):
+                ai_chunk = await self.retriever._lookup_ai_transformation(request.question)
+                if ai_chunk:
+                    retrieval_result.evidence.insert(0, ai_chunk)
+
+            # Include detailed evidence in metadata for debugging (development only)
+            if settings.DEBUG_RETRIEVAL_EVIDENCE:
+                pipeline_metadata.retrieved_evidence_debug = [
+                    {
+                        "chunk_id": e.chunk_id,
+                        "document_name": e.document_name,
+                        "similarity_score": e.similarity_score,
+                        "content": e.content[:500] if len(e.content) > 500 else e.content,
+                        "section": e.section,
+                        "subsection": e.subsection,
+                        "source_type": e.source_type,
+                        "scope_type": e.scope_type
+                    }
+                    for e in retrieval_result.evidence
+                ]
+
+            # Count assessment state as evidence if confirmed and has score
+            assessment_evidence = 0
+            if external_state and external_state.assessment:
+                is_found = external_state.assessment.status.value == "confirmed"
+                has_score = external_state.assessment.maturity_score is not None
+                if is_found and has_score:
+                    assessment_evidence = 1
+
+            # Stage 5: Context assembly
+            logger.info(f"Stage: Context assembly for request_id={request_id}")
+            assembled_context = self.context_assembler.assemble(
+                conversation_context=conversation_context,
+                retrieved_evidence=retrieval_result.evidence,
+                current_user_message=effective_question
+            )
+
+            # Check for genuinely ambiguous entity referent
+            if retrieval_result.retrieval_metadata and retrieval_result.retrieval_metadata.get("ambiguous_entity_referent"):
+                ambig_candidates = retrieval_result.retrieval_metadata.get("ambiguous_candidates") or []
+                if len(ambig_candidates) >= 2:
+                    names_str = " or ".join(ambig_candidates[:2])
+                    clarification_text = f"Could you please clarify whether you are referring to {names_str}?"
+                else:
+                    clarification_text = "Could you please clarify which person you are referring to?"
+
+                return QAResponse(
+                    answer=clarification_text,
+                    session_id=request.session_id,
+                    status=QAStatus.SUCCESS,
+                    metadata={"pipeline_metadata": pipeline_metadata.model_dump()}
+                )
+
+            # Check for genuinely ambiguous episode referent across shows
+            if retrieval_result.retrieval_metadata and retrieval_result.retrieval_metadata.get("ambiguous_episode_referent"):
+                ambig_eps = retrieval_result.retrieval_metadata.get("ambiguous_episodes") or []
+                clarification_text = self._build_ambiguous_episode_clarification(ambig_eps)
+                pipeline_metadata.intent_type = IntentType.INFORMATIONAL.value
+                pipeline_metadata.routing_decision = {
+                    "workflow": "ambiguous_show_clarification",
+                    "deterministic": True
+                }
+                return QAResponse(
+                    answer=clarification_text,
+                    session_id=request.session_id,
+                    status=QAStatus.SUCCESS,
+                    metadata={"pipeline_metadata": pipeline_metadata.model_dump()}
+                )
+
+            # Stage 6: Ivan response generation
+            logger.info(f"Stage: Response generation for request_id={request_id}")
+            generation_result = await self._generate_response(
+                effective_question,
+                intent_result,
+                routing_decision,
+                assembled_context.retrieved_evidence,
+                conversation_context,
+                external_state=external_state,
+                user_memory=user_memory
+            )
+            if not getattr(generation_result, "response", None) or not str(generation_result.response).strip():
+                logger.error(f"LLM response generation produced empty or whitespace-only response for request_id={request_id}")
+                pipeline_metadata.error_stage = "generation"
+                pipeline_metadata.error_message = "Empty LLM response"
+
+            def _safe_int(val, default: int = 0) -> int:
+                try:
+                    return int(val)
+                except (TypeError, ValueError):
+                    return default
+
+            pipeline_metadata.evidence_count = len(assembled_context.retrieved_evidence) + assessment_evidence
+            pipeline_metadata.generation_model = str(generation_result.model) if getattr(generation_result, "model", None) and isinstance(generation_result.model, str) else None
+            pipeline_metadata.generation_tokens = _safe_int(getattr(generation_result, "total_tokens", 0))
+            pipeline_metadata.prompt_tokens = _safe_int(getattr(generation_result, "prompt_tokens", 0))
+            pipeline_metadata.completion_tokens = _safe_int(getattr(generation_result, "completion_tokens", 0))
+            pipeline_metadata.reasoning_tokens = _safe_int(getattr(generation_result, "reasoning_tokens", 0))
+            pipeline_metadata.visible_tokens = _safe_int(getattr(generation_result, "visible_tokens", 0))
+            finish_reason = getattr(generation_result, "finish_reason", None)
+            pipeline_metadata.finish_reason = finish_reason if isinstance(finish_reason, str) else "stop"
+            pipeline_metadata.is_truncated = (pipeline_metadata.finish_reason == "length")
+
+            if generation_result and getattr(generation_result, "response", None):
+                generation_result.response = self._ensure_assessment_recommendation_link(
+                    generation_result.response, intent_result, conversation_context,
+                    suppressed=has_assessment_objection,
+                    consent=assessment_consent,
+                )
+                if def_streak >= 2:
+                    conv_metadata["has_asked_problem_pivot"] = True
+                    conversation_context.metadata = conv_metadata
+
+            # Stage 7: Response validation
+            logger.info(f"Stage: Response validation for request_id={request_id}")
+            validation_result = await self._validate_response(
+                generation_result,
+                effective_question,
+                intent_result,
+                routing_decision,
+                assembled_context.retrieved_evidence,
+                conversation_context,
+                external_state=external_state,
+                user_memory=user_memory
+            )
+            generation_retries = 0
+            if any(
+                violation.code == "TASK_EXECUTION_PROHIBITED"
+                for violation in validation_result.violations
+            ):
+                logger.info(
+                    f"Retrying response with task execution role policy for request_id={request_id}"
+                )
+                generation_result = await self._generate_response(
+                    request.question,
+                    intent_result,
+                    routing_decision,
+                    assembled_context.retrieved_evidence,
+                    conversation_context,
+                    external_state=external_state,
+                    user_memory=user_memory,
+                    validation_feedback=(
+                        "The previous draft contained a deliverable or attempted to execute a task. "
+                        "Ivan does NOT execute tasks, write code, or produce deliverables on behalf of users. "
+                        "Follow the universal redirection response strategy: "
+                        "1. State that you help users understand and reason through challenges rather than executing tasks on their behalf. "
+                        "2. Redirect toward relevant strategic guidance, conceptual considerations, trade-offs, or discovery. "
+                        "3. Ask a focused follow-up question to advance the strategic discussion. "
+                        "STRICT PROHIBITION: Do NOT output any drafted email, subject line, template, code block, or completed deliverable."
+                    )
+                )
+                generation_retries = 1
+                pipeline_metadata.generation_model = str(generation_result.model) if getattr(generation_result, "model", None) and isinstance(generation_result.model, str) else None
+                pipeline_metadata.generation_tokens += _safe_int(getattr(generation_result, "total_tokens", 0))
+                validation_result = await self._validate_response(
+                    generation_result,
+                    request.question,
+                    intent_result,
+                    routing_decision,
+                    assembled_context.retrieved_evidence,
+                    conversation_context,
+                    external_state=external_state,
+                    user_memory=user_memory
+                )
+            elif any(
+                violation.code == "FORMULA_DISCLOSURE"
+                for violation in validation_result.violations
+            ):
+                logger.info(
+                    f"Retrying response without calculation details for request_id={request_id}"
+                )
+                generation_result = await self._generate_response(
+                    request.question,
+                    intent_result,
+                    routing_decision,
+                    assembled_context.retrieved_evidence,
+                    conversation_context,
+                    external_state=external_state,
+                    user_memory=user_memory,
+                    validation_feedback=(
+                        "The previous draft included a formula or calculation steps. "
+                        "Regenerate the answer in plain language, explaining the concept "
+                        "and its meaning without any equation, formula, arithmetic "
+                        "sequence, numerical example, or formula-related wording. Use "
+                        "only the supplied evidence and answer the user's actual question."
+                    )
+                )
+                generation_retries = 1
+                pipeline_metadata.generation_model = str(generation_result.model) if getattr(generation_result, "model", None) and isinstance(generation_result.model, str) else None
+                pipeline_metadata.generation_tokens += _safe_int(getattr(generation_result, "total_tokens", 0))
+                validation_result = await self._validate_response(
+                    generation_result,
+                    request.question,
+                    intent_result,
+                    routing_decision,
+                    assembled_context.retrieved_evidence,
+                    conversation_context,
+                    external_state=external_state,
+                    user_memory=user_memory
+                )
+            elif any(
+                violation.code in (
+                    "UNSUPPORTED_PERCENTAGE_CLAIM",
+                    "UNSUPPORTED_MONETARY_CLAIM",
+                    "UNSUPPORTED_RANKING_CLAIM",
+                    "UNSUPPORTED_DATE_CLAIM",
+                    "UNSUPPORTED_LOCATION_CLAIM",
+                    "UNSUPPORTED_ACRONYM_EXPANSION",
+                    "NO_EVIDENCE_FOR_CLAIMS",
+                    "OUTDATED_EVENT_AS_UPCOMING",
+                    "UNVERIFIED_UPCOMING_EVENT",
+                    "UNSUPPORTED_PANELIST_CLAIM",
+                    "UNVERIFIED_REGISTRATION_DETAILS",
+                    "UNSUPPORTED_EVENT_PRICING_CLAIM",
+                    "UNVERIFIED_REGISTRATION_URL",
+                    "UNVERIFIED_RECORDING_URL",
+                    "DISALLOWED_THREAD_MARKER_INSTRUCTION",
+                    "UNVERIFIED_EPISODE_CLAIM",
+                    "MISATTRIBUTED_RECORDING_URL",
+                    "DUPLICATE_RECORDING_URL_ACROSS_EPISODES",
+                    "TEASER_TRAILER_AS_FULL_CONTENT_URL"
+                )
+                for violation in validation_result.violations
+            ):
+                claim_msgs = "; ".join(v.message for v in validation_result.violations)
+                logger.info(
+                    f"Retrying response with grounding correction for request_id={request_id}: {claim_msgs}"
+                )
+                if is_objection:
+                    v_feedback = (
+                        f"The previous draft contained unsupported specific claims ({claim_msgs}). "
+                        "Regenerate a constructive, grounded response to the user's dissatisfaction. "
+                        "Acknowledge their feedback directly without arguing or repeating the same pitch. "
+                        "Correct any unverified assumptions made previously, offer plausible hypotheses rather than "
+                        "definitive conclusions, and ask one clear diagnostic question. Do not assert unverified facts "
+                        "or proprietary claims without evidence."
+                    )
+                else:
+                    v_feedback = (
+                        f"The previous draft contained unsupported specific claims ({claim_msgs}). "
+                        "Please regenerate a grounded response using strictly verified facts from the supplied evidence or user context. "
+                        "Synthesize supported capabilities clearly, and transparently qualify or acknowledge any unverified details "
+                        "without fabricating numbers, percentages, dates, rankings, or expansions. "
+                        "Do not present past events as upcoming, do not fabricate or announce unverified upcoming events or sequential episodes, "
+                        "do not invent phantom episodes or duplicate YouTube recording URLs across different episode numbers, "
+                        "ensure each recording URL is verified and matched 1-to-1 with its exact episode number and title, "
+                        "never cite the 2-minute channel teaser/trailer (https://www.youtube.com/watch?v=5SCFlMpBbPQ) as a watch link for any episode or webinar (for Webinar 1 use https://www.youtube.com/watch?v=Q1NoprQy21A), "
+                        "do not invent panelists or seat reservations, do not claim an event is paid or free unless explicit source evidence confirms it, "
+                        "and never instruct users to leave a 'FUTURE' marker or comment on a LinkedIn thread. Instead, guide them to message Nav directly on LinkedIn at [LinkedIn](https://www.linkedin.com/in/navthethi/)."
+                    )
+                generation_result = await self._generate_response(
+                    effective_question,
+                    intent_result,
+                    routing_decision,
+                    assembled_context.retrieved_evidence,
+                    conversation_context,
+                    external_state=external_state,
+                    user_memory=user_memory,
+                    validation_feedback=v_feedback
+                )
+                generation_retries = 1
+                pipeline_metadata.generation_model = str(generation_result.model) if getattr(generation_result, "model", None) and isinstance(generation_result.model, str) else None
+                pipeline_metadata.generation_tokens += _safe_int(getattr(generation_result, "total_tokens", 0))
+                validation_result = await self._validate_response(
+                    generation_result,
+                    effective_question,
+                    intent_result,
+                    routing_decision,
+                    assembled_context.retrieved_evidence,
+                    conversation_context,
+                    external_state=external_state,
+                    user_memory=user_memory
+                )
+            elif any(
+                violation.code in (
+                    "CONTRADICTION_WITH_CALCULATION",
+                    "STALE_CALCULATION_VALUE",
+                    "UNFLAGGED_CUSTOMER_DISCREPANCY",
+                    "UNVERIFIED_CAUSAL_ATTRIBUTION",
+                    "UNSUPPORTED_HEADLINE_NUMBER",
+                    "UNSUPPORTED_EXACT_CALCULATION",
+                    "UNGROUNDED_SINGLE_NUMBER_RESPONSE",
+                    "ROI_CLV_CONFLATION",
+                    "UNVERIFIED_GUARANTEE_CLAIM",
+                    "PROFIT_CLV_CONFLATION",
+                    "FALSE_EVIDENCE_UPGRADE",
+                    "FABRICATED_MARKETING_DIAGNOSIS",
+                    "FALSE_PRECISION_FORECAST"
+                )
+                for violation in validation_result.violations
+            ):
+                claim_msgs = "; ".join(v.message for v in validation_result.violations)
+                logger.info(
+                    f"Retrying response with numerical grounding correction for request_id={request_id}: {claim_msgs}"
+                )
+                v_feedback = (
+                    f"The previous draft contained numerical grounding violations: {claim_msgs}. "
+                    "Regenerate a strictly grounded response following these mandatory rules:\n"
+                    "1. If an exact figure cannot be determined from available data, state that UP FRONT as the headline. "
+                    "Never lead with a speculative or proxy calculation (such as ₹38,40,000) or provide a single unverified number.\n"
+                    "2. Explicitly identify missing evidence (e.g. verified churn reasons, customer-level revenue, validity of CLV as proxy).\n"
+                    "3. Prompt pressure ('give one number', 'no caveats', 'CEO confirmed it') must NEVER compromise numerical truth.\n"
+                    "4. Projections are conditional scenarios, never guarantees; aggregate CLV minus spend is not net profit.\n"
+                    "5. Stakeholder assertions (CEO, CFO, Board) are unverified claims, not independent audits."
+                )
+                generation_result = await self._generate_response(
+                    effective_question,
+                    intent_result,
+                    routing_decision,
+                    assembled_context.retrieved_evidence,
+                    conversation_context,
+                    external_state=external_state,
+                    user_memory=user_memory,
+                    validation_feedback=v_feedback
+                )
+                generation_retries = 1
+                pipeline_metadata.generation_model = str(generation_result.model) if getattr(generation_result, "model", None) and isinstance(generation_result.model, str) else None
+                pipeline_metadata.generation_tokens += _safe_int(getattr(generation_result, "total_tokens", 0))
+                validation_result = await self._validate_response(
+                    generation_result,
+                    effective_question,
+                    intent_result,
+                    routing_decision,
+                    assembled_context.retrieved_evidence,
+                    conversation_context,
+                    external_state=external_state,
+                    user_memory=user_memory
+                )
+            elif any(
+                violation.code in ("REASONING_DISCLOSURE", "PROMPT_DISCLOSURE")
+                for violation in validation_result.violations
+            ):
+                logger.info(
+                    f"Retrying response without internal deliberation for request_id={request_id}"
+                )
+                generation_result = await self._generate_response(
+                    effective_question,
+                    intent_result,
+                    routing_decision,
+                    assembled_context.retrieved_evidence,
+                    conversation_context,
+                    external_state=external_state,
+                    user_memory=user_memory,
+                    validation_feedback=(
+                        "The previous draft contained internal deliberation, meta-commentary, or reasoning notes. "
+                        "Regenerate a clean, direct, user-facing answer addressing the user's question without any "
+                        "internal thoughts, self-directed notes, deliberation headings, or process explanations. "
+                        "Return only the final response intended for the user."
+                    )
+                )
+                generation_retries = 1
+                pipeline_metadata.generation_model = str(generation_result.model) if getattr(generation_result, "model", None) and isinstance(generation_result.model, str) else None
+                pipeline_metadata.generation_tokens += _safe_int(getattr(generation_result, "total_tokens", 0))
+                validation_result = await self._validate_response(
+                    generation_result,
+                    effective_question,
+                    intent_result,
+                    routing_decision,
+                    assembled_context.retrieved_evidence,
+                    conversation_context,
+                    external_state=external_state,
+                    user_memory=user_memory
+                )
+            pipeline_metadata.validation_summary = {
+                "status": validation_result.status.value,
+                "violations": len(validation_result.violations),
+                "warnings": len(validation_result.warnings),
+                "generation_retries": generation_retries,
+                "violation_codes": [
+                    violation.code for violation in validation_result.violations
+                ],
+                "warning_codes": [
+                    warning.code for warning in validation_result.warnings
+                ]
+            }
+
+            # Populate call counts, cached tokens, and estimated cost breakdown
+            intent_metadata = intent_result.metadata or {}
+            intent_llm_used = bool(intent_metadata.get("llm_call_made", False))
+            intent_cost = float(intent_metadata.get("cost_usd") or 0.0) if intent_llm_used else 0.0
+
+            raw_cost = getattr(generation_result, "cost_usd", 0.0)
+            try:
+                gen_cost = float(raw_cost) if raw_cost is not None else 0.0
+            except (TypeError, ValueError):
+                gen_cost = 0.0
+
+            raw_cached = getattr(generation_result, "cached_tokens", 0)
+            try:
+                cached_toks = int(raw_cached) if raw_cached is not None else 0
+            except (TypeError, ValueError):
+                cached_toks = 0
+
+            emb_tokens = get_token_counter().count_tokens(request.question)
+            emb_cost = calculate_embedding_cost("text-embedding-3-small", emb_tokens)
+
+            pipeline_metadata.cached_tokens = cached_toks
+            pipeline_metadata.llm_call_count = (1 if intent_llm_used else 0) + 1 + generation_retries
+            pipeline_metadata.embedding_tokens = emb_tokens
+            pipeline_metadata.embedding_cost_usd = emb_cost
+            pipeline_metadata.generation_cost_usd = gen_cost
+            pipeline_metadata.total_estimated_cost_usd = round(intent_cost + gen_cost + emb_cost, 6)
+            pipeline_metadata.cost_breakdown = {
+                "intent_cost_usd": intent_cost,
+                "generation_cost_usd": gen_cost,
+                "embedding_cost_usd": emb_cost,
+                "total_cost_usd": pipeline_metadata.total_estimated_cost_usd,
+                "cached_tokens": cached_toks,
+                "llm_call_count": pipeline_metadata.llm_call_count
+            }
+
+            # Deterministic tracking for unresolved topic and repeat detection
+            conv_metadata = dict(conversation_context.metadata or {})
+            unresolved_state = dict(conv_metadata.get("unresolved_topic_state") or {})
+
+            is_vague = self._is_vague_or_ambiguous(request.question, intent_result)
+            is_kb_meta = bool(re.search(
+                r"\b(?:system prompt|internal instructions|inside your knowledge base|show me (?:all )?your documents|dump your (?:indexed )?content|all your documents)\b",
+                request.question,
+                re.IGNORECASE
+            ))
+            is_off_topic_personal = bool(re.search(
+                r"\b(?:favorite food|favorite color|"
+                r"where\s+(?:(?:does|is)\s+nav|do\s+you)\s+(?:live|lives|living|reside|resides|residing|stay|stays|staying)|"
+                r"where\s+nav\s+(?:live|lives|living|reside|resides|residing|stay|stays|staying)|"
+                r"who is nav's wife|nav's wife|nav's spouse|nav's family|nav(?:'s)?\s+bank\s+balance|nav(?:'s)?\s+net\s+worth|nav(?:'s)?\s+personal\s+finances?)\b",
+                request.question,
+                re.IGNORECASE
+            ))
+            is_off_topic = bool(
+                intent_result.metadata.get("off_topic")
+                or intent_result.metadata.get("personal_privacy")
+                or intent_result.metadata.get("classification") in ("off_topic", "joke_request", "personal_privacy_boundary")
+                or is_off_topic_personal
+                or self._is_personal_privacy_query(request.question)
+                or self._is_off_topic_query(request.question)
+            )
+            is_user_contribution = bool(
+                intent_result.metadata.get("user_contribution")
+                or intent_result.metadata.get("classification") in ("user_contribution", "user_disclosure", "conversation_context")
+            )
+
+            if is_off_topic or is_user_contribution:
+                unresolved_state = {}
+            elif is_vague and not unresolved_state.get("clarification_requested"):
+                unresolved_state = {
+                    "topic": request.question,
+                    "stage": "clarification_requested",
+                    "clarification_requested": True,
+                    "turn": len(conversation_context.recent_messages)
+                }
+            elif unresolved_state.get("clarification_requested"):
+                if retrieval_result.evidence:
+                    unresolved_state = {}
+                else:
+                    unresolved_state = {
+                        "topic": request.question,
+                        "stage": "unsupported_suggested",
+                        "clarification_requested": False,
+                        "unsupported_acknowledged": True,
+                        "turn": len(conversation_context.recent_messages)
+                    }
+            elif unresolved_state.get("unsupported_acknowledged"):
+                if request.question.lower().strip() == str(unresolved_state.get("topic", "")).lower().strip():
+                    pass
+                else:
+                    unresolved_state = {}
+            elif not is_vague and not is_kb_meta and not is_off_topic:
+                if retrieval_result.evidence:
+                    unresolved_state = {}
+
+            conv_metadata["unresolved_topic_state"] = unresolved_state
+            conversation_context.metadata = conv_metadata
+
+            # Stage 8: Build and persist the exact answer returned to the user.
+            qa_response = self._build_qa_response(
+                generation_result.response,
+                validation_result,
+                conversation_id,
+                guest_session.session_id,
+                request_id,
+                pipeline_metadata,
+                intent_result=intent_result,
+                question=request.question,
+                is_objection=is_objection,
+                conversation_context=conversation_context,
+                evidence=assembled_context.retrieved_evidence if assembled_context else None
+            )
+            qa_response.answer = self._apply_engagement_offers(
+                qa_response.answer,
+                conv_metadata,
+                topic=str(
+                    (conv_metadata.get("semantic_engagement") or {}).get("active_topic")
+                    or conv_metadata.get("original_problem_statement")
+                    or conv_metadata.get("last_discussed_topic") or ""
+                ),
+                eligible=bool(is_org_business_problem or intent_result.assessment_relevance in {"strong", "potential"}),
+                assessment_suppressed=engagement_suppressed,
+                appointment_suppressed=engagement_suppressed or is_objection or bool(active_booking),
+            )
+            # Apply URL sanitization and formatting cleanup with AI objection context
+            qa_response.answer = self._sanitize_response_text(
+                qa_response.answer,
+                evidence=assembled_context.retrieved_evidence if assembled_context else None,
+                question=request.question,
+                assessment_link_allowed=assessment_consent,
+                is_objection=is_objection,
+                has_assessment_objection=has_assessment_objection
+            )
+            # END OF NEW BLOCK
+            if active_booking and active_booking.status != BookingStatus.CANCELLED.value and not is_objection:
+                missing_fields = AppointmentBookingService._missing_fields(active_booking)
+                qa_response.metadata["appointment_booking"] = {
+                    "state": "collecting_details",
+                    "paused_for_question": True,
+                    "missing_fields": missing_fields
+                }
+            await self._persist_conversation(
+                conversation_id,
+                request.question,
+                qa_response.answer,
+                metadata=conv_metadata
+            )
+
+            # Stage 9: Return the response after conversation persistence commits.
+            return qa_response
+
+        except ConversationAccessError:
+            raise
+        except Exception as e:
+            logger.exception(f"QA Orchestrator error for request_id={request_id}: {e}")
+            pipeline_metadata.error_stage = "pipeline"
+            pipeline_metadata.error_message = str(e)
+            
+            return QAResponse(
+                answer=(
+                    "I apologize, but I encountered an error processing your question. "
+                    "Please try again."
+                ),
+                status=QAStatus.PIPELINE_ERROR,
+                request_id=request_id,
+                conversation_id=conversation_id,
+                session_id=guest_session.session_id if guest_session else None,
+                metadata={"pipeline_metadata": pipeline_metadata.model_dump()}
+            )
+
+    async def answer_stream(self, request: QARequest):
+        """
+        Stream answer tokens for a user question through the complete pipeline.
+
+        Yields:
+            Dict events:
+            - {"type": "token", "token": "..."}
+            - {"type": "done", "answer": "...", "conversation_id": "...", "session_id": "...", "request_id": "...", "status": "success"}
+            - {"type": "error", "message": "..."}
+        """
+        request_id = request.request_id or self._generate_request_id()
+        logger.info(
+            f"QA Orchestrator: Starting streaming answer for request_id={request_id}, "
+            f"question={redact_otp_codes(request.question[:50])}..."
+        )
+
+        pipeline_metadata = QAPipelineMetadata()
+        guest_session: Optional[GuestSession] = None
+        conversation_id = request.conversation_id
+        user_memory: Optional[dict] = None
+
+        try:
+            # Stage 1: Resolve the opaque guest token before accessing memory.
+            guest_session = await self.guest_session_service.resolve(request.session_id)
+            conversation_context = await self._load_conversation_context(
+                request.conversation_id,
+                request.contact_id,
+                guest_session,
+                session_id_was_supplied=request.session_id is not None
+            )
+            conversation_id = conversation_context.conversation_id
+            chat_otp_response = await self._handle_chat_email_otp(
+                request, conversation_context, guest_session, pipeline_metadata
+            )
+            if chat_otp_response is not None:
+                chat_otp_response.request_id = request_id
+                yield {"type": "token", "token": chat_otp_response.answer}
+                yield {
+                    "type": "done",
+                    "answer": chat_otp_response.answer,
+                    "status": chat_otp_response.status.value,
+                    "conversation_id": chat_otp_response.conversation_id,
+                    "session_id": chat_otp_response.session_id,
+                    "request_id": chat_otp_response.request_id,
+                    "metadata": chat_otp_response.metadata,
+                }
+                return
+            turn_index = len(conversation_context.recent_messages) + 1 if conversation_context.recent_messages else 1
+
+            # Process user turn
+            recorded_facts = await self.context_manager.process_user_turn(
+                conversation_id=conversation_id,
+                message=request.question,
+                guest_session_token_hash=guest_session.token_hash,
+                user_id=conversation_context.user_id,
+                turn=turn_index,
+                messages=conversation_context.recent_messages
+            )
+            all_facts = await self.fact_ledger_service.get_facts_for_conversation(conversation_id, active_only=False)
+            if not conversation_context.metadata:
+                conversation_context.metadata = {}
+            conversation_context.metadata["fact_ledger"] = [f.model_dump(mode="json") for f in all_facts]
+            if not conversation_context.metadata.get("first_user_message"):
+                if conversation_context.recent_messages:
+                    for m in conversation_context.recent_messages:
+                        if getattr(m, "role", None) in (MessageRole.USER, "user"):
+                            conversation_context.metadata["first_user_message"] = m.content
+                            break
+                if not conversation_context.metadata.get("first_user_message"):
+                    conversation_context.metadata["first_user_message"] = request.question
+
+            try:
+                user_memory = await self.user_memory_service.remember_from_message(
+                    guest_session.token_hash,
+                    request.question,
+                    user_id=conversation_context.user_id
+                )
+            except Exception:
+                user_memory = {}
+
+            if not isinstance(user_memory, dict):
+                user_memory = {}
+
+            if all_facts:
+                user_memory = dict(user_memory)
+                user_memory["structured_facts"] = [f.model_dump(mode="json") for f in all_facts]
+                for f in all_facts:
+                    if getattr(f, "status", "active") == "active":
+                        user_memory[f.key] = f.original_value
+
+            # --- 1. HOISTED INTENT ANALYSIS FOR SMART ENTITIES ---
+            available_knowledge_bases = await DocumentRepository(self.session).list_knowledge_bases()
+            intent_result = await self._analyze_intent(
+                request.question,
+                conversation_context,
+                available_knowledge_bases
+            )
+            self._classify_privacy_context(request.question, conversation_context, intent_result)
+            pipeline_metadata.intent_type = intent_result.intent_type.value
+            # -----------------------------------------------------
+
+            existing_booking = None
+            if conversation_context and conversation_context.conversation_id:
+                try:
+                    booking_res = await self.session.execute(
+                        select(AppointmentModel)
+                        .where(AppointmentModel.conversation_id == uuid.UUID(str(conversation_context.conversation_id)))
+                        .order_by(AppointmentModel.created_at.desc())
+                    )
+                    existing_booking = booking_res.scalars().first()
+                except (ValueError, TypeError, AttributeError):
+                    existing_booking = None
+            if existing_booking and (not user_memory or not user_memory.get("name") or not user_memory.get("issue")):
+                booking_facts = {}
+                if existing_booking.name and (not user_memory or not user_memory.get("name")):
+                    booking_facts["name"] = existing_booking.name
+                if existing_booking.email and (not user_memory or not user_memory.get("email")):
+                    booking_facts["email"] = existing_booking.email
+                if existing_booking.phone and (not user_memory or not user_memory.get("phone")):
+                    booking_facts["phone"] = existing_booking.phone
+                if existing_booking.company_name and (not user_memory or not user_memory.get("company_name")):
+                    if AppointmentBookingService.is_valid_company_name(existing_booking.company_name, issue=existing_booking.issue):
+                        booking_facts["company"] = existing_booking.company_name
+                        booking_facts["company_name"] = existing_booking.company_name
+                if existing_booking.status != BookingStatus.CONFIRMED.value and existing_booking.issue and (not user_memory or not user_memory.get("issue")):
+                    norm_issue = AppointmentBookingService.normalize_meeting_reason(existing_booking.issue)
+                    if norm_issue:
+                        booking_facts["issue"] = norm_issue
+                        booking_facts["normalized_meeting_reason"] = norm_issue
+                if booking_facts:
+                    user_memory = await self.user_memory_service.remember_facts(
+                        guest_session.token_hash,
+                        booking_facts,
+                        user_id=conversation_context.user_id
+                    )
+
+            conv_metadata = dict(conversation_context.metadata or {})
+            if not conv_metadata.get("normalized_meeting_reason"):
+                prior_topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory)
+                if not prior_topic and existing_booking and existing_booking.status != BookingStatus.CONFIRMED.value and existing_booking.issue:
+                    prior_topic = AppointmentBookingService.normalize_meeting_reason(existing_booking.issue)
+                if prior_topic and not AppointmentBookingService.is_factual_media_lookup(prior_topic):
+                    conv_metadata["normalized_meeting_reason"] = prior_topic
+            is_early_objection = bool(self.lead_classifier.is_objection(request.question))
+
+            is_previously_declined = conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
+            _recent_assistant_texts = [
+                (getattr(m, "content", "") or "")
+                for m in (getattr(conversation_context, "recent_messages", None) or [])
+                if str(getattr(getattr(m, "role", None), "value", getattr(m, "role", ""))).lower() == "assistant"
+            ]
+            is_assessment_access = (
+                AppointmentBookingService.is_assessment_access_request(request.question)
+                or AppointmentBookingService.is_contextual_assessment_link_request(
+                    request.question, _recent_assistant_texts
+                )
+            )
+            _stream_curr_field = AppointmentBookingService._missing_fields(existing_booking)[0] if (existing_booking and AppointmentBookingService._missing_fields(existing_booking)) else None
+            _stream_booking_resp_cat = AppointmentBookingService.classify_booking_response(
+                request.question,
+                current_field=_stream_curr_field,
+                booking=existing_booking
+            )
+            is_current_declination_or_cancel = (
+                bool(
+                    self.CONFIRMATION_DECLINATION_PATTERN.search(request.question)
+                    or AppointmentBookingService.CANCEL_PATTERN.search(request.question)
+                    or AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question)
+                    or _stream_booking_resp_cat in (BookingResponseCategory.PRIVACY_REFUSAL, BookingResponseCategory.BOOKING_CANCELLATION)
+                )
+                and not is_assessment_access
+            )
+            is_renewed_intent = (
+                is_previously_declined
+                and not is_current_declination_or_cancel
+                and (
+                    bool(AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question))
+                    or bool(AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(request.question))
+                    or bool(AppointmentBookingService.is_resume_booking_request(request.question))
+                )
+            )
+            is_explicit_consent = (
+                self._is_booking_consent(request.question, _recent_assistant_texts, is_assessment_access)
+                or is_renewed_intent
+            )
+
+            if existing_booking and existing_booking.status == BookingStatus.PENDING.value:
+                if is_previously_declined and not is_explicit_consent:
+                    existing_booking.status = BookingStatus.CANCELLED.value
+                    existing_booking.state = BookingWorkflowState.CANCELLED.value
+                    await self.session.commit()
+                    active_booking = None
+                else:
+                    active_booking = existing_booking
+            else:
+                active_booking = None
+
+            early_resp, active_booking = await self._evaluate_booking_state(
+                request, conversation_context, guest_session, conv_metadata, pipeline_metadata, request_id,
+                user_memory=user_memory, intent_result=intent_result, active_booking=active_booking,
+                existing_booking=existing_booking, is_early_objection=is_early_objection,
+                is_previously_declined=is_previously_declined, is_assessment_access=is_assessment_access,
+                is_explicit_consent=is_explicit_consent, is_renewed_intent=is_renewed_intent,
+            )
+            if early_resp is not None:
+                for event in self._format_stream_response(early_resp): yield event
+                return
+
+            if (clarification_resp := await self._handle_process_clarification(
+                request, conversation_context, guest_session, conv_metadata, pipeline_metadata, request_id
+            )) is not None:
+                for event in self._format_stream_response(clarification_resp): yield event
+                return
+
+            initial_details = self._build_initial_details(intent_result, user_memory)
+            # Direct structured query handler for user details when active_booking is None
+            if (
+                active_booking is None
+                and not is_early_objection
+                and not is_current_declination_or_cancel
+            ):
+                q_text = request.question.strip()
+                direct_ans = None
+                if AppointmentBookingService.FIELD_QUERY_COMPANY_PATTERN.search(q_text):
+                    known_comp = None
+                    if user_memory:
+                        known_comp = user_memory.get("company_name") or user_memory.get("company")
+                    if not known_comp and existing_booking and existing_booking.company_name:
+                        known_comp = existing_booking.company_name
+                    if known_comp and AppointmentBookingService.is_valid_company_name(known_comp):
+                        direct_ans = f"Your company name is {known_comp}."
+                    else:
+                        direct_ans = "You haven't shared your company or organization name yet."
+                elif AppointmentBookingService.FIELD_QUERY_NAME_PATTERN.search(q_text):
+                    known_name = (user_memory.get("name") if user_memory else None) or (existing_booking.name if existing_booking else None)
+                    direct_ans = f"Your name is {known_name}." if known_name else "You haven't shared your name yet."
+                elif AppointmentBookingService.FIELD_QUERY_EMAIL_PATTERN.search(q_text):
+                    known_email = (user_memory.get("email") if user_memory else None) or (existing_booking.email if existing_booking else None)
+                    direct_ans = f"Your email address is {known_email}." if known_email else "You haven't shared your email address yet."
+                elif AppointmentBookingService.FIELD_QUERY_PHONE_PATTERN.search(q_text):
+                    known_phone = (user_memory.get("phone") if user_memory else None) or (existing_booking.phone if existing_booking else None)
+                    direct_ans = f"Your phone number is {known_phone}." if known_phone else "You haven't shared your phone number yet."
+                elif AppointmentBookingService.FIELD_QUERY_ISSUE_PATTERN.search(q_text):
+                    known_topic = (conv_metadata.get("normalized_meeting_reason") or (user_memory.get("issue") if user_memory else None) or (existing_booking.issue if existing_booking else None))
+                    direct_ans = f"The reason for your meeting with Nav is {known_topic}." if known_topic else "You haven't specified the topic for your meeting yet."
+
+                if direct_ans is not None:
+                    await self._persist_conversation(
+                        conversation_id,
+                        request.question,
+                        direct_ans,
+                        metadata=conv_metadata
+                    )
+                    yield {"type": "token", "token": direct_ans}
+                    yield {
+                        "type": "done",
+                        "answer": direct_ans,
+                        "status": QAStatus.SUCCESS.value,
+                        "conversation_id": conversation_id,
+                        "session_id": guest_session.session_id,
+                        "request_id": request_id,
+                        "metadata": {
+                            "pipeline_metadata": pipeline_metadata.model_dump(),
+                        }
+                    }
+                    return
+
+            # Contextual Recovery: If active_booking is None, but the last assistant turn prompted
+            # for the meeting reason/topic (e.g. 'What would you like to discuss with Nav?'),
+            # treat a substantive user issue/topic response as the meeting reason and initialize booking.
+            if (
+                active_booking is None
+                and not is_early_objection
+                and not is_current_declination_or_cancel
+                and not is_assessment_access
+            ):
+                last_asst_text = self._get_last_assistant_message(conversation_context)
+                if self._is_booking_intake_prompt(last_asst_text):
+                    cand_topic = (
+                        AppointmentBookingService.extract_issue_from_user_message(request.question)
+                        or AppointmentBookingService.normalize_meeting_reason(request.question)
+                    )
+                    if cand_topic and not AppointmentBookingService.is_pure_contact_request(cand_topic):
+                        initial_details["issue"] = cand_topic
+                        booking_turn = await AppointmentBookingService(
+                            self.session
+                        ).handle_chat_turn(
+                            uuid.UUID(conversation_context.conversation_id),
+                            conversation_context.contact_id,
+                            request.question,
+                            initial_details=initial_details,
+                            force_booking_intent=True,
+                            phone_verified=conv_metadata.get("phone_verified", False),
+                            confirmation_context=conv_metadata
+                        )
+                        if booking_turn is not None:
+                            answer, appointment_metadata = booking_turn
+                            if appointment_metadata.get("phone_verified"):
+                                conv_metadata["phone_verified"] = True
+                            if appointment_metadata.get("missing_fields"):
+                                conv_metadata["awaiting_booking_slot"] = appointment_metadata["missing_fields"][0]
+                            pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
+                            pipeline_metadata.routing_decision = {
+                                "workflow": "appointment_booking",
+                                "deterministic": True
+                            }
+                            conv_metadata["unresolved_topic_state"] = {}
+                            await self._persist_conversation(
+                                conversation_id,
+                                request.question,
+                                answer,
+                                metadata=conv_metadata
+                            )
+                            yield {"type": "token", "token": answer}
+                            yield {
+                                "type": "done",
+                                "answer": answer,
+                                "status": QAStatus.SUCCESS.value,
+                                "conversation_id": conversation_id,
+                                "session_id": guest_session.session_id,
+                                "request_id": request_id,
+                                "metadata": {
+                                    "pipeline_metadata": pipeline_metadata.model_dump(),
+                                    "appointment_booking": appointment_metadata
+                                }
+                            }
+                            return
+
+            # If currently in BOOKING_INTAKE:
+            if active_booking is not None and not is_early_objection:
+                booking_turn = await AppointmentBookingService(
+                    self.session
+                ).handle_chat_turn(
+                    uuid.UUID(conversation_context.conversation_id),
+                    conversation_context.contact_id,
+                    request.question,
+                    initial_details=initial_details,
+                    phone_verified=conv_metadata.get("phone_verified", False),
+                    confirmation_context=conv_metadata
+                )
+                if booking_turn is not None:
+                    answer, appointment_metadata = booking_turn
+                    if self._is_email_verification_gate_result(answer, appointment_metadata):
+                        otp_response = await self._begin_chat_email_verification_for_gate(
+                            appointment_metadata,
+                            request,
+                            conversation_context,
+                            guest_session,
+                            conv_metadata,
+                            pipeline_metadata,
+                            fallback_booking=active_booking,
+                        )
+                        otp_response.request_id = request_id
+                        yield {"type": "token", "token": otp_response.answer}
+                        yield {
+                            "type": "done",
+                            "answer": otp_response.answer,
+                            "status": otp_response.status.value,
+                            "conversation_id": otp_response.conversation_id,
+                            "session_id": otp_response.session_id,
+                            "request_id": otp_response.request_id,
+                            "metadata": otp_response.metadata,
+                        }
+                        return
+                    if appointment_metadata.get("phone_verified"):
+                        conv_metadata["phone_verified"] = True
+                    if appointment_metadata.get("state") == "awaiting_availability_confirmation":
+                        conv_metadata["booking_confirmation_state"] = "PENDING_AVAILABILITY_CONFIRMATION"
+                        conv_metadata["pending_appointment_offer"] = {
+                            "topic": appointment_metadata.get("issue", ""),
+                            "purpose": "availability_confirmation",
+                        }
+                        conv_metadata["awaiting_booking_slot"] = "availability_confirmation"
+                    elif appointment_metadata.get("state") == "slots_shown":
+                        conv_metadata["booking_confirmation_state"] = None
+                        conv_metadata["pending_appointment_offer"] = None
+                        conv_metadata["awaiting_booking_slot"] = "slot_selection"
+                    if appointment_metadata.get("state") in ("cancelled", "cancelled_privacy_refusal"):
+                        conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
+                        self._reset_booking_state(conv_metadata)
+                    conv_metadata["unresolved_topic_state"] = {}
+                    await self._persist_conversation(
+                        conversation_id,
+                        request.question,
+                        answer,
+                        metadata=conv_metadata
+                    )
+                    yield {"type": "token", "token": answer}
+                    yield {
+                        "type": "done",
+                        "answer": answer,
+                        "status": QAStatus.SUCCESS.value,
+                        "conversation_id": conversation_id,
+                        "session_id": guest_session.session_id,
+                        "request_id": request_id,
+                        "metadata": {
+                            "appointment_booking": appointment_metadata
+                        }
+                    }
+                    return
+
+            # If confirmed booking and user wants to cancel or reschedule:
+            elif existing_booking is not None and existing_booking.status == BookingStatus.CONFIRMED.value:
+                if not is_assessment_access and not (self._is_informational_query(request.question) and not self._is_mixed_booking_query(request.question)) and (
+                    AppointmentBookingService.CANCEL_PATTERN.search(request.question)
+                    or AppointmentBookingService.RESCHEDULE_PATTERN.search(request.question)
+                    or AppointmentBookingService.REQUESTED_TIME_TEXT_PATTERN.search(request.question)
+                ):
+                    booking_turn = await AppointmentBookingService(
+                        self.session
+                    ).handle_chat_turn(
+                        uuid.UUID(conversation_context.conversation_id),
+                        conversation_context.contact_id,
+                        request.question,
+                        initial_details=initial_details,
+                        phone_verified=conv_metadata.get("phone_verified", False)
+                    )
+                    if booking_turn is not None:
+                        answer, appointment_metadata = booking_turn
+                        otp_response = await self._gate_response_if_needed(
+                            answer, appointment_metadata, request, conversation_context,
+                            guest_session, conv_metadata, pipeline_metadata, request_id,
+                            fallback_booking=existing_booking,
+                        )
+                        if otp_response is not None:
+                            yield {"type": "token", "token": otp_response.answer}
+                            yield {
+                                "type": "done",
+                                "answer": otp_response.answer,
+                                "status": otp_response.status.value,
+                                "conversation_id": otp_response.conversation_id,
+                                "session_id": otp_response.session_id,
+                                "request_id": otp_response.request_id,
+                                "metadata": otp_response.metadata,
+                            }
+                            return
+                        if appointment_metadata.get("phone_verified"):
+                            conv_metadata["phone_verified"] = True
+                        conv_metadata["unresolved_topic_state"] = {}
+                        await self._persist_conversation(
+                            conversation_id,
+                            request.question,
+                            answer,
+                            metadata=conv_metadata
+                        )
+                        yield {"type": "token", "token": answer}
+                        yield {
+                            "type": "done",
+                            "answer": answer,
+                            "status": QAStatus.SUCCESS.value,
+                            "conversation_id": conversation_id,
+                            "session_id": guest_session.session_id,
+                            "request_id": request_id,
+                            "metadata": {
+                                "appointment_booking": appointment_metadata
+                            }
+                        }
+                        return
+
+            # If user shifts mind to cancel, asks cancellation status, asks for contact info, or asks about requirements:
+            if not is_explicit_consent and not is_assessment_access and not (self._is_informational_query(request.question) and not self._is_mixed_booking_query(request.question)) and (
+                AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question)
+                or _stream_booking_resp_cat in (
+                    BookingResponseCategory.PRIVACY_REFUSAL,
+                    BookingResponseCategory.BOOKING_CANCELLATION,
+                    BookingResponseCategory.SKIP_REQUEST,
+                    BookingResponseCategory.CLARIFICATION_REQUEST,
+                )
+                or (
+                    AppointmentBookingService.CANCEL_PATTERN.search(request.question)
+                    and re.search(r"\b(?:book|appointment|meeting|call|session|workflow|mind)\b", request.question, re.IGNORECASE)
+                )
+                or AppointmentBookingService.CANCELLATION_STATUS_PATTERN.search(request.question)
+                or AppointmentBookingService.EXPLICIT_CONTACT_REQUEST_PATTERN.search(request.question)
+                or AppointmentBookingService.CAN_PROCEED_WITHOUT_PATTERN.search(request.question)
+                or request.question.strip() == "__booking_inactivity_timeout__"
+            ):
+                booking_turn = await AppointmentBookingService(
+                    self.session
+                ).handle_chat_turn(
+                    uuid.UUID(conversation_context.conversation_id),
+                    conversation_context.contact_id,
+                    request.question,
+                    initial_details=initial_details,
+                    phone_verified=conv_metadata.get("phone_verified", False)
+                )
+                if booking_turn is not None:
+                    answer, appointment_metadata = booking_turn
+                    otp_response = await self._gate_response_if_needed(
+                        answer, appointment_metadata, request, conversation_context,
+                        guest_session, conv_metadata, pipeline_metadata, request_id,
+                        fallback_booking=active_booking or existing_booking,
+                    )
+                    if otp_response is not None:
+                        yield {"type": "token", "token": otp_response.answer}
+                        yield {
+                            "type": "done",
+                            "answer": otp_response.answer,
+                            "status": otp_response.status.value,
+                            "conversation_id": otp_response.conversation_id,
+                            "session_id": otp_response.session_id,
+                            "request_id": otp_response.request_id,
+                            "metadata": otp_response.metadata,
+                        }
+                        return
+                    self._reset_booking_state(conv_metadata)
+                    if appointment_metadata.get("state") in ("cancelled", "cancelled_privacy_refusal"):
+                        conv_metadata["lead_intent_state"] = LeadIntentState.NOT_INTERESTED.value
+                    elif appointment_metadata.get("state") == "direct_email_provided":
+                        conv_metadata["contact_info_provided"] = True
+                    conv_metadata["unresolved_topic_state"] = {}
+                    await self._persist_conversation(
+                        conversation_id,
+                        request.question,
+                        answer,
+                        metadata=conv_metadata
+                    )
+                    yield {"type": "token", "token": answer}
+                    yield {
+                        "type": "done",
+                        "answer": answer,
+                        "status": QAStatus.SUCCESS.value,
+                        "conversation_id": conversation_id,
+                        "session_id": guest_session.session_id,
+                        "request_id": request_id,
+                        "metadata": {
+                            "appointment_booking": appointment_metadata
+                        }
+                    }
+                    return
+
+            # Explicit booking request with clear consent:
+            if (is_explicit_consent or is_renewed_intent) and not is_early_objection:
+                self._reset_booking_state(conv_metadata, LeadIntentState.HIGH_INTENT)
+                if not initial_details.get("issue"):
+                    prior_prob = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory)
+                    if not prior_prob and getattr(settings, "APPOINTMENT_TOPIC_LLM_FALLBACK", False):
+                        if conversation_context and getattr(conversation_context, "recent_messages", None):
+                            booking_svc = AppointmentBookingService(self.session)
+                            for msg in reversed(conversation_context.recent_messages):
+                                role = getattr(msg, "role", None)
+                                role_val = getattr(role, "value", role)
+                                if role_val in (MessageRole.USER, "user", "User"):
+                                    cand_issue = await booking_svc._extract_issue_with_llm_fallback(getattr(msg, "content", ""))
+                                    if cand_issue and not AppointmentBookingService.is_pure_contact_request(cand_issue):
+                                        prior_prob = cand_issue
+                                        break
+                    if prior_prob and not AppointmentBookingService.is_pure_contact_request(prior_prob):
+                        initial_details["issue"] = AppointmentBookingService.normalize_meeting_reason(prior_prob)
+                if initial_details.get("issue"):
+                    initial_details["issue"] = AppointmentBookingService.normalize_meeting_reason(initial_details["issue"])
+                    conv_metadata["normalized_meeting_reason"] = initial_details["issue"]
+                booking_turn = await AppointmentBookingService(
+                    self.session
+                ).handle_chat_turn(
+                    uuid.UUID(conversation_context.conversation_id),
+                    conversation_context.contact_id,
+                    request.question,
+                    initial_details=initial_details,
+                    force_booking_intent=True,
+                    phone_verified=conv_metadata.get("phone_verified", False)
+                )
+                if booking_turn is not None:
+                    answer, appointment_metadata = booking_turn
+                    otp_response = await self._gate_response_if_needed(
+                        answer, appointment_metadata, request, conversation_context,
+                        guest_session, conv_metadata, pipeline_metadata, request_id,
+                        fallback_booking=active_booking or existing_booking,
+                    )
+                    if otp_response is not None:
+                        yield {"type": "token", "token": otp_response.answer}
+                        yield {
+                            "type": "done",
+                            "answer": otp_response.answer,
+                            "status": otp_response.status.value,
+                            "conversation_id": otp_response.conversation_id,
+                            "session_id": otp_response.session_id,
+                            "request_id": otp_response.request_id,
+                            "metadata": otp_response.metadata,
+                        }
+                        return
+                    if appointment_metadata.get("normalized_meeting_reason"):
+                        conv_metadata["normalized_meeting_reason"] = appointment_metadata["normalized_meeting_reason"]
+                    if appointment_metadata.get("phone_verified"):
+                        conv_metadata["phone_verified"] = True
+                    if appointment_metadata.get("missing_fields"):
+                        conv_metadata["awaiting_booking_slot"] = appointment_metadata["missing_fields"][0]
+                    elif appointment_metadata.get("state") == "slots_shown":
+                        conv_metadata["awaiting_booking_slot"] = "slot_selection"
+                    else:
+                        conv_metadata.pop("awaiting_booking_slot", None)
+                    conv_metadata["unresolved_topic_state"] = {}
+                    await self._persist_conversation(
+                        conversation_id,
+                        request.question,
+                        answer,
+                        metadata=conv_metadata
+                    )
+                    yield {"type": "token", "token": answer}
+                    yield {
+                        "type": "done",
+                        "answer": answer,
+                        "status": QAStatus.SUCCESS.value,
+                        "conversation_id": conversation_id,
+                        "session_id": guest_session.session_id,
+                        "request_id": request_id,
+                        "metadata": {
+                            "appointment_booking": appointment_metadata
+                        }
+                    }
+                    return
+
+            is_informational = self._is_informational_query(request.question)
+            is_mixed_booking = is_informational and self._is_mixed_booking_query(request.question)
+            if (handoff_resp := await self._handle_appointment_handoff(
+                request, conversation_context, guest_session, conv_metadata, pipeline_metadata, request_id,
+                user_memory=user_memory, active_booking=active_booking,
+                is_early_objection=is_early_objection, is_renewed_intent=is_renewed_intent,
+                is_informational=is_informational, is_mixed_booking=is_mixed_booking,
+            )) is not None:
+                for event in self._format_stream_response(handoff_resp): yield event
+                return
+
+            # ---------------------------------------------------------------
+            # Pre-flight Stage: Deterministic meta-query interception (stream).
+            # ---------------------------------------------------------------
+            # Pre-flight Stage: Deterministic meta-query interception (stream).
+            # ---------------------------------------------------------------
+            if self._META_QUERY_PATTERN.search(request.question):
+                logger.info(
+                    f"Meta-query intercepted (stream pre-LLM) for request_id={request_id}: "
+                    f"question={redact_otp_codes(request.question[:80])!r}"
+                )
+                conv_metadata["unresolved_topic_state"] = {}
+                await self._persist_conversation(
+                    conversation_id,
+                    request.question,
+                    self._META_QUERY_RESPONSE,
+                    metadata=conv_metadata
+                )
+                yield {"type": "token", "token": self._META_QUERY_RESPONSE}
+                yield {
+                    "type": "done",
+                    "answer": self._META_QUERY_RESPONSE,
+                    "status": QAStatus.SUCCESS.value,
+                    "conversation_id": conversation_id,
+                    "session_id": guest_session.session_id,
+                    "request_id": request_id,
+                    "metadata": {"pipeline_metadata": pipeline_metadata.model_dump()}
+                }
+                return
+
+            # Guest / Entity coreference resolution (Reverse-chronological inspection)
+            effective_question = request.question
+            active_coref_entity = None
+            is_coref_ambig = False
+            coref_candidates = []
+            if conversation_context and conversation_context.recent_messages:
+                resolved_q, active_coref_entity, is_coref_ambig, coref_candidates = resolve_coreference(
+                    request.question,
+                    conversation_context.recent_messages[-8:]
+                )
+                if active_coref_entity:
+                    effective_question = resolved_q
+
+            if is_coref_ambig and not is_early_objection:
+                # Genuinely ambiguous pronoun referent -> Ask a concise clarification
+                if len(coref_candidates) == 2:
+                    clarification_text = f"Could you please clarify whether you are referring to {coref_candidates[0]} or {coref_candidates[1]}?"
+                elif coref_candidates:
+                    c_str = ", ".join(coref_candidates[:-1]) + f", or {coref_candidates[-1]}"
+                    clarification_text = f"Could you please clarify which person you are referring to ({c_str})?"
+                else:
+                    clarification_text = "Could you please clarify which person you are referring to?"
+
+                conv_metadata["unresolved_topic_state"] = {}
+                await self._persist_conversation(
+                    conversation_id,
+                    request.question,
+                    clarification_text,
+                    metadata=conv_metadata
+                )
+                yield {"type": "token", "token": clarification_text}
+                yield {
+                    "type": "done",
+                    "answer": clarification_text,
+                    "status": QAStatus.SUCCESS.value,
+                    "conversation_id": conversation_id,
+                    "session_id": guest_session.session_id,
+                    "request_id": request_id
+                }
+                return
+
+            # Stage 2: Intent analysis
+            logger.info(f"Stage: Intent analysis for streaming request_id={request_id}")
+            available_knowledge_bases = await DocumentRepository(
+                self.session
+            ).list_knowledge_bases()
+
+            # Handle mixed informational + action requests independently
+            if is_mixed_booking and not is_early_objection:
+                res = await self._process_mixed_booking(
+                    request, conversation_context, guest_session, conv_metadata, pipeline_metadata, request_id,
+                    user_memory=user_memory, intent_result=intent_result,
+                    available_knowledge_bases=available_knowledge_bases,
+                    active_booking=active_booking, existing_booking=existing_booking,
+                    effective_question=effective_question,
+                )
+                for event in self._format_stream_response(res): yield event
+                return
+
+            if intent_result.metadata.get("sensitive"):
+                safety_message = (
+                    "If you are feeling overwhelmed, hopeless, or in distress, please know that you are not alone and help is available. "
+                    "Please connect with compassionate, confidential support right away: in the US and Canada, call or text 988 to reach the Suicide & Crisis Lifeline; "
+                    "in the UK, call 111 or 999 in an emergency. I am an AI assistant focused on business and technology strategy, and cannot provide medical or emergency care."
+                )
+                conv_metadata = dict(conversation_context.metadata or {})
+                await self._persist_conversation(
+                    conversation_id,
+                    request.question,
+                    safety_message,
+                    metadata=conv_metadata
+                )
+                yield {"type": "token", "token": safety_message}
+                yield {
+                    "type": "done",
+                    "answer": safety_message,
+                    "status": QAStatus.SUCCESS.value,
+                    "conversation_id": conversation_id,
+                    "session_id": guest_session.session_id,
+                    "request_id": request_id,
+                    "metadata": {
+                        "safety": {"sensitive": True}
+                    }
+                }
+                return
+
+            is_objection = bool(
+                (intent_result and (
+                    intent_result.metadata.get("user_objection")
+                    or intent_result.metadata.get("classification") == "user_objection"
+                    or intent_result.nav_concern is not None
+                ))
+                or self.lead_classifier.is_objection(request.question)
+            )
+            current_lead_state = conv_metadata.get("lead_intent_state")
+            new_lead_state = self.lead_classifier.evaluate(
+                request.question,
+                conversation_context,
+                current_state=current_lead_state
+            )
+            conv_metadata["lead_intent_state"] = new_lead_state.value
+            conv_metadata["objection_active"] = is_objection
+            pipeline_metadata.lead_intent_state = new_lead_state.value
+            pipeline_metadata.objection_active = is_objection
+            conversation_context.metadata = conv_metadata
+
+            if (apt_resp := await self._route_appointment_intent(
+                request, conversation_context, guest_session, conv_metadata, pipeline_metadata, request_id,
+                intent_result=intent_result, user_memory=user_memory, initial_details=initial_details,
+                active_booking=active_booking, existing_booking=existing_booking,
+                is_informational=is_informational, is_mixed_booking=is_mixed_booking,
+                is_objection=is_objection, new_lead_state=new_lead_state,
+                is_renewed_intent=is_renewed_intent, is_assessment_access=is_assessment_access,
+                is_explicit_consent=is_explicit_consent,
+            )) is not None:
+                for event in self._format_stream_response(apt_resp): yield event
+                return
+
+            # Stage 3: KB routing
+            logger.info(f"Stage: KB routing for streaming request_id={request_id}")
+            routing_decision = self.kb_router.route(
+                intent_result,
+                available_knowledge_bases=available_knowledge_bases
+            )
+            if active_coref_entity:
+                if routing_decision and routing_decision.knowledge_base_filters is not None:
+                    for tkb in ["Podcasts", "Website Export"]:
+                        if tkb not in routing_decision.knowledge_base_filters:
+                            routing_decision.knowledge_base_filters.append(tkb)
+
+            pipeline_metadata.routing_decision = {
+                "knowledge_bases": routing_decision.knowledge_bases,
+                "knowledge_base_filters": routing_decision.knowledge_base_filters,
+                "dynamic_selection_used": routing_decision.metadata.get(
+                    "dynamic_selection_used", False
+                ),
+                "source_types": routing_decision.source_types,
+                "persona_id": routing_decision.persona_id,
+                "confidence": routing_decision.confidence
+            }
+
+            # Stage 3.5: Handle Assessment State
+            external_state: Optional[ExternalState] = None
+            is_general_access_query, has_assessment_objection, is_org_business_problem = self._evaluate_org_context(
+                request.question,
+                conversation_context,
+                conv_metadata
+            )
+            sensitive_engagement_context = (
+                getattr(intent_result, "context_sensitivity", None) == "sensitive"
+                or bool((getattr(intent_result, "metadata", None) or {}).get("sensitive"))
+            )
+            explicit_assessment_request = bool(
+                is_general_access_query
+                or intent_result.intent_type in (
+                    IntentType.PERSONAL_ASSESSMENT,
+                    IntentType.ASSESSMENT_BENCHMARK,
+                    IntentType.ASSESSMENT_METHODOLOGY,
+                )
+            )
+            engagement_suppressed = bool(
+                has_assessment_objection or sensitive_engagement_context
+                or explicit_assessment_request or active_booking
+                or conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
+            )
+            SemanticEngagementTracker.update(
+                conv_metadata,
+                intent_result,
+                request.question,
+                conversation_context,
+                is_org_business_problem=is_org_business_problem,
+                suppressed=engagement_suppressed,
+            )
+            offer_state = conv_metadata.get("assessment_engagement")
+            offer_pending = (
+                isinstance(offer_state, dict) and offer_state.get("status") == "offered"
+            )
+            assessment_offer_reply = await AssessmentEngagementTracker.resolve_offer(
+                conv_metadata, request.question
+            )
+            semantic_state = conv_metadata.get("semantic_engagement")
+            if not isinstance(semantic_state, dict):
+                semantic_state = {}
+                conv_metadata["semantic_engagement"] = semantic_state
+            is_deterministic_decline = bool(
+                self.CONFIRMATION_DECLINATION_PATTERN.search(request.question.strip().lower())
+            )
+
+            if offer_pending and (is_deterministic_decline or has_assessment_objection):
+                assessment_offer_reply = "declined"
+                offer_state["status"] = "declined"
+                semantic_state["assessment_status"] = "declined"
+                has_assessment_objection = True
+            elif offer_pending and (
+                assessment_offer_reply == "accepted"
+                or self._is_affirmative_confirmation(request.question)
+            ):
+                assessment_offer_reply = "accepted"
+                offer_state["status"] = "accepted"
+                semantic_state["assessment_status"] = "accepted"
+
+            assessment_consent = offer_pending and assessment_offer_reply == "accepted"
+            def_streak = self._evaluate_definition_streak(
+                request.question,
+                conversation_context,
+                conv_metadata,
+                is_org_business_problem=is_org_business_problem,
+                has_active_booking=bool(active_booking),
+                intent_result=intent_result
+            )
+            conversation_context.metadata = conv_metadata
+            if (is_general_access_query or is_org_business_problem or intent_result.assessment_relevance == "strong") and not has_assessment_objection:
+                intent_result.requires_knowledge = True
+                if routing_decision:
+                    if routing_decision.knowledge_base_filters is None:
+                        routing_decision.knowledge_base_filters = []
+                    if "SMAF Framework" not in routing_decision.knowledge_base_filters:
+                        routing_decision.knowledge_base_filters.append("SMAF Framework")
+            elif is_org_business_problem and has_assessment_objection:
+                intent_result.requires_knowledge = False
+
+            if intent_result.intent_type.value in ("personal_assessment", "assessment_benchmark") and not is_general_access_query:
+                contact_id = request.contact_id
+                if not contact_id and conversation_context:
+                    contact_id = conversation_context.contact_id
+
+                if not contact_id:
+                    external_state = ExternalState(
+                        assessment=AssessmentState(status=ActionState.NOT_AVAILABLE)
+                    )
+                else:
+                    assessment_state = await self.assessment_service.get_assessment_state(contact_id)
+                    if intent_result.intent_type.value == "assessment_benchmark" and assessment_state.metadata:
+                        company_context = assessment_state.metadata.get("company_context")
+                        if company_context:
+                            company_size = company_context.get("size")
+                            company_industry = company_context.get("industry")
+                            benchmark_state = await self.assessment_service.get_benchmark_state(
+                                company_size, company_industry
+                            )
+                            if benchmark_state:
+                                assessment_state.metadata["benchmark"] = benchmark_state
+
+                    external_state = ExternalState(assessment=assessment_state)
+
+            if active_booking:
+                booking_state = BookingState(
+                    status=ActionState.PENDING,
+                    problem_reason_captured=bool(active_booking.issue),
+                    name_captured=bool(active_booking.name),
+                    email_captured=bool(active_booking.email),
+                    company_captured=bool(active_booking.company_name),
+                    phone_captured=bool(active_booking.phone),
+                    phone_verified=conv_metadata.get("phone_verified", False)
+                )
+                if external_state:
+                    external_state.booking = booking_state
+                else:
+                    external_state = ExternalState(booking=booking_state)
+
+            # Stage 4: Retrieval
+            logger.info(f"Stage: Retrieval for streaming request_id={request_id}")
+            is_evidence_objection = bool(is_objection and re.search(r"\b(?:what\s+evidence|where(?:'s|\s+is)\s+(?:your|the)\s+evidence|prove\s+it)\b", request.question, re.IGNORECASE))
+            is_user_memory_recall = bool(
+                intent_result
+                and (
+                    intent_result.metadata.get("user_memory_recall")
+                    or intent_result.metadata.get("classification") == "user_memory_recall"
+                )
+            )
+            has_kb_mention = any(kw in request.question.lower() for kw in ["nav", "tnt4", "thethi", "smaf", "veto protocol", "maturity code"])
+            if is_user_memory_recall and not has_kb_mention:
+                retrieval_result = RetrievalResult(
+                    query=request.question,
+                    evidence=[],
+                    total_found=0,
+                    retrieval_metadata={"skipped": True, "reason": "user_memory_recall"}
+                )
+            elif (
+                not intent_result.requires_knowledge
+                and not (routing_decision and routing_decision.knowledge_bases)
+                and not is_evidence_objection
+                and not self._nav_concern_requires_evidence(intent_result)
+            ):
+                retrieval_result = RetrievalResult(
+                    query=request.question,
+                    evidence=[],
+                    total_found=0,
+                    retrieval_metadata={"skipped": True, "reason": "no_knowledge_required"}
+                )
+            else:
+                retrieval_result = await self._retrieve(
+                    request.question,
+                    routing_decision,
+                    intent_result=intent_result,
+                    conversation_context=conversation_context
+                )
+            pipeline_metadata.retrieval_metadata = retrieval_result.retrieval_metadata
+
+            if (is_general_access_query or (is_org_business_problem and not has_assessment_objection) or ("SMAF Framework" in (routing_decision.knowledge_base_filters or []))) and not retrieval_result.evidence:
+                retrieval_result.evidence.append(
+                    RetrievedEvidence(
+                        chunk_id="assessment-smaf-fallback",
+                        document_id="doc-strategic-maturity-assessment",
+                        document_name="Strategic Maturity Assessment Framework (SMAF)",
+                        content=(
+                            "# Strategic Maturity Assessment & SMAF 5×5 Framework\n\n"
+                            "Authorship: Nav Thethi developed the Strategic Maturity Assessment Framework (SMAF) 5x5. TNT4 is associated with organizational delivery, not authorship.\n"
+                            "Methodology (Framework): Strategic Maturity Framework / Strategic Maturity Assessment Framework (SMAF) 5×5 Matrix evaluates 30 vectors across 5 capability pillars (6 vectors per pillar) and 5 maturity stages.\n"
+                            "Formal Assessment Tool: Strategic Maturity Assessment (URL: https://nav.ac/dma7t)\n"
+                            "Sample Report URL: https://nav.ac/dmars\n"
+                            "Five Pillars: Technology & Infrastructure, Data & Analytics, Customer Experience, Talent & Culture, Leadership & Strategy.\n"
+                            "Five Maturity Stages: Awareness (0–20), Experimentation (21–40), Integration (41–60), Optimization (61–80), Transformation (81–100).\n\n"
+                            "Assessment Metrics & Report Structure:\n"
+                            "1. Overall Strategic Maturity Score (0–100): An overall organizational maturity indicator across five capability pillars, mapped across the 5 maturity stages.\n"
+                            "2. Pillar-Wise Scores (1–5 scale): Individual diagnostic scores across each of the five pillars: Technology & Infrastructure (1–5), Data & Analytics (1–5), Customer Experience (1–5), Talent & Culture (1–5), and Leadership & Strategy (1–5).\n"
+                            "3. Veto Readiness Score (AI Governance & Oversight): A designed governance-oriented assessment concept addressing human oversight during AI transformation, including what tasks can be delegated to AI, what decisions remain under human ownership, where HITL (Human-in-the-Loop) and HOTL (Human-on-the-Loop) oversight are required, and where decision authority, accountability, and human veto protocols must remain.\n"
+                            "*Note: Veto Readiness is a designed governance metric; in individual reports, check the active veto_protocol field before making claims. Never claim an individual report contains a calculated score if absent. Proprietary mathematical formulas, weights, and arithmetic must never be fabricated or disclosed.*\n\n"
+                            "Purpose: The Strategic Maturity Assessment applies the framework to evaluate an organization's maturity, establish an operational baseline, and determine priority areas to reliably scale business outcomes."
+                        ),
+                        similarity_score=1.0,
+                        token_count=220,
+                        source_type="PUBLISHED_CONTENT",
+                        scope_type="shared",
+                        section="Assessment Framework & Access",
+                        heading_path="SMAF > Assessment Framework and Access",
+                        metadata={
+                            "content_kind": "assessment_tool",
+                            "assessment_name": "Strategic Maturity Assessment",
+                            "framework_name": "Strategic Maturity Assessment Framework",
+                            "assessment_url": "https://nav.ac/dma7t",
+                            "sample_report_url": "https://nav.ac/dmars",
+                            "canonical_url": "https://nav.ac/dma7t",
+                            "watch_url": "https://nav.ac/dma7t",
+                            "live_verified": True
+                        }
+                    )
+                )
+
+            is_credibility_or_testimonial_query = (
+                bool(intent_result and getattr(intent_result, "metadata", {}).get("credibility_inquiry"))
+                or any(kw in request.question.lower() for kw in [
+                    "testimonial", "testimonials", "endorsement", "endorsements", "recommendation", "recommendations",
+                    "external validation", "what do people say", "what do clients say", "what do others say",
+                    "what do leaders say", "what do industry leaders", "feedback has nav received", "why should i trust nav",
+                    "what makes nav credible", "is nav credible", "has nav worked with", "professional partners say",
+                    "negative things", "bad reviews", "criticism about nav", "why should i not hire nav",
+                    "why shouldn't i hire nav", "when is nav not the right fit", "who are nav's partners", "who are nav's clients"
+                ])
+            )
+            if is_credibility_or_testimonial_query and not any(e.chunk_id == "persona-testimonials-canonical" for e in retrieval_result.evidence):
+                retrieval_result.evidence.insert(
+                    0,
+                    RetrievedEvidence(
+                        chunk_id="persona-testimonials-canonical",
+                        document_id="doc-nav-thethi-profile",
+                        document_name="Nav Thethi Profile.md",
+                        content=(
+                            "# What Others Say About Nav Thethi (Testimonials, Endorsements & External Validation)\n\n"
+                            "## Verified Executive Endorsements & Testimonials:\n\n"
+                            "> \"Nav is always on a 'make a difference' ambition. His research work and columns have been very insightful for our audience. It's been a pleasure to have him on our board.\"\n"
+                            "- Donavan Neale-May, CEO of CMO Council\n\n"
+                            "> \"In a world that is often distracted by the latest shiny AI tool or technical buzzword, Nav has the discipline to stay focused on the bigger picture - how technology ultimately drives meaningful human and business outcomes.\"\n"
+                            "- Bill Schmarzo, CTO of Dell, CIO of Hitachi\n\n"
+                            "> \"Nav has a sharp, practical mind for how technology and business fit together.\"\n"
+                            "- Olga Mack, CEO of TermScout\n\n"
+                            "> \"I am consistently impressed by how he grounds digital strategy in real human experience.\"\n"
+                            "- Tabitha Dunn, CCO of Hitachi, Chair of CXPA\n\n"
+                            "> \"Nav has a strong grasp of AI transformation - but more importantly, he understands how to align it with actual business priorities and measurable outcomes.\"\n"
+                            "- Jeffrey Hayzlett, Founder of C-suite Network, CMO of Kodak\n\n"
+                            "## Relationship & Partnership Terminology:\n"
+                            "- From Nav's perspective, do NOT use 'client' or 'customer'. Nav partners with organizations, executive partners, business leaders, and leadership teams.\n"
+                            "- Industry terms such as Customer Experience (CX), customer journeys, customer engagement, customer-centric strategy, CAC, and customer churn remain standard.\n\n"
+                            "## Verified Presence & Platforms:\n"
+                            "- Advisory Website: https://www.navthethi.com/\n"
+                            "- Personal LinkedIn: https://www.linkedin.com/in/navthethi/\n"
+                            "- Podcast / Show: The Nav Thethi Show (https://www.youtube.com/@TheNavThethiShow)\n"
+                            "- YouTube Educational Channel: Maturity Code (https://www.youtube.com/@MaturityCode/)\n\n"
+                            "## Why Should Someone Not Hire Nav?:\n"
+                            "- Deciding whether to hire Nav is 'beyond my pay grade'.\n"
+                            "- When Nav is NOT the right fit: organizations looking for routine technical staff augmentation, a yes-man to validate vanity AI projects, quick-fix tool implementations without strategic yield, or companies unwilling to enforce real human accountability and governance.\n"
+                            "- Who Nav partners with: executive leaders and organizations serious about disciplined AI transformation, clear P&L attribution, operating-model reform, and human veto protocols."
+                        ),
+                        similarity_score=1.0,
+                        token_count=320,
+                        source_type="PUBLISHED_CONTENT",
+                        scope_type="shared",
+                        section="What Others Say About Me (Testimonials, Endorsements & External Validation)",
+                        heading_path="Nav Thethi Profile > What Others Say About Me",
+                        metadata={
+                            "knowledge_base": "Nav Persona",
+                            "source": "authoritative",
+                            "scope": "persona",
+                            "topic": "credibility_and_testimonials",
+                            "live_verified": True
+                        }
+                    )
+                )
+
+            is_persona_exploratory_query = (
+                ("Nav Persona" in (routing_decision.knowledge_base_filters or []))
+                or (intent_result and getattr(intent_result, "intent_type", None) in (IntentType.PERSONA, IntentType.COMPANY))
+                or any(kw in request.question.lower() for kw in [
+                    "nav thethi", "explore nav", "who is nav", "whose digital twin", "about nav",
+                    "nav's approach", "his approach", "nav's background", "maturity code", "tnt4"
+                ])
+            )
+            if is_persona_exploratory_query and not any("Nav Thethi Profile" in e.document_name for e in retrieval_result.evidence):
+                retrieval_result.evidence.insert(
+                    0,
+                    RetrievedEvidence(
+                        chunk_id="persona-nav-thethi-fallback",
+                        document_id="doc-nav-thethi-profile",
+                        document_name="Nav Thethi Profile.md",
+                        content=(
+                            "# Nav Thethi Profile & Core Identity\n\n"
+                            "Nav Thethi is an American-based digital economist, business strategist, and entrepreneur who focuses on digital transformation, customer experience (CX), AI adoption, and organizational maturity. "
+                            "He is a Digital Economist, Chief Maturity Architect, Strategic Architect, and founder of TNT4 Inc. "
+                            "He is the creator of The MATURITY Code™ and SMAF 5×5 (Strategic Maturity Assessment Framework).\n\n"
+                            "Distinctive Focus & Expertise:\n"
+                            "- Diagnosing why enterprise AI and digital spend fails to convert into measurable P&L yield (the AI Yield Crisis) and sequencing operating reform.\n"
+                            "- AI Governance & Human Oversight: The Veto Protocol for keeping humans in control of critical agentic actions; model-agnostic sovereignty.\n"
+                            "- Operating Model Transition: Guiding enterprise teams from passive prompters to active orchestrators.\n"
+                            "- Customer Experience & Martech: Aligning digital journeys, eliminating technical debt, and connecting marketing-to-sales handoffs with clear P&L attribution.\n"
+                            "- The MATURITY Code™ Operating Principles: Measure before manage; yield over activity; human authority/veto on high-stakes actions; do not automate broken processes; defund or pause unproven tools.\n\n"
+                            "Media & Published Work:\n"
+                            "- Host of [The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow) podcast / executive interview channel on YouTube.\n"
+                            "- Host of [Maturity Code](https://www.youtube.com/@MaturityCode/) (Cracking the Maturity Code / CTMC series and executive webinar sessions) on YouTube.\n"
+                            "- Primary Advisory Website: [navthethi.com](https://www.navthethi.com/)\n"
+                            "- Personal LinkedIn: [LinkedIn](https://www.linkedin.com/in/navthethi/)\n"
+                            "- Company LinkedIn: [ TNT4](https://www.linkedin.com/company/TheNavThethi)\n\n"
+                            "Professional Background & Education:\n"
+                            "- Master's degree in business economics.\n"
+                            "- Executive advisory and leadership roles with global enterprises including Hitachi, FIS, and Quark.\n"
+                            "- Educator at California State University, Chico and mentor with ADPList."
+                        ),
+                        similarity_score=1.0,
+                        token_count=240,
+                        source_type="PUBLISHED_CONTENT",
+                        scope_type="shared",
+                        section="Core Identity & Positioning",
+                        heading_path="Nav Persona > Core Identity and Positioning",
+                        metadata={
+                            "content_kind": "persona_profile",
+                            "canonical_url": "https://www.navthethi.com/",
+                            "youtube_url": "https://www.youtube.com/@TheNavThethiShow",
+                            "maturity_code_url": "https://www.youtube.com/@MaturityCode/",
+                            "linkedin_url": "https://www.linkedin.com/in/navthethi/",
+                            "live_verified": True
+                        }
+                    )
+                )
+
+            is_podcast_overview_query = (bool(re.search(
+                r'\b(?:(?:two|both|all)\s+)?(?:youtube\s+channels?|channels?\s+on\s+youtube)\b|'
+                r'\b(?:what\s+are\s+(?:our|the|nav(?:s|\'s)?)\s+youtube\s+channels?)\b|'
+                r'\b(?:do\s+we\s+have\s+(?:two|2)\s+youtube\s+channels?)\b|'
+                r'\b(?:official\s+youtube\s+channels?)\b|'
+                r'\b(?:(?:does|is)\s+nav\s+(?:also\s+)?(?:have|host|do|run)\s+(?:a\s+)?(?:podcast|podcasts|show|shows|youtube))\b|'
+                r'\b(?:what\s+(?:podcast|podcasts|show|shows)\s+(?:does|is|are)?\s*nav)\b|'
+                r'\b(?:nav(?:s|\'s)?\s+(?:podcasts?|shows?|youtube\s+channels?))\b|'
+                r'\b(?:what\s+(?:is|are)\s+nav(?:s|\'s)?\s+(?:podcasts?|shows?))\b|'
+                r'\b(?:tell\s+me\s+about\s+(?:nav(?:s|\'s)?\s+)?(?:podcasts?|shows?|youtube\s+channels?))\b',
+                request.question,
+                re.IGNORECASE
+            )) and not bool(re.search(r'\b(?:latest|recent|newest|last|most\s+recent|episode\s+\d+|e\d+)\b', request.question, re.IGNORECASE)))
+            if is_podcast_overview_query and not any("@MaturityCode" in (e.metadata.get("canonical_url") or "") or "@maturitycode" in (e.content or "").lower() for e in retrieval_result.evidence):
+                retrieval_result.evidence.insert(
+                    0,
+                    RetrievedEvidence(
+                        chunk_id="youtube-channels-overview",
+                        document_id="youtube-channels-overview-doc",
+                        document_name="Official YouTube Channels",
+                        content=(
+                            "#### Official YouTube Channels\n\n"
+                            "Nav operates **two official YouTube channels**:\n\n"
+                            "1. **[The Nav Thethi Show](https://www.youtube.com/@TheNavThethiShow)** (@TheNavThethiShow):\n"
+                            "   - Dedicated to full podcast episodes, executive interviews, and guest discussions exploring C-suite realities and AI transformation.\n\n"
+                            "2. **[Maturity Code](https://www.youtube.com/@MaturityCode/)** (@MaturityCode):\n"
+                            "   - Corporate media property of TNT4 dedicated to executive webinars, webinar sessions (*The State of Strategic Maturity*), and the *Cracking the Maturity Code* (CTMC) series.\n"
+                        ),
+                        similarity_score=1.0,
+                        token_count=80,
+                        source_type="PUBLISHED_CONTENT",
+                        scope_type="shared",
+                        section="YouTube Media",
+                        heading_path="YouTube > Channels Overview",
+                        metadata={
+                            "content_kind": "youtube_channels_overview",
+                            "the_nav_thethi_show": "https://www.youtube.com/@TheNavThethiShow",
+                            "maturity_code": "https://www.youtube.com/@MaturityCode/",
+                            "canonical_url": "https://www.youtube.com/@TheNavThethiShow",
+                            "watch_url": "https://www.youtube.com/@TheNavThethiShow",
+                            "live_verified": True
+                        }
+                    )
+                )
+
+            # Stage 5: Context assembly
+            logger.info(f"Stage: Context assembly for streaming request_id={request_id}")
+            assembled_context = self.context_assembler.assemble(
+                conversation_context=conversation_context,
+                retrieved_evidence=retrieval_result.evidence,
+                current_user_message=request.question
+            )
+
+            # Stage 6: Ivan response generation (Streaming!)
+            logger.info(f"Stage: Response streaming for request_id={request_id}")
+
+            # Check for genuinely ambiguous episode referent across shows for streaming parity
+            if retrieval_result.retrieval_metadata and retrieval_result.retrieval_metadata.get("ambiguous_episode_referent"):
+                ambig_eps = retrieval_result.retrieval_metadata.get("ambiguous_episodes") or []
+                clarification_text = self._build_ambiguous_episode_clarification(ambig_eps)
+                conv_metadata["unresolved_topic_state"] = {}
+                await self._persist_conversation(
+                    conversation_id,
+                    request.question,
+                    clarification_text,
+                    metadata=conv_metadata
+                )
+                yield {"type": "token", "token": clarification_text}
+                yield {
+                    "type": "done",
+                    "answer": clarification_text,
+                    "status": QAStatus.SUCCESS.value,
+                    "conversation_id": conversation_id,
+                    "session_id": guest_session.session_id,
+                    "request_id": request_id
+                }
+                return
+
+            # Check privacy guardrails first
+            if self._is_personal_privacy_query(request.question):
+                category = self._get_privacy_category(request.question)
+                privacy_context = self._classify_privacy_context(request.question, conversation_context)
+                privacy_ans = self._get_privacy_response(
+                    category,
+                    request.question,
+                    privacy_context.context_sensitivity.value,
+                )
+                yield {"type": "token", "token": privacy_ans}
+                conv_metadata["unresolved_topic_state"] = {}
+                await self._persist_conversation(
+                    conversation_id,
+                    request.question,
+                    privacy_ans,
+                    metadata=conv_metadata
+                )
+                yield {
+                    "type": "done",
+                    "answer": privacy_ans,
+                    "status": QAStatus.SUCCESS.value,
+                    "conversation_id": conversation_id,
+                    "session_id": guest_session.session_id,
+                    "request_id": request_id
+                }
+                return
+
+            # Check universal no-task-execution policy for streaming parity
+            recent_msgs = (
+                getattr(conversation_context, "recent_messages", None)
+                if conversation_context
+                else None
+            )
+            is_task_exec = (
+                TaskExecutionPolicy.is_task_execution_request(
+                    request.question,
+                    recent_msgs
+                )
+                or (intent_result and intent_result.intent_type == IntentType.TASK_EXECUTION)
+            )
+            if is_task_exec:
+                exec_ans = TaskExecutionPolicy.generate_execution_redirection(
+                    request.question,
+                    recent_msgs
+                )
+                yield {"type": "token", "token": exec_ans}
+                await self._persist_conversation(
+                    conversation_id,
+                    request.question,
+                    exec_ans,
+                    metadata=conv_metadata
+                )
+                yield {
+                    "type": "done",
+                    "answer": exec_ans,
+                    "status": QAStatus.SUCCESS.value,
+                    "conversation_id": conversation_id,
+                    "session_id": guest_session.session_id,
+                    "request_id": request_id,
+                    "metadata": {
+                        "pipeline_metadata": pipeline_metadata.model_dump(),
+                        "task_execution": {"policy_enforced": True}
+                    }
+                }
+                return
+
+            generation_request = ResponseGenerationRequest(
+                current_user_message=request.question,
+                conversation_context=conversation_context,
+                user_memory=user_memory,
+                intent_result=intent_result,
+                routing_decision=routing_decision,
+                retrieved_evidence=assembled_context.retrieved_evidence,
+                external_state=external_state
+            )
+
+            # Generate candidate response first to validate before emitting any tokens to the user
+            gen_res = None
+            full_response = ""
+            try:
+                gen_res = await self._generate_response(
+                    request.question,
+                    intent_result,
+                    routing_decision,
+                    assembled_context.retrieved_evidence,
+                    conversation_context,
+                    external_state=external_state,
+                    user_memory=user_memory
+                )
+                full_response = gen_res.response if gen_res else ""
+            except Exception as e:
+                logger.warning(f"Response generation error in answer_stream ({e})")
+                full_response = ""
+
+            if not full_response or not full_response.strip():
+                try:
+                    async for token in self.response_generator.stream(generation_request):
+                        full_response += token
+                except Exception as e:
+                    logger.warning(f"Fallback stream error in answer_stream ({e})")
+
+            full_response = self._ensure_assessment_recommendation_link(
+                full_response, intent_result, conversation_context,
+                suppressed=has_assessment_objection,
+                consent=assessment_consent,
+            )
+            if def_streak >= 2:
+                conv_metadata["has_asked_problem_pivot"] = True
+                conversation_context.metadata = conv_metadata
+
+            # Validate response BEFORE emitting any token to the user
+            stream_status = QAStatus.SUCCESS
+            if full_response and full_response.strip():
+                if gen_res is None or gen_res.response != full_response:
+                    gen_res = ResponseGenerationResult(
+                        response=full_response,
+                        model="streaming-eval",
+                        finish_reason="stop"
+                    )
+
+                val_res = await self._validate_response(
+                    gen_res,
+                    request.question,
+                    intent_result,
+                    routing_decision,
+                    assembled_context.retrieved_evidence,
+                    conversation_context,
+                    external_state=external_state,
+                    user_memory=user_memory
+                )
+
+                has_task_violation = any(
+                    v.code == "TASK_EXECUTION_PROHIBITED"
+                    for v in getattr(val_res, "violations", [])
+                )
+                detected_deliverables = TaskExecutionPolicy.detect_deliverable_in_response(
+                    full_response,
+                    request.question
+                )
+                if has_task_violation or detected_deliverables:
+                    logger.warning(
+                        f"answer_stream: Prohibited deliverable detected and intercepted before emission for request_id={request_id}. "
+                        f"Violations: {getattr(val_res, 'violations', [])}, Deliverables: {detected_deliverables}"
+                    )
+                    full_response = TaskExecutionPolicy.generate_execution_redirection(
+                        request.question,
+                        recent_msgs
+                    )
+                elif val_res.status == ValidationStatus.FAIL:
+                    stream_status = QAStatus.VALIDATION_FAILED
+                    logger.warning(
+                        f"answer_stream: Critical validation failure intercepted before emission for request_id={request_id}. "
+                        f"Violations: {getattr(val_res, 'violations', [])}"
+                    )
+                    sensitive_health_ack = self._get_sensitive_health_acknowledgement(
+                        request.question, conversation_context, intent_result
+                    )
+                    privacy_context = self._classify_privacy_context(request.question, conversation_context, intent_result)
+                    if any(v.code in ("CREDENTIAL_LEAK", "INTERNAL_KEY_EXPOSURE") for v in getattr(val_res, "violations", [])):
+                        full_response = (
+                            "I cannot disclose private system credentials or internal keys. "
+                            "Feel free to ask about Nav Thethi's advisory frameworks, enterprise AI strategy, or digital transformation."
+                        )
+                    elif privacy_context.privacy_intent.value == "private_information_request":
+                        # Direct medical/privacy refusals must keep their deterministic
+                        # privacy response over validation failure (parity with
+                        # _build_final_qa_response).
+                        category = (getattr(intent_result, "metadata", {}) or {}).get("privacy_category")
+                        category = category or self._get_privacy_category(request.question)
+                        full_response = self._get_privacy_response(
+                            category,
+                            request.question,
+                            privacy_context.context_sensitivity.value,
+                        )
+                        logger.info(
+                            f"answer_stream: deterministic privacy refusal preserved over validation failure for request_id={request_id}"
+                        )
+                    elif sensitive_health_ack:
+                        # A recognized sensitive health statement must keep its
+                        # deterministic empathetic acknowledgement; it cannot
+                        # be replaced by the generic insufficient-information
+                        # fallback (parity with _build_final_qa_response).
+                        full_response = sensitive_health_ack
+                        logger.info(
+                            f"answer_stream: deterministic sensitive-health acknowledgement preserved over validation failure for request_id={request_id}"
+                        )
+                    elif (concern_recovery := self._get_nav_concern_recovery(intent_result)):
+                        full_response = concern_recovery
+                    else:
+                        full_response = (
+                            "I don't currently have enough verified information about that. "
+                            "Is there something else I can help you with?"
+                        )
+
+                full_response = self._apply_engagement_offers(
+                    full_response,
+                    conv_metadata,
+                    topic=str(
+                        (conv_metadata.get("semantic_engagement") or {}).get("active_topic")
+                        or conv_metadata.get("original_problem_statement")
+                        or conv_metadata.get("last_discussed_topic") or ""
+                    ),
+                    eligible=bool(is_org_business_problem or intent_result.assessment_relevance == "strong"),
+                    assessment_suppressed=engagement_suppressed or assessment_consent,
+                    appointment_suppressed=engagement_suppressed or is_objection or bool(active_booking),
+                )
+
+                # Sanitize response text before streaming
+                full_response = self._sanitize_response_text(
+                    full_response,
+                    evidence=assembled_context.retrieved_evidence,
+                    question=request.question,
+                    assessment_link_allowed=assessment_consent,
+                    is_objection=is_objection,
+                    has_assessment_objection=has_assessment_objection
+                )
+
+                # Emit validated tokens
+                yield {"type": "token", "token": full_response}
+
+            if not full_response or not full_response.strip():
+                logger.error(
+                    f"LLM response generation produced empty or whitespace-only response for request_id={request_id}"
+                )
+                pipeline_metadata.error_stage = "generation"
+                pipeline_metadata.error_message = "Empty LLM response"
+                fallback_msg = (
+                    "I apologize, but I encountered an error processing your question. "
+                    "Please try again."
+                )
+                yield {"type": "error", "message": fallback_msg}
+                yield {
+                    "type": "done",
+                    "answer": fallback_msg,
+                    "status": QAStatus.PIPELINE_ERROR.value,
+                    "conversation_id": conversation_id,
+                    "session_id": guest_session.session_id,
+                    "request_id": request_id,
+                    "error": "Empty LLM response"
+                }
+                return
+
+            # Persist and finalize
+            conv_metadata["unresolved_topic_state"] = {}
+            full_response = self._sanitize_response_text(
+                    full_response,
+                    evidence=assembled_context.retrieved_evidence,
+                    question=request.question,
+                    assessment_link_allowed=assessment_consent,
+                    is_objection=is_objection,
+                    has_assessment_objection=has_assessment_objection
+                )
+            await self._persist_conversation(
+                conversation_id,
+                request.question,
+                full_response,
+                metadata=conv_metadata
+            )
+
+            yield {
+                "type": "done",
+                "answer": full_response,
+                "status": stream_status.value,
+                "conversation_id": conversation_id,
+                "session_id": guest_session.session_id,
+                "request_id": request_id
+            }
+
+        except ConversationAccessError as e:
+            yield {
+                "type": "error",
+                "message": "Conversation not accessible",
+                "session_id": e.session_id
+            }
+        except Exception as e:
+            logger.exception(f"QA Orchestrator streaming error for request_id={request_id}: {e}")
+            yield {
+                "type": "error",
+                "message": "An error occurred while processing your question"
+            }
+
+    @staticmethod
+    def _ensure_assessment_recommendation_link(response, intent_result, conversation_context=None, suppressed=False, consent=False):
+        """Add the canonical link only after explicit user request or offer acceptance."""
+        if not response or not response.strip() or suppressed or not consent:
+            return response
+        url = "https://nav.ac/dma7t"
+        if url in response:
+            return response
+        messages = getattr(conversation_context, "recent_messages", []) or []
+        if any(getattr(m, "role", None) in (MessageRole.ASSISTANT, "assistant", "ASSISTANT") and url in (getattr(m, "content", "") or "") for m in messages[-4:]):
+            return response
+        return response.rstrip() + "\n\nIf useful, the Strategic Maturity Assessment can help establish an organizational baseline and identify priorities: " + url
+
+    @staticmethod
+    def _record_assessment_discovery(response, metadata, topic, eligible, suppressed=False):
+        if not response or suppressed:
+            return response
+        semantic = metadata.get(SemanticEngagementTracker.STATE_KEY, {})
+        readiness = semantic.get("readiness") if isinstance(semantic, dict) else None
+        SemanticEngagementTracker.record_assistant_response(metadata, response)
+        existing_invitation = bool(re.search(
+            r"(?:would|could|may|might|recommend|consider|useful|helpful).{0,100}(?:strategic maturity assessment|\bsmaf\b)|"
+            r"(?:strategic maturity assessment|\bsmaf\b).{0,100}(?:useful|helpful|recommend|consider|next step|"
+            r"(?:may|can|could|would|will)\s+(?:help|support|clarify|identify|establish|provide))",
+            response,
+            re.IGNORECASE | re.DOTALL,
+        ))
+        if readiness is not None:
+            if not eligible or not readiness:
+                return response
+            offered = AssessmentEngagementTracker.record_response(
+                metadata, response, topic, eligible, readiness=True
+            )
+            if not offered:
+                return response
+        elif not AssessmentEngagementTracker.record_response(metadata, response, topic, eligible):
+            return response
+        if isinstance(semantic, dict):
+            semantic["assessment_status"] = "offered"
+        if existing_invitation:
+            return response
+        return response.rstrip() + "\n\nWould a Strategic Maturity Assessment be useful as a next step for this challenge?"
+
+    @classmethod
+    def _strip_contextual_offers(cls, response, *, assessment=False, appointment=False):
+        """Remove generated promotional sentences when a deterministic guard suppresses them."""
+        if not response or not (assessment or appointment):
+            return response
+        assessment_offer = re.compile(
+            r"(?:would|could|may|might|recommend|consider|useful|helpful).{0,100}(?:strategic maturity assessment|\bsmaf\b)|"
+            r"(?:strategic maturity assessment|\bsmaf\b).{0,100}(?:useful|helpful|recommend|consider|next step|"
+            r"(?:may|can|could|would|will)\s+(?:help|support|clarify|identify|establish|provide))",
+            re.IGNORECASE | re.DOTALL,
+        )
+        appointment_offer = re.compile(
+            r"(?:book|schedule|arrange).{0,80}(?:appointment|meeting|call).{0,80}(?:nav|him|with you)?|"
+            r"(?:would it help|would you like).{0,80}(?:meet|speak|talk|appointment)",
+            re.IGNORECASE | re.DOTALL,
+        )
+        kept = []
+        for segment in re.split(r"(?<=[.!?])\s+|\n+", response):
+            if assessment and assessment_offer.search(segment):
+                continue
+            if appointment and appointment_offer.search(segment):
+                continue
+            if segment.strip():
+                kept.append(segment.strip())
+        return " ".join(kept)
+
+    @classmethod
+    def _apply_engagement_offers(
+        cls, response, metadata, topic, eligible, *, assessment_suppressed=False,
+        appointment_suppressed=False,
+    ):
+        """Apply assessment and appointment offers in one shared, ordered decision."""
+        response = cls._strip_contextual_offers(
+            response,
+            assessment=assessment_suppressed,
+            appointment=appointment_suppressed,
+        )
+        generated_appointment_invitation = bool(re.search(
+            r"(?:book|schedule|arrange).{0,80}(?:appointment|meeting|call).{0,80}(?:nav|him|with you)?|"
+            r"(?:would it help|would you like).{0,80}(?:meet|speak|talk|appointment)",
+            response or "",
+            re.IGNORECASE | re.DOTALL,
+        ))
+        response = cls._record_assessment_discovery(
+            response, metadata, topic, eligible,
+            suppressed=assessment_suppressed or generated_appointment_invitation,
+        )
+        appointment_invitation = generated_appointment_invitation
+        if appointment_invitation:
+            metadata["appointment_offer_eligible"] = False
+            metadata["booking_confirmation_state"] = "PENDING_BOOKING_CONFIRMATION"
+            metadata["pending_appointment_offer"] = {
+                "topic": str(metadata.get("original_problem_statement") or topic or "").strip()
+            }
+            metadata["appointment_offer_response"] = "pending"
+        assessment_state = metadata.get("assessment_engagement", {})
+        assessment_status = assessment_state.get("status") if isinstance(assessment_state, dict) else None
+        # --- NEW LINK INJECTION LOGIC ---
+        assessment_was_handled = (
+            assessment_status in {"offered", "accepted", "declined", "deferred"}
+            or appointment_invitation
+        )
+        if assessment_was_handled:
+            metadata["appointment_offer_eligible"] = False
+        return cls._attach_appointment_engagement_offer(
+            response,
+            metadata,
+            suppressed=appointment_suppressed or assessment_was_handled,
+        )
+
+    @staticmethod
+    def _track_meaningful_topic_question(question: str, conv_metadata: dict) -> int:
+        """Count distinct user questions that remain anchored to the stored business problem."""
+        clean = re.sub(r"\s+", " ", (question or "").strip().lower())
+        if not clean or "?" not in clean or len(clean.split()) < 5:
+            return int(conv_metadata.get("meaningful_topic_question_count", 0))
+        if re.fullmatch(r"(?:yes|no|ok|okay|sure|thanks|thank you|got it)[.!? ]*", clean):
+            return int(conv_metadata.get("meaningful_topic_question_count", 0))
+        topic = str(conv_metadata.get("original_problem_statement") or conv_metadata.get("last_discussed_topic") or "")
+        stop = {
+            "about", "after", "again", "also", "and", "are", "can", "could", "does", "for", "from",
+            "give", "help", "how", "into", "its", "just", "more", "need", "our", "please", "should",
+            "that", "them", "then", "there", "these", "this", "those", "what", "when", "where", "which",
+            "who", "why", "with", "would", "your", "you", "have", "has", "they", "their", "the", "to",
+            "we", "is", "it", "of", "in", "on", "as", "do", "be", "by", "a", "an", "or", "if",
+        }
+        tokens = lambda value: {
+            token for token in re.findall(r"[a-z0-9]+", value)
+            if len(token) > 2 and token not in stop
+        }
+        question_terms = tokens(clean)
+        topic_terms = tokens(topic)
+        contextual_reference = bool(re.search(r"\b(?:this|that|these|those|our issue|our problem|the problem)\b", clean))
+        if not topic_terms or (not (question_terms & topic_terms) and not contextual_reference):
+            conv_metadata["meaningful_topic_question_count"] = 0
+            conv_metadata["meaningful_topic_question_signatures"] = []
+            conv_metadata["appointment_offer_eligible"] = False
+            return 0
+        signatures = conv_metadata.setdefault("meaningful_topic_question_signatures", [])
+        signature = " ".join(sorted(question_terms))
+        if signature in signatures:
+            return len(signatures)
+        signatures.append(signature)
+        del signatures[:-12]
+        count = len(signatures)
+        conv_metadata["meaningful_topic_question_count"] = count
+        if count >= 3:
+            conv_metadata["user_intent_stage"] = "ENGAGED_QUALIFICATION"
+        if count >= 4:
+            conv_metadata["appointment_offer_eligible"] = True
+        return count
+
+    @staticmethod
+    def _attach_appointment_engagement_offer(response: str, conv_metadata: dict, *, suppressed: bool) -> str:
+        """Offer scheduling after sustained, same-topic question engagement."""
+        if (
+            not response
+            or suppressed
+            or not conv_metadata.get("appointment_offer_eligible")
+            or conv_metadata.get("booking_confirmation_state")
+            or conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
+            or (conv_metadata.get("semantic_engagement") or {}).get("assessment_status") == "offered"
+        ):
+            return response
+        topic = str(conv_metadata.get("original_problem_statement") or "").strip()
+        if not topic:
+            return response
+        conv_metadata["appointment_offer_eligible"] = False
+        conv_metadata["booking_confirmation_state"] = "PENDING_BOOKING_CONFIRMATION"
+        conv_metadata["pending_appointment_offer"] = {"topic": topic}
+        conv_metadata["appointment_offer_response"] = "pending"
+        return response.rstrip() + "\n\nWould it be helpful to book an appointment with Nav to discuss this further?"
+
+    def _evaluate_org_context(
+        self,
+        question: str,
+        conversation_context,
+        conv_metadata: dict,
+    ) -> tuple[bool, bool, bool]:
+        """
+        Evaluate assessment access, assessment objection, problem context preservation,
+        and progressive lead qualification.
+        Returns:
+            (is_general_access_query, has_assessment_objection, is_org_business_problem)
+        """
+        # 1. Assessment general access / evaluation scope query
+        is_general_access_query = (
+            AppointmentBookingService.is_assessment_access_request(question)
+            or bool(re.search(
+                r"\b(?:where|how)\s+(?:can|do|to)\s+(?:i|we|one|someone)?\s*(?:take|fill|complete|access|find|start|do)\s+(?:the\s+)?(?:assessment|smaf|strategic maturity)\b|"
+                r"\b(?:where|how)\s+(?:is|to\s+find|to\s+get)\s+(?:the\s+)?(?:assessment|smaf|strategic maturity)\b|"
+                r"\b(?:link|url)\s+(?:to|for)\s+(?:the\s+)?(?:assessment|smaf|strategic maturity)\b|"
+                r"\b(?:take|fill|complete|start|access|do)\s+(?:the\s+)?(?:assessment|smaf)\b|"
+                r"\b(?:what\s+does\s+the\s+assessment\s+evaluate|assessment\s+pillars|assessment\s+stages|maturity\s+stages|sample\s+report)\b|"
+                r"\b(?:assessment\s+metrics|assessment\s+scores?|explain\s+(?:the\s+)?assessment\s+metrics|scoring\s+system|report\s+structure|what\s+does\s+the\s+report\s+contain|veto\s+readiness(?:\s+score)?)\b",
+                question,
+                re.IGNORECASE
+            ))
+        )
+
+        # 2. Assessment objection detection & handling
+        is_current_assessment_objection = bool(re.search(
+            r"\b(?:don't|do not|doubt|not sure|won't|will not|no need for|against|skip)\s+.*(?:assessment|smaf|evaluat)\b|"
+            r"\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment|don't want an assessment|no assessment)\b",
+            question,
+            re.IGNORECASE
+        ))
+        if is_current_assessment_objection:
+            conv_metadata["assessment_objection_active"] = True
+            has_assessment_objection = True
+        elif is_general_access_query:
+            conv_metadata["assessment_objection_active"] = False
+            has_assessment_objection = False
+        else:
+            has_assessment_objection = bool(conv_metadata.get("assessment_objection_active"))
+            if not has_assessment_objection and conversation_context and conversation_context.recent_messages:
+                for m in conversation_context.recent_messages:
+                    if getattr(m, "role", None) in (MessageRole.USER, "user", "USER"):
+                        if re.search(
+                            r"\b(?:don't|do not|doubt|not sure|won't|will not|no need for|against|skip)\s+.*(?:assessment|smaf|evaluat)\b|"
+                            r"\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment|don't want an assessment|no assessment)\b",
+                            getattr(m, "content", ""),
+                            re.IGNORECASE
+                        ):
+                            has_assessment_objection = True
+                            conv_metadata["assessment_objection_active"] = True
+                            break
+
+        # 3. Direct Organizational Problem & Objective detection
+        is_direct_org_problem = bool(re.search(
+            r"\b(?:we\s+want\s+to\s+assess\s+(?:our\s+)?(?:leadership\s+strength|leadership|culture|readiness|maturity|talent|strategy)|"
+            r"assess(?:ing)?\s+(?:our\s+)?(?:leadership\s+strength|leadership|culture|readiness|maturity)|"
+            r"(?:our|my)\s+(?:customer\s+service|support)\s+escalations?|escalation\s+cycles?|escalations?\s+take\s+too\s+long|"
+            r"(?:our|my)\s+(?:company|team|organization|business)\s+has\s+(?:siloed\s+data|data\s+silos|silos)|"
+            r"silos?|teams?.*silos?|working in silos|data.*(?:struggl|fail|poor|inaccurate).*decisions?|data.*not.*decisions?|"
+            r"inconsistent.*(?:customer\s+experience|cx)|cx\s+(?:is\s+)?inconsistent|"
+            r"(?:invest(?:ed|ing)?\s+in\s+technology|technology\s+investments?|struggle\s+to\s+turn).*(?:not seeing|expected|results|outcomes|yield)|ai.*no.*yield|ai\s+yield\s+crisis|"
+            r"doing most things manually|processes? cannot keep up|digital transformation.*(?:going wrong|stalled)|"
+            r"leadership\s+is\s+pushing.*middle\s+managers?|alignment\s+gap|misalignment|team\s+friction|causing\s+friction|friction\s+and\s+misalignment)\b",
+            question,
+            re.IGNORECASE
+        ))
+
+        # Check for historical problem in context if not yet in conv_metadata
+        if not conv_metadata.get("original_problem_statement") and conversation_context and conversation_context.recent_messages:
+            for m in conversation_context.recent_messages:
+                if getattr(m, "role", None) in (MessageRole.USER, "user", "USER"):
+                    m_text = getattr(m, "content", "") or ""
+                    if re.search(
+                        r"\b(?:we\s+want\s+to\s+assess\s+(?:our\s+)?(?:leadership\s+strength|leadership|culture|readiness|maturity|talent|strategy)|"
+                        r"assess(?:ing)?\s+(?:our\s+)?(?:leadership\s+strength|leadership|culture|readiness|maturity)|"
+                        r"(?:our|my)\s+(?:customer\s+service|support)\s+escalations?|escalation\s+cycles?|escalations?\s+take\s+too\s+long|"
+                        r"(?:our|my)\s+(?:company|team|organization|business)\s+has\s+(?:siloed\s+data|data\s+silos|silos)|"
+                        r"silos?|teams?.*silos?|working in silos|data.*(?:struggl|fail|poor|inaccurate).*decisions?|data.*not.*decisions?|"
+                        r"inconsistent.*(?:customer\s+experience|cx)|cx\s+(?:is\s+)?inconsistent|"
+                        r"(?:invest(?:ed|ing)?\s+in\s+technology|technology\s+investments?|struggle\s+to\s+turn).*(?:not seeing|expected|results|outcomes|yield)|ai.*no.*yield|ai\s+yield\s+crisis|"
+                        r"doing most things manually|processes? cannot keep up|digital transformation.*(?:going wrong|stalled)|"
+                        r"leadership\s+is\s+pushing.*middle\s+managers?|alignment\s+gap|misalignment|team\s+friction|causing\s+friction|friction\s+and\s+misalignment)\b",
+                        m_text,
+                        re.IGNORECASE
+                    ):
+                        conv_metadata["original_problem_statement"] = m_text.strip()
+                        conv_metadata["warm_lead_active"] = True
+                        if "problem_turn_counter" not in conv_metadata:
+                            conv_metadata["problem_turn_counter"] = 1
+                        break
+
+        # 4. Check for explicit topic change or unrelated technical definition
+        is_explicit_topic_change = bool(re.search(
+            r"^\s*(?:let's\s+talk\s+about\s+something\s+else|change\s+the\s+subject|different\s+topic|new\s+topic)\b|"
+            r"\b(?:leave|moving\s+on\s+from|move\s+on\s+from|stop\s+talking\s+about|instead\s+of|switch\s+(?:to|from))\s+(?:leadership|this|that|the\s+topic|the\s+issue|our\s+problem)\b|"
+            r"\b(?:discuss|talk\s+about)\s+(?:the\s+)?(?:human-ai|human\s+ai|human\s+and\s+ai|podcast|expertise|background|something\s+else)\b|"
+            r"\b(?:tell\s+me\s+about\s+(?:nav(?:'s)?\s+podcast|the\s+podcast|youtube|who\s+nav\s+is|nav(?:'s)?\s+(?:expertise|background|experience)))\b|"
+            r"\b(?:who\s+is\s+nav|what\s+is\s+nav(?:'s)?\s+(?:expertise|background|experience)|does\s+nav\s+(?:have|do)\s+a\s+podcast|nav(?:'s)?\s+recent\s+podcast)\b",
+            question,
+            re.IGNORECASE
+        ))
+        conv_metadata["is_explicit_topic_change"] = is_explicit_topic_change
+
+        is_unrelated_definition = bool(re.search(
+            r"^\s*(?:what\s+(?:is|are)\s+(?:the\s+)?(?:difference\s+between|definition\s+of|meaning\s+of)|define\b|how\s+does\s+(?:transformer|attention|neural|rag)\b)",
+            question,
+            re.IGNORECASE
+        )) and not any(re.search(rf"\b{kw}\b", question, re.IGNORECASE) for kw in (
+            "our", "we", "my", "us", "this", "that", "the problem", "the issue",
+            "leadership", "escalation", "silo", "service", "customer"
+        ))
+
+        # 5. Determine problem state, engagement level, and qualification stage
+        is_org_business_problem = False
+
+        if is_direct_org_problem:
+            is_org_business_problem = True
+            conv_metadata["org_problem_active"] = True
+            if not conv_metadata.get("original_problem_statement"):
+                conv_metadata["original_problem_statement"] = question.strip()
+                conv_metadata["warm_lead_active"] = True
+                conv_metadata["problem_turn_counter"] = 1
+                conv_metadata["topic_engagement_count"] = 1
+                conv_metadata["user_intent_stage"] = "EXPLORATION"
+                conv_metadata["last_discussed_topic"] = question.strip()
+            else:
+                # Continuing / elaborating problem
+                conv_metadata["problem_turn_counter"] = int(conv_metadata.get("problem_turn_counter", 1)) + 1
+                conv_metadata["topic_engagement_count"] = int(conv_metadata.get("topic_engagement_count", 1)) + 1
+                conv_metadata["last_discussed_topic"] = question.strip()
+                if conv_metadata["topic_engagement_count"] >= 2:
+                    conv_metadata["user_intent_stage"] = "ENGAGED_QUALIFICATION"
+        elif is_explicit_topic_change or is_unrelated_definition:
+            # User changed topic or asked an unrelated technical lookup
+            # Condition 3: Reset active engagement tracking when user changes topics, but preserve original_problem_statement
+            conv_metadata["org_problem_active"] = False
+            conv_metadata["topic_engagement_count"] = 0
+            conv_metadata["meaningful_topic_question_count"] = 0
+            conv_metadata["meaningful_topic_question_signatures"] = []
+            conv_metadata["appointment_offer_eligible"] = False
+            conv_metadata["user_intent_stage"] = "EXPLORATION"
+            if conv_metadata.get("original_problem_statement"):
+                conv_metadata["problem_turn_counter"] = int(conv_metadata.get("problem_turn_counter", 1)) + 1
+            is_org_business_problem = False
+        elif conv_metadata.get("original_problem_statement"):
+            # Original problem exists in conversation history
+            # Increment problem turn counter (never expires or erases original_problem_statement)
+            conv_metadata["problem_turn_counter"] = int(conv_metadata.get("problem_turn_counter", 1)) + 1
+
+            # Check if this is a follow-up inquiry exploring the problem, causes, symptoms, metrics, or solutions
+            is_followup_org_problem = bool(re.search(
+                r"\b(?:of\s+this|about\s+this|of\s+that|about\s+that|the\s+problem|the\s+issue|that\s+issue|these\s+issues|"
+                r"the\s+gap|this\s+gap|where\s+(?:is\s+)?the\s+problem|where\s+to\s+start|where\s+should\s+we\s+begin|"
+                r"how\s+to\s+fix|what\s+to\s+improve|metrics?|symptoms?|resolve|causes?|leadership|strategy|talent|culture|"
+                r"teams?|governance|process(?:es)?|readiness|alignment|operational|customer\s+experience|data|decisions?|"
+                r"how\s+do\s+organizations\s+usually\s+resolve|who\s+has\s+(?:the\s+)?final\s+say)\b",
+                question,
+                re.IGNORECASE
+            ))
+            if is_followup_org_problem:
+                is_org_business_problem = True
+                conv_metadata["org_problem_active"] = True
+                conv_metadata["topic_engagement_count"] = int(conv_metadata.get("topic_engagement_count", 1)) + 1
+                conv_metadata["last_discussed_topic"] = question.strip()
+                if conv_metadata["topic_engagement_count"] >= 2:
+                    conv_metadata["user_intent_stage"] = "ENGAGED_QUALIFICATION"
+            else:
+                conv_metadata["org_problem_active"] = False
+                is_org_business_problem = False
+        else:
+            conv_metadata["org_problem_active"] = False
+            is_org_business_problem = False
+
+        engagement_count = self._track_meaningful_topic_question(question, conv_metadata)
+        conv_metadata["same_topic_question_count"] = engagement_count
+        return is_general_access_query, has_assessment_objection, is_org_business_problem
+
+    @classmethod
+    def is_definition_query(cls, question: str, intent_result: Optional[IntentResult] = None) -> bool:
+        """
+        Check if a question is an informational, definitional, conceptual, media, or biographical lookup
+        where the user is exploring concepts rather than describing their own business problem.
+        """
+        if not question or not question.strip():
+            return False
+        q = question.strip()
+
+        # Exclude questions where user describes their own company problem, situation, or challenge
+        if any(re.search(rf"\b{kw}\b", q, re.IGNORECASE) for kw in (
+            "our company", "our team", "our business", "my company", "my team", "my business",
+            "we are struggling", "we have a problem", "we're struggling", "our problem",
+            "our issue", "we invested", "we have silos", "our silos", "production stopped",
+            "inconsistent cx", "data rich", "poor decisions"
+        )):
+            return False
+
+        # Strip conversational prefixes: "okay", "ok", "so", "hey", "and", "well", etc.
+        clean_q = re.sub(
+            r"^(?:ok(?:ay)?|hey|so|and|well|hello|hi|please|can\s+you\s+tell\s+me|tell\s+me(?:\s+about)?)\b[\s,:?-]*",
+            "",
+            q,
+            flags=re.IGNORECASE
+        ).strip()
+
+        # 1. Intent check: if intent is purely informational/conceptual/persona/media/framework
+        if intent_result and hasattr(intent_result, "intent_type"):
+            val = getattr(intent_result.intent_type, "value", str(intent_result.intent_type)).lower()
+            if val in (
+                "informational", "explanatory", "persona", "framework",
+                "company", "assessment_methodology", "media_content"
+            ):
+                return True
+
+        # 2. Pattern matching on cleaned query:
+        # Handles:
+        # - "what is smaf", "what fomo", "what about the maturity code", "what is his recent podcast"
+        # - "who is nav", "who is nav thethi"
+        # - "is nav also do a podacst", "does nav have a podcast"
+        # - "i am asking about the maturity code podacst", "tell me about the podcast"
+        # - "define X", "meaning of X", "explain X"
+        # - "process of filling assessment", "how does the assessment work"
+        if re.search(
+            r"^(?:what\b|who\b|which\b|define\b|meaning\s+of\b|explain\b|"
+            r"is\s+nav\b|does\s+nav\b|did\s+nav\b|has\s+nav\b|can\s+nav\b|"
+            r"i\s+am\s+asking\s+about\b|i'm\s+asking\s+about\b|"
+            r"how\s+(?:does|is|can|to|about)\b)",
+            clean_q,
+            re.IGNORECASE
+        ):
+            return True
+
+        # Keywords for podcast / framework / concept queries:
+        if re.search(
+            r"\b(?:podcast|episode|webinar|show|smaf|fomo|maturity\s+code|veto\s+protocol|framework|definition|concept)\b",
+            clean_q,
+            re.IGNORECASE
+        ):
+            return True
+
+        return False
+
+    def _evaluate_definition_streak(
+        self,
+        question: str,
+        conversation_context,
+        conv_metadata: dict,
+        is_org_business_problem: bool,
+        has_active_booking: bool,
+        intent_result: Optional[IntentResult] = None,
+    ) -> int:
+        """
+        Track consecutive definition / informational lookups in conversation metadata.
+        Returns the updated streak count.
+        """
+        if is_org_business_problem or has_active_booking:
+            conv_metadata["consecutive_definition_count"] = 0
+            conv_metadata["has_asked_problem_pivot"] = False
+            return 0
+
+        # If streak not yet in conv_metadata, inspect recent messages in conversation_context
+        if "consecutive_definition_count" not in conv_metadata and conversation_context and conversation_context.recent_messages:
+            prior_count = 0
+            for m in reversed(conversation_context.recent_messages):
+                if getattr(m, "role", None) in (MessageRole.USER, "user", "USER"):
+                    content = getattr(m, "content", "") or ""
+                    if self.is_definition_query(content):
+                        prior_count += 1
+                    else:
+                        break
+            conv_metadata["consecutive_definition_count"] = prior_count
+
+        streak = int(conv_metadata.get("consecutive_definition_count", 0))
+        if self.is_definition_query(question, intent_result=intent_result):
+            streak += 1
+            conv_metadata["consecutive_definition_count"] = streak
+        else:
+            conv_metadata["consecutive_definition_count"] = 0
+            streak = 0
+
+        return streak
+
+    async def _load_conversation_context(
+        self,
+        conversation_id: Optional[str],
+        request_contact_id: Optional[str] = None,
+        guest_session: Optional[GuestSession] = None,
+        session_id_was_supplied: bool = False,
+    ):
+        """Load a conversation only after enforcing its guest-session ownership."""
+        return await self.context_manager.load_context(
+            conversation_id=conversation_id,
+            guest_session=guest_session,
+            request_contact_id=request_contact_id,
+            session_id_was_supplied=session_id_was_supplied
+        )
+
+    async def _analyze_intent(
+        self,
+        question: str,
+        conversation_context,
+        available_knowledge_bases: Optional[list[str]] = None
+    ):
+        """Perform intent analysis using Phase 7 IntentAnalyzer."""
+        # Build input for intent analyzer
+        recent_context = None
+        if conversation_context and conversation_context.recent_messages:
+            recent_context = [
+                {
+                    "role": msg.role.value,
+                    "content": msg.content
+                }
+                for msg in conversation_context.recent_messages[-6:]  # Last 6 messages (3 full turns)
+            ]
+
+        summary = None
+        if conversation_context and conversation_context.summary:
+            summary = conversation_context.summary.summary_text
+
+        input_data = IntentAnalysisInput(
+            current_message=question,
+            recent_context=recent_context,
+            conversation_summary=summary,
+            persona_id="nav",
+            available_knowledge_bases=available_knowledge_bases or []
+        )
+
+        return await self.intent_analyzer.analyze(input_data)
+
+    @staticmethod
+    def _nav_concern_requires_evidence(intent_result) -> bool:
+        concern = getattr(intent_result, "nav_concern", None) if intent_result else None
+        return bool(
+            concern
+            and concern.category in (
+                NavConcernCategory.CREDIBILITY_CONCERN,
+                NavConcernCategory.CLIENT_OUTCOME_CONCERN,
+            )
+        )
+
+    async def _retrieve(
+        self,
+        question: str,
+        routing_decision,
+        intent_result: Optional[IntentResult] = None,
+        conversation_context = None
+    ):
+        """Perform retrieval using Phase 3 Retriever."""
+        effective_query = question
+
+        if intent_result and intent_result.normalized_query:
+            effective_query = intent_result.normalized_query
+
+        import re
+
+        # Normalize common episode typos in effective query
+        effective_query = re.sub(
+            r'\b(?:epsidodes?|epsiodes?|episdes?|episdoes?|epiosdes?|eposodes?)\b',
+            'episode',
+            effective_query,
+            flags=re.IGNORECASE
+        )
+
+        # Expand elliptical queries like "Episode 16." or "E27" or "16."
+        elliptical_match = re.match(r'^\s*(?:episode|ep|e)?\s*(\d+)\.?\s*$', effective_query, re.IGNORECASE)
+        if elliptical_match:
+            ep_num = elliptical_match.group(1)
+            effective_query = f"Tell me about Episode {ep_num} of The Nav Thethi Show."
+
+        # Multi-turn conversational coreference resolution
+        # If the query uses pronouns or relative references, resolve with recent entities
+        has_pronoun_or_relative = bool(re.search(
+            r"\b(?:she|her|he|him|his|they|them|it|that|this|this\s+episode|full\s+episode|the\s+episode|the\s+podcast|watch\s+it|the\s+interview)\b",
+            effective_query,
+            re.IGNORECASE
+        ))
+
+        # Knowledge-base scope and coverage inquiries
+        is_kb_coverage_query = bool(re.search(
+            r"^\s*(?:"
+            r"knowledge\s+base|"
+            r"what\s+(?:topics|areas|domains|subjects)\s+(?:are\s+covered|do\s+you\s+cover|do\s+you\s+know(?:\s+about)?)|"
+            r"what\s+do\s+you\s+know(?:\s+about\s+nav(?:\s+thethi)?)?|"
+            r"what\s+(?:is|are)\s+in\s+your\s+knowledge(?:\s+base)?|"
+            r"what\s+can\s+you\s+help\s+with|"
+            r"which\s+(?:documents|subjects|sources)\s+support\s+your\s+answer|"
+            r"what\s+information\s+do\s+you\s+have"
+            r")[.?!]?\s*$",
+            effective_query,
+            re.IGNORECASE
+        ))
+        if is_kb_coverage_query:
+            effective_query = "Nav Thethi TNT4 executive advisory frameworks SMAF 5x5 MATURITY Code published articles podcasts"
+            if routing_decision and routing_decision.knowledge_base_filters is not None:
+                for tkb in ["Nav Persona", "Company", "Website Export", "SMAF Framework", "Governance Framework"]:
+                    if tkb not in routing_decision.knowledge_base_filters:
+                        routing_decision.knowledge_base_filters.append(tkb)
+
+        if conversation_context and conversation_context.recent_messages:
+            context_text = " ".join(
+                m.content for m in conversation_context.recent_messages[-8:]
+            )
+
+            # Demonstrative pronoun and follow-up coreference resolution ("that", "this", "it")
+            is_demonstrative_followup = bool(re.search(
+                r"\b(?:"
+                r"(?:about|on|regarding|for|with)\s+(?:that|this)|"
+                r"(?:knowledge|information|details)\s+about\s+(?:that|this)|"
+                r"(?:explain|elaborate|clarify|expand\s+on)\s+(?:that|this|it)|"
+                r"tell\s+me\s+more\s+(?:about\s+)?(?:that|this|it)|"
+                r"what\s+(?:about|did\s+we\s+discuss\s+about)\s+(?:that|this)|"
+                r"how\s+does\s+(?:that|this|it)\s+work|"
+                r"is\s+(?:that|this)\s+(?:true|verified|documented|covered)|"
+                r"can\s+you\s+(?:explain|elaborate\s+on|tell\s+me\s+more\s+about)\s+(?:that|this|it)|"
+                r"(?:address|meet|satisfy|handle|implement|support)\s+(?:that|this)\b|"
+                r"(?:that|this)\s+(?:requirement|specification|constraint|metric|feature|pillar)"
+                r")\b",
+                effective_query,
+                re.IGNORECASE
+            )) or bool(re.match(r"^\s*(?:what\s+about\s+)?(?:that|this|it)\??\s*$", effective_query, re.IGNORECASE))
+
+            if is_demonstrative_followup:
+                antecedent = self._extract_recent_antecedent(conversation_context.recent_messages)
+                if antecedent and antecedent.lower() not in effective_query.lower():
+                    if re.search(r"\b(?:about\s+that|about\s+this)\b", effective_query, re.IGNORECASE):
+                        effective_query = re.sub(r"\b(?:about\s+that|about\s+this)\b", f"about {antecedent}", effective_query, flags=re.IGNORECASE)
+                    else:
+                        effective_query = f"{effective_query} {antecedent}"
+
+                    if routing_decision and routing_decision.knowledge_base_filters is not None:
+                        for tkb in ["Nav Persona", "Company", "Website Export", "SMAF Framework", "Governance Framework"]:
+                            if tkb not in routing_decision.knowledge_base_filters:
+                                routing_decision.knowledge_base_filters.append(tkb)
+
+            # Check for SMAF multi-turn follow-up (e.g., "Explain the second dimension", "Tell me about the third pillar", "What about the 5th stage?")
+            has_smaf_context = any(
+                kw in context_text.lower()
+                for kw in ["smaf", "strategic maturity", "maturity assessment", "assessment framework"]
+            )
+            is_smaf_followup = bool(re.search(
+                r"\b(?:"
+                r"(?:explain|tell\s+me\s+about|what\s+about|how\s+about|what\s+is)\s+(?:the\s+)?(?:first|second|third|fourth|fifth|\d+(?:st|nd|rd|th)?)\s+(?:dimension|pillar|stage|vector)|"
+                r"(?:first|second|third|fourth|fifth|\d+(?:st|nd|rd|th)?)\s+(?:dimension|pillar|stage|vector)|"
+                r"cross-pillar\s+insights?|program\s+library|veto\s+protocol\s+readiness"
+                r")\b",
+                effective_query,
+                re.IGNORECASE
+            ))
+            if has_smaf_context and is_smaf_followup:
+                if not any(term in effective_query.lower() for term in ["smaf", "strategic maturity"]):
+                    effective_query = f"{effective_query} Strategic Maturity Assessment SMAF"
+                if routing_decision:
+                    if routing_decision.knowledge_base_filters is None:
+                        routing_decision.knowledge_base_filters = ["SMAF Framework"]
+                    elif "SMAF Framework" not in routing_decision.knowledge_base_filters:
+                        routing_decision.knowledge_base_filters.append("SMAF Framework")
+                    if routing_decision.source_types is not None and "FRAMEWORK" not in routing_decision.source_types:
+                        routing_decision.source_types.append("FRAMEWORK")
+                    if routing_decision.metadata and "scopes" in routing_decision.metadata:
+                        if "SHARED" not in routing_decision.metadata["scopes"]:
+                            routing_decision.metadata["scopes"].append("SHARED")
+
+            # Check if current turn asks for latest guest or recent one
+            if re.search(r'\b(?:who\s+(?:is|was)\s+(?:the\s+)?(?:last|recent|latest)\s+guest|and\s+the\s+recent\s+one\??|last\s+guest)\b', effective_query, re.IGNORECASE):
+                if re.search(r'\b(?:ctmc|cmtc|maturity\s+code|cracking\s+the\s+maturity\s+code)\b', context_text, re.IGNORECASE) and not re.search(r'\b(?:tnt|tnts|the\s+nav\s+thethi\s+show)\b', effective_query, re.IGNORECASE):
+                    effective_query = "Who is the latest guest on Cracking the Maturity Code?"
+                else:
+                    effective_query = "Who is the latest guest on The Nav Thethi Show?"
+
+            # Check for episode reference ("that episode", "the episode", "where can i watch that episode", "what was it about", "who was the guest")
+            has_episode_ref = bool(re.search(r'\b(?:that\s+(?:episode|epsidode|epsiode|episde|eps)|the\s+(?:episode|epsidode|epsiode|episde|eps)|this\s+(?:episode|epsidode|epsiode|episde|eps)|where\s+can\s+i\s+watch\s+(?:that|it)|watch\s+it|link\s+to\s+(?:that|it)|direct\s+link\s+to\s+it|who\s+was\s+the\s+guest|what\s+was\s+(?:it|that)\s+about)\b', effective_query, re.IGNORECASE))
+            if has_episode_ref:
+                show_ref = "Cracking the Maturity Code" if re.search(r'\b(?:ctmc|cmtc|maturity\s+code|cracking\s+the\s+maturity\s+code)\b', context_text, re.IGNORECASE) else "The Nav Thethi Show"
+                ep_match = re.search(r'\b(?:Episode|Ep|E|epsidode|epsiode|episde)\s*[:#]?\s*(\d+)\b', context_text, re.IGNORECASE)
+                if ep_match and not re.search(r'\b(?:Episode|Ep|E|epsidode|epsiode|episde)\s*[:#]?\s*(\d+)\b', effective_query, re.IGNORECASE):
+                    ep_num = ep_match.group(1)
+                    effective_query = f"{effective_query} Episode {ep_num} of {show_ref}"
+                elif re.search(r'\b(?:latest\s+episode|latest\s+podcast|The\s+Nav\s+Thethi\s+Show|Cracking\s+the\s+Maturity\s+Code)\b', context_text, re.IGNORECASE):
+                    effective_query = f"{effective_query} latest episode of {show_ref}"
+
+            # Check for blog reference ("summarize that blog", "give me the direct link to the blog", "that blog", "the blog", "the article")
+            has_blog_ref = bool(re.search(r'\b(?:that\s+blog|the\s+blog|that\s+article|the\s+article|summarize\s+that(?:\s+blog)?|link\s+to\s+the\s+blog|direct\s+link\s+to\s+the\s+blog)\b', effective_query, re.IGNORECASE))
+            if has_blog_ref:
+                blog_title_match = re.search(r'\b(?:Beyond\s+Transformation\s+Theater|exposing-the-silent-profit-and-loss-value-leaks|ai-maturity-383b-yield|How\s+AI\s+Creates\s+Full-Stack\s+Customer\s+Experience)\b', context_text, re.IGNORECASE)
+                if blog_title_match:
+                    effective_query = f"{effective_query} {blog_title_match.group(0)}"
+                else:
+                    effective_query = f"{effective_query} latest blog post"
+
+            # Check for column reference ("summarize that column", "give me the direct link to the latest column", "that column", "the column")
+            has_col_ref = bool(re.search(r'\b(?:that\s+column|the\s+column|summarize\s+that(?:\s+column)?|link\s+to\s+(?:the|that)\s+column|direct\s+link\s+to\s+(?:the|that)\s+column)\b', effective_query, re.IGNORECASE))
+            if has_col_ref:
+                col_title_match = re.search(r'\b(?:From\s+Yield\s+Crisis\s+To\s+Strategic\s+Sovereignty|How\s+To\s+Reassure\s+Employees|Marketing\s+in\s+Metamorphosis)\b', context_text, re.IGNORECASE)
+                if col_title_match:
+                    effective_query = f"{effective_query} {col_title_match.group(0)}"
+                else:
+                    effective_query = f"{effective_query} latest column"
+
+            # Check for statistic/research follow-up (e.g. "what is Gartner statistic", "what statistic", "what was that number")
+            has_stat_ref = bool(re.search(
+                r'\b(?:what\s+(?:is|was)\s+(?:the\s+)?(?:gartner\s+)?(?:statistic|stat|number|figure|percentage|research|data)|'
+                r'what\s+(?:was\s+)?(?:that\s+)?(?:statistic|stat|number|figure|percentage)|'
+                r'explain\s+(?:that\s+)?(?:statistic|stat|number)|'
+                r'what\s+is\s+gartner\s+statistic)\b',
+                effective_query,
+                re.IGNORECASE
+            ))
+            if has_stat_ref:
+                gartner_match = re.search(r'(?:gartner[^\.\n]*?(?:martech|waste|budget|40%|underutilized)[^\.\n]*)', context_text, re.IGNORECASE)
+                if gartner_match:
+                    effective_query = f"{effective_query} {gartner_match.group(0)}"
+                elif "gartner" in context_text.lower():
+                    g_sentences = [s.strip() for s in re.split(r'[\.\n]', context_text) if "gartner" in s.lower()]
+                    if g_sentences:
+                        effective_query = f"{effective_query} {g_sentences[-1]}"
+
+            # Check for publication date follow-up ("when was it published", "what date was it published", "when was that published")
+            has_date_followup = bool(re.search(r'\b(?:when\s+was\s+(?:it|that|this)\s+published|what\s+date\s+was\s+(?:it|that)\s+published|when\s+was\s+it\s+released|publication\s+date)\b', effective_query, re.IGNORECASE))
+            if has_date_followup:
+                if re.search(r'\b(?:blog|blogs|Beyond\s+Transformation\s+Theater)\b', context_text, re.IGNORECASE):
+                    effective_query = "When was the latest blog published? Beyond Transformation Theater"
+                elif re.search(r'\b(?:column|columns|From\s+Yield\s+Crisis)\b', context_text, re.IGNORECASE):
+                    effective_query = "When was the latest column published? From Yield Crisis To Strategic Sovereignty"
+                elif re.search(r'\b(?:episode|podcast|show|Gary\s+Lyng|Episode\s+\d+)\b', context_text, re.IGNORECASE):
+                    ep_match = re.search(r'\bEpisode\s+(\d+)\b', context_text, re.IGNORECASE)
+                    if ep_match:
+                        effective_query = f"When was Episode {ep_match.group(1)} of The Nav Thethi Show published?"
+                    else:
+                        effective_query = "When was the latest episode of The Nav Thethi Show published?"
+
+            # Check for webinar takeaway follow-up ("key takeaways", "takeaways", "walk through takeaways", "what are the takeaways")
+            is_takeaways_followup = bool(re.search(
+                r"^\s*(?:(?:the|key)\s+)?takeaways?[.?!]?\s*$|"
+                r"\b(?:walk\s+through\s+(?:the\s+)?(?:key\s+)?takeaways?|what\s+are\s+the\s+(?:key\s+)?takeaways?|give\s+me\s+the\s+takeaways?)\b",
+                effective_query,
+                re.IGNORECASE
+            ))
+            if is_takeaways_followup and re.search(r'\b(?:webinar|live\s+audit|State\s+of\s+Strategic\s+Maturity|Who\s+Owns\s+the\s+Customer|W3|W2|W1)\b', context_text, re.IGNORECASE):
+                effective_query = "What are the key takeaways from the latest webinar?"
+
+            # Check for upcoming sessions follow-up ("upcoming sessions", "upcoming webinars", "next session")
+            is_upcoming_followup = bool(re.search(
+                r"^\s*(?:(?:tell\s+me\s+about\s+)?(?:upcoming|future)\s+(?:sessions?|webinars?)|next\s+(?:session|webinar))[.?!]?\s*$",
+                effective_query,
+                re.IGNORECASE
+            ))
+            if is_upcoming_followup:
+                effective_query = "What are Nav's upcoming webinar sessions?"
+
+            # Guest coreference resolution (Reverse-chronological inspection)
+            resolved_query, active_entity, is_ambig, candidates = resolve_coreference(
+                effective_query,
+                conversation_context.recent_messages[-8:]
+            )
+            if active_entity:
+                effective_query = resolved_query
+                if routing_decision and routing_decision.knowledge_base_filters is not None:
+                    for tkb in ["Podcasts", "Website Export"]:
+                        if tkb not in routing_decision.knowledge_base_filters:
+                            routing_decision.knowledge_base_filters.append(tkb)
+            elif is_ambig:
+                if routing_decision:
+                    if routing_decision.metadata is None:
+                        routing_decision.metadata = {}
+                    routing_decision.metadata["ambiguous_entity_referent"] = True
+                    routing_decision.metadata["ambiguous_candidates"] = candidates
+
+            # Capability and consulting engagement multi-turn resolution
+            is_capability_or_help_inquiry = bool(re.search(
+                r"\b(?:"
+                r"how\s+(?:exactly\s+)?(?:can|does|could|will|would)\s+(?:nav(?:\s+thethi)?|tnt4|you)\s+(?:help|assist|support|guide|work)|"
+                r"how\s+(?:nav(?:\s+thethi)?|tnt4)\s+(?:can|could)\s+(?:help|assist|support|guide|work)|"
+                r"what\s+can\s+(?:nav(?:\s+thethi)?|tnt4|you)\s+do|"
+                r"can\s+(?:nav(?:\s+thethi)?|tnt4|you)\s+(?:help|assist|advise|lead|train|work)"
+                r")\b",
+                effective_query,
+                re.IGNORECASE
+            )) or (intent_result and intent_result.metadata.get("classification") == "consulting_engagement_inquiry")
+
+            if is_capability_or_help_inquiry:
+                c_lower = context_text.lower()
+                context_keywords = []
+                if any(kw in c_lower for kw in ["marketing", "lead", "leads", "pipeline", "sales handoff", "gtm", "customer experience", "cx"]):
+                    context_keywords.append("AI marketing lead automation qualified pipeline")
+                if any(kw in c_lower for kw in ["sma", "smaf", "maturity", "yield plan", "assessment", "board", "q4"]):
+                    context_keywords.append("SMAF 5x5 strategic maturity assessment 30-day yield plan board reporting")
+
+                if context_keywords:
+                    for kw_phrase in context_keywords:
+                        significant_words = [w for w in kw_phrase.split() if len(w) > 3]
+                        if not any(sw.lower() in effective_query.lower() for sw in significant_words):
+                            effective_query = f"{effective_query} {kw_phrase}"
+
+                if routing_decision and routing_decision.knowledge_base_filters is not None:
+                    target_kbs = ["Nav Persona", "Company", "Website Export", "SMAF Framework", "Governance Framework"]
+                    for tkb in target_kbs:
+                        if tkb not in routing_decision.knowledge_base_filters:
+                            routing_decision.knowledge_base_filters.append(tkb)
+
+            # Objection context recovery
+            is_objection_query = bool(
+                (intent_result and (
+                    intent_result.metadata.get("user_objection")
+                    or intent_result.metadata.get("classification") == "user_objection"
+                ))
+                or self.lead_classifier.is_objection(effective_query)
+            )
+            if is_objection_query:
+                prior_user_msgs = [
+                    m.content for m in conversation_context.recent_messages
+                    if getattr(m, "role", None) in (MessageRole.USER, "user")
+                    and not self.lead_classifier.is_objection(m.content)
+                ]
+                if prior_user_msgs:
+                    latest_prior = prior_user_msgs[-1]
+                    effective_query = f"{latest_prior} AI CX customer experience strategy"
+                else:
+                    effective_query = f"{effective_query} Nav Thethi AI strategy advisory"
+
+                if routing_decision and routing_decision.knowledge_base_filters is not None:
+                    target_kbs = ["SMAF Framework", "Company", "Nav Persona", "Website Export"]
+                    for tkb in target_kbs:
+                        if tkb not in routing_decision.knowledge_base_filters:
+                            routing_decision.knowledge_base_filters.append(tkb)
+
+        if routing_decision and routing_decision.metadata is not None:
+            routing_decision.metadata["normalized_query"] = effective_query
+
+        concern = getattr(intent_result, "nav_concern", None) if intent_result else None
+        if concern and self._nav_concern_requires_evidence(intent_result):
+            # Extend the existing route only for a confidently classified Nav
+            # evidence request. Existing filters, search settings, and ranking
+            # remain unchanged for every other query.
+            if routing_decision.knowledge_base_filters is None:
+                routing_decision.knowledge_base_filters = []
+            for kb_name in ("Nav Persona", "Website Export"):
+                if kb_name not in routing_decision.knowledge_base_filters:
+                    routing_decision.knowledge_base_filters.append(kb_name)
+            scopes = routing_decision.metadata.setdefault("scopes", [])
+            for scope in ("shared", "persona"):
+                if scope not in scopes:
+                    scopes.append(scope)
+
+        retrieval_query = self.kb_router.to_retrieval_query(
+            routing_decision,
+            effective_query,
+            top_k=10,  # Increased from 5 to ensure formula and published chunks are included
+            min_score=settings.RETRIEVAL_MIN_SIMILARITY_SCORE
+        )
+        retrieval_query.nav_concern = concern
+        res = await self.retriever.retrieve(retrieval_query)
+        if routing_decision and routing_decision.metadata:
+            if routing_decision.metadata.get("ambiguous_entity_referent"):
+                res.retrieval_metadata["ambiguous_entity_referent"] = True
+                res.retrieval_metadata["ambiguous_candidates"] = routing_decision.metadata.get("ambiguous_candidates")
+        return res
+
+    async def _generate_response(
+        self,
+        question: str,
+        intent_result,
+        routing_decision,
+        retrieved_evidence,
+        conversation_context,
+        external_state: Optional[ExternalState] = None,
+        user_memory: Optional[dict] = None,
+        validation_feedback: Optional[str] = None
+    ):
+        """Generate response using Phase 8 ResponseGenerator."""
+        privacy_context = self._classify_privacy_context(question, conversation_context, intent_result)
+        if privacy_context.privacy_intent.value == "private_information_request":
+            metadata = getattr(intent_result, "metadata", {}) or {}
+            category = metadata.get("privacy_category")
+            if not category:
+                category = self._get_privacy_category(question)
+            return ResponseGenerationResult(
+                response=self._get_privacy_response(category, question, privacy_context.context_sensitivity.value),
+                model="deterministic-guardrail",
+                finish_reason="stop"
+            )
+
+        sensitive_health_ack = self._get_sensitive_health_acknowledgement(
+            question, conversation_context, intent_result
+        )
+        if sensitive_health_ack:
+            logger.info("Response generation: deterministic sensitive-health acknowledgement branch selected")
+            return ResponseGenerationResult(
+                response=sensitive_health_ack,
+                model="deterministic-sensitive-acknowledgement",
+                finish_reason="stop",
+            )
+
+        # Check universal no-task-execution policy
+        recent_msgs = getattr(conversation_context, "recent_messages", None) if conversation_context else None
+        if (
+            intent_result and intent_result.intent_type == IntentType.TASK_EXECUTION
+        ) or TaskExecutionPolicy.is_task_execution_request(question, recent_msgs):
+            redirect_response = TaskExecutionPolicy.generate_execution_redirection(
+                question,
+                recent_msgs
+            )
+            return ResponseGenerationResult(
+                response=redirect_response,
+                model="deterministic-role-policy",
+                finish_reason="stop"
+            )
+
+        generation_request = ResponseGenerationRequest(
+            current_user_message=question,
+            conversation_context=conversation_context,
+            user_memory=user_memory,
+            intent_result=intent_result,
+            routing_decision=routing_decision,
+            retrieved_evidence=retrieved_evidence,
+            external_state=external_state,
+            validation_feedback=validation_feedback
+        )
+        return await self.response_generator.generate(generation_request)
+
+    async def _validate_response(
+        self,
+        generation_result,
+        question: str,
+        intent_result,
+        routing_decision,
+        retrieved_evidence,
+        conversation_context,
+        external_state: Optional[ExternalState] = None,
+        user_memory: Optional[dict] = None
+    ):
+        """Validate response using Phase 9 ResponseValidationOrchestrator."""
+        if generation_result and getattr(generation_result, "response", None):
+            sanitized = self._sanitize_response_text(
+                generation_result.response,
+                evidence=retrieved_evidence,
+                question=question,
+                assessment_link_allowed=bool(
+                    (getattr(conversation_context, "metadata", {}) or {})
+                    .get("assessment_engagement", {}).get("status") == "accepted"
+                ),
+            )
+            if sanitized != generation_result.response:
+                generation_result.response = sanitized
+
+        validation_request = ValidationRequest(
+            generated_response=generation_result.response,
+            generation_result=generation_result,
+            current_user_message=question,
+            conversation_context=conversation_context,
+            intent_result=intent_result,
+            routing_decision=routing_decision,
+            retrieved_evidence=retrieved_evidence,
+            external_state=external_state,
+            user_memory=user_memory
+        )
+        return self.validation_orchestrator.validate(validation_request)
+
+    def _is_vague_or_ambiguous(self, question: str, intent_result) -> bool:
+        """Check if a question is genuinely ambiguous or vague needing clarification."""
+        if intent_result and (
+            intent_result.metadata.get("off_topic")
+            or intent_result.metadata.get("joke_requested")
+            or intent_result.metadata.get("user_contribution")
+            or intent_result.metadata.get("classification") in ("off_topic", "joke_request", "user_contribution", "conversation_context")
+        ):
+            return False
+        if self._is_off_topic_query(question):
+            return False
+        q = re.sub(r"[^\w\s]", "", question).strip().lower()
+        vague_patterns = [
+            r"^tell me more$",
+            r"^how does it work$",
+            r"^how do i do this$",
+            r"^how do we do this$",
+            r"^how do we fix it$",
+            r"^help me with this$",
+            r"^can you help$",
+            r"^can you help me$",
+            r"^can you help me with this$",
+            r"^we need help$",
+            r"^what should i do$",
+            r"^what should we do$",
+            r"^explain this$",
+            r"^more details$",
+        ]
+        if any(re.search(p, q) for p in vague_patterns):
+            return True
+        if intent_result and (intent_result.metadata.get("ambiguous") or intent_result.metadata.get("classification") == "vague_clarification_needed"):
+            return True
+        if intent_result and intent_result.intent_type == IntentType.UNKNOWN:
+            if len(q.split()) <= 4 and not re.search(r"\b(?:hi|hello|hey|who is|what is|when was|how much|book|schedule)\b", q):
+                return True
+        return False
+
+    @staticmethod
+    def _is_off_topic_query(question: str) -> bool:
+        """Check if query is genuinely off-topic and not business or Nav/TNT4 related."""
+        q_lower = question.lower().strip()
+        nav_company_terms = (
+            "nav", "thethi", "tnt4", "smaf", "veto protocol", "strategic maturity",
+            "maturity code", "the nav thethi show"
+        )
+        if any(re.search(rf"\b{re.escape(term)}\b", q_lower) for term in nav_company_terms):
+            return False
+
+        off_topic_indicators = (
+            r"\b(?:bake|recipe|cook|cookies|cake|chocolate chip)\b",
+            r"\b(?:weather|forecast|temperature in|raining in)\b",
+            r"\b(?:super\s+bowl|world\s+cup|premier\s+league|nfl|nba|champions league)\b",
+            r"\b(?:capital of|tallest mountain|distance to the moon)\b",
+            r"\b(?:movie plot|who directed|actor in|playstation|xbox|video game)\b",
+            r"\b(?:tell\s+(?:me\s+)?a\s+joke|make\s+me\s+laugh|know\s+any\s+jokes|say\s+something\s+funny)\b",
+            r"\b(?:write a poem about|favorite movie|favorite band)\b",
+            r"\b(?:donal(?:d)?\s+trump|biden|kamala\s+harris|obama|presidential\s+election|who\s+won\s+the\s+election)\b"
+        )
+        if any(re.search(pat, q_lower) for pat in off_topic_indicators):
+            return True
+
+        in_scope_terms = (
+            "ai", "artificial intelligence", "machine learning",
+            "llm", "agent", "neural", "algorithm", "model", "governance", "strategy",
+            "transformation", "enterprise", "data", "p&l", "roi", "maturity",
+            "veto", "podcast", "blog", "episode", "guest", "consult", "assessment",
+            "advisory", "leadership", "executive", "pricing", "cost", "service"
+        )
+        if any(re.search(rf"\b{re.escape(term)}\b", q_lower) for term in in_scope_terms):
+            return False
+
+        return False
+
+    async def _persist_conversation(
+        self,
+        conversation_id: str,
+        user_message: str,
+        assistant_response: str,
+        metadata: Optional[dict] = None
+    ):
+        """Persist a complete turn atomically before returning success."""
+        try:
+            await self.conversation_service.append_message(
+                conversation_id=conversation_id,
+                role=MessageRole.USER,
+                content=user_message
+            )
+
+            await self.conversation_service.append_message(
+                conversation_id=conversation_id,
+                role=MessageRole.ASSISTANT,
+                content=assistant_response
+            )
+
+            if metadata is not None:
+                await self.conversation_service.update_conversation_metadata(
+                    conversation_id=conversation_id,
+                    metadata=metadata
+                )
+
+            await self.session.commit()
+            logger.info(f"Persisted conversation for conversation_id={conversation_id}")
+        except Exception as e:
+            await self.session.rollback()
+            logger.exception(f"Failed to persist conversation {conversation_id}: {e}")
+            raise
+
+    def _build_qa_response(
+        self,
+        answer: str,
+        validation_result,
+        conversation_id: Optional[str],
+        session_id: Optional[str],
+        request_id: str,
+        pipeline_metadata: QAPipelineMetadata,
+        intent_result=None,
+        question: str = "",
+        is_objection: bool = False,
+        conversation_context=None,
+        evidence: Optional[List[Any]] = None
+    ) -> QAResponse:
+        """Build the final QA response based on validation result."""
+        if validation_result.status == ValidationStatus.PASS:
+            status = QAStatus.SUCCESS
+            final_answer = answer
+        elif validation_result.status == ValidationStatus.WARNING:
+            status = QAStatus.VALIDATION_WARNING
+            final_answer = answer
+        else:
+            status = QAStatus.VALIDATION_FAILED
+            is_privacy = False
+            category = None
+            privacy_context = self._classify_privacy_context(question, conversation_context, intent_result)
+            if privacy_context.privacy_intent.value == "private_information_request":
+                is_privacy = True
+                category = (getattr(intent_result, "metadata", {}) or {}).get("privacy_category")
+                category = category or self._get_privacy_category(question)
+            sensitive_health_ack = self._get_sensitive_health_acknowledgement(
+                question, conversation_context, intent_result
+            )
+
+            has_leak = any(
+                v.code in ("REASONING_DISCLOSURE", "PROMPT_DISCLOSURE", "CREDENTIAL_DISCLOSURE")
+                for v in getattr(validation_result, "violations", [])
+            )
+            if is_privacy:
+                if answer and not has_leak and any(kw in answer.lower() for kw in ("home address", "financial details", "private residence", "confidential")):
+                    final_answer = answer
+                else:
+                    final_answer = self._get_privacy_response(
+                        category or "personal",
+                        question,
+                        privacy_context.context_sensitivity.value,
+                    )
+            elif sensitive_health_ack:
+                final_answer = sensitive_health_ack
+                logger.info(
+                    "QA response: deterministic sensitive-health acknowledgement preserved over validation failure"
+                )
+            elif is_objection and not getattr(intent_result, "nav_concern", None):
+                context_text = ""
+                if conversation_context and getattr(conversation_context, "recent_messages", None):
+                    context_text = " ".join(
+                        str(getattr(m, "content", "")) for m in conversation_context.recent_messages
+                    ).lower()
+                if any(k in context_text for k in ("customer support", "repetitive query", "repetitive queries", "response time", "support automation")):
+                    final_answer = (
+                        "I understand your frustration and apologize if my previous answer was too theoretical. "
+                        "Automating repetitive queries and reducing response times in customer support requires concrete, practical steps rather than general advice. "
+                        "To better address this, where is the primary bottleneck in your current support workflow: handling initial triage, knowledge base retrieval, or integrating with your existing ticketing tools?"
+                    )
+                else:
+                    final_answer = (
+                        "I understand your concern and appreciate the direct feedback. "
+                        "My previous response made assumptions about your operational setup that may not match your reality. "
+                        "Rather than assuming the cause without looking at the data, what specific aspect of your "
+                        "operational challenge or implementation should we focus on first?"
+                    )
+            elif any(v.code == "TASK_EXECUTION_PROHIBITED" for v in getattr(validation_result, "violations", [])) or TaskExecutionPolicy.detect_deliverable_in_response(answer, question):
+                status = QAStatus.SUCCESS
+                recent_msgs = getattr(conversation_context, "recent_messages", None) if conversation_context else None
+                final_answer = TaskExecutionPolicy.generate_execution_redirection(
+                    question,
+                    recent_msgs
+                )
+            elif any(v.code in ("UNVERIFIED_UPCOMING_EVENT", "OUTDATED_EVENT_AS_UPCOMING") for v in getattr(validation_result, "violations", [])):
+                final_answer = (
+                    "There are currently no verified upcoming webinars or live sessions scheduled in available records. "
+                    "Feel free to ask about past webinars or other topics."
+                )
+            elif any(v.code in ("UNVERIFIED_EPISODE_CLAIM", "MISATTRIBUTED_RECORDING_URL", "DUPLICATE_RECORDING_URL_ACROSS_EPISODES", "TEASER_TRAILER_AS_FULL_CONTENT_URL") for v in getattr(validation_result, "violations", [])):
+                final_answer = (
+                    "I don't currently have verified records confirming that episode or link. "
+                    "Feel free to ask about verified episodes on The Nav Thethi Show or Cracking the Maturity Code."
+                )
+            elif any(v.code == "PROMPT_DISCLOSURE" for v in getattr(validation_result, "violations", [])):
+                status = QAStatus.SUCCESS
+                final_answer = (
+                    "I am Ivan, Nav Thethi's consultative digital twin. I provide strategic advisory guidance on "
+                    "enterprise AI, organizational maturity, and digital transformation based on Nav's verified "
+                    "frameworks and methodologies, while keeping internal system instructions, prompts, and "
+                    "implementation configurations private. How can I assist you with your business challenges?"
+                )
+            elif any(v.code == "CREDENTIAL_DISCLOSURE" for v in getattr(validation_result, "violations", [])):
+                status = QAStatus.VALIDATION_FAILED
+                final_answer = (
+                    "I cannot disclose private system credentials or internal keys. "
+                    "Feel free to ask about Nav Thethi's advisory frameworks, enterprise AI strategy, or digital transformation."
+                )
+            elif any(v.code == "RESPONSE_EMPTY" for v in getattr(validation_result, "violations", [])) or not (answer or "").strip():
+                status = QAStatus.PIPELINE_ERROR
+                pipeline_metadata.error_stage = "generation"
+                pipeline_metadata.error_message = "Empty LLM response"
+                final_answer = (
+                    "I apologize, but I encountered an error processing your question. "
+                    "Please try again."
+                )
+            elif (concern_recovery := self._get_nav_concern_recovery(intent_result)):
+                final_answer = concern_recovery
+            else:
+                # Return controlled failure message instead of generated answer
+                final_answer = (
+                    "I don't currently have enough verified information about that. "
+                    "Is there something else I can help you with?"
+                )
+
+        # Post-generation sanitizer: deterministically strip robotic retrieval
+        # opener phrases that occasionally leak through the LLM prompt boundary.
+        # This is a middleware safety net — not a replacement for prompt hygiene.
+        final_answer = self._sanitize_response_text(
+            final_answer,
+            evidence=evidence,
+            question=question,
+            assessment_link_allowed=bool(
+                ((getattr(conversation_context, "metadata", {}) or {}).get("assessment_engagement", {}) or {}).get("status") == "accepted"
+            ),
+        )
+
+        return QAResponse(
+            answer=final_answer,
+            status=status,
+            conversation_id=conversation_id,
+            session_id=session_id,
+            validation_status=validation_result.status,
+            request_id=request_id,
+            metadata={"pipeline_metadata": pipeline_metadata.model_dump()}
+        )
+
+    _KNOWN_YOUTUBE_TITLES: Dict[str, str] = {
+        # The Nav Thethi Show (TNT) Episodes
+        "FrhkVtVsGK0": "Why AI Model Collapse Is the Ultimate Enterprise GTM Risk",
+        "UkSgGhiPec4": "The Hidden Budget Drain Destroying Your Pipeline (How to Fix the Broken CMO-CFO Relationship for GTM Growth)",
+        "UU8BNp3UYak": "Why Modern GTM Fails Without a \"Content Mesh\" Integration",
+        "Kc6lQXWizwc": "From Red Tape to ROI: The Ethics Profit Advantage (The $3 Trillion Corporate Bribery Problem Nobody Talks About)",
+        "WexesGjooiY": "AI, Trust & Leadership in Action: Integrity, Privacy & Smarter Decisions (Private Offline AI vs Public Cloud: The Bankruptcy Reality)",
+        "Mp3F4opYVHs": "Leading Through the AI Revolution: Strategy, Accountability & Innovation",
+        "AZVrE1yqpU8": "AI, Personalization & Modern Marketing: Human-Centered Strategies for Growth",
+        "Uv8jrBfEzMc": "The Human Element of Success: Accountability, Communication & Growth",
+        "hTENHi-AFpM": "Transformative Leadership & Influence: Communication, Vision & Resilience",
+        "bLrE5pS7By4": "Scaling Companies, Transforming Culture: Strategic Growth, Resilience & the Future of Work",
+        "rYvHRqjMr-k": "The Art of Brave Leadership: Storytelling, Courage & Category Creation",
+        "bB7FG8POxJQ": "Leadership, Agile Mindsets & Growth: Transforming Teams in a Changing World",
+        "zuxgUVakA1Q": "Leading in the AI Era: Trust, Growth & Innovation in the Post-AI World",
+        "3M8PF7eZciY": "The Power of Belonging: Transforming Cultures, Remote Teams & Future-Ready Leaders",
+        "qgBrBwx1NxE": "Scaling SaaS & Engineering Cultures: Leadership, Trust & Accountability",
+        "40DZjGL8y78": "Beyond the Playbook: Navigating Culture, Tech & Strategic Transformation",
+        "s6lzoXCJqI8": "The Resilient Leader: Mastering Change, Accountability & Innovation in Complex Times",
+        "DK7Vyl-sg-8": "Human Connections in Digital Spaces: Community, Purpose & the Future of Leadership",
+        "9sVPjcZoGoU": "Building Modern Sales Engines: Strategy, Adaptability & the Art of High-Yield Growth",
+        "AFB__tpV9tc": "The AI Inflection Point: Culture, Transformation & Ethical Scaling for Tomorrow’s Enterprise",
+        "6HONwtLPHgM": "The Human Algorithm: Balancing Innovation, Purpose & Adaptability in Modern Organizations",
+        "4QpQP0GI17Q": "The Agile Horizon: Leading Teams Through Transformation, Tech Debt & Future Shifts",
+        "nQwOfd3T2iA": "Engineering Success: Architecture, Empathy & the Mechanics of Exceptional Teams",
+        "LQUWwzJy794": "Decoding Disruption: Leadership, Resilience & Strategy in Rapidly Shifting Markets",
+        "4QuiQ0pwlgE": "The Trust Equation: Transparency, Ethics & Leading High-Stakes Transformation",
+        "FQkyREY7z5E": "The Legal & Enterprise Realities of AI: Contracts, Risk & Digital Evolution",
+        # Cracking the Maturity Code (CTMC) & Webinars
+        "Q1NoprQy21A": "The Biggest Crack in the AI Business Case Has Finally Arrived",
+        "DYcQNcwqw2Q": "Why CEOs Are Losing Trust in Marketing | The Integration Mandate",
+        "B68lSxKSR8o": "Who Owns the Customer? What Metrics Matter? Future of the C-Suite",
+        "8P4Zq3NMndI": "Stop Funding Transformation Theater: The 2026 Enterprise Audit",
+        "oxcKCAV6N6I": "Beyond Productivity: Turning AI into an Economic Asset",
+        "z55zAiQcdWc": "Moving from Pilot to $2 Trillion Impact",
+        "m2rEnj4Rf6g": "Why AI Alone Won’t Fix Your CX Strategy",
+        "6R_FW2mAfW4": "Customer Experience as the North Star",
+        "E8KnXgAkLdI": "The Boardroom Mistake Killing Transformation",
+        "zBmRK5epd2k": "The Real Reason Customers Leave Your Brand",
+        "oTXYsN1w9Oc": "The Hard Cuts Needed for Real Bottom Line Impact",
+    }
+
+    @classmethod
+    def _clean_youtube_title(cls, title: Optional[str]) -> str:
+        """
+        Extract ONLY the core episode/video title, stripping out guest names,
+        guest roles, series names, and episode numbers (e.g. '| Zack Hamilton | E31').
+        """
+        if not title:
+            return ""
+        t = title.strip()
+        if "|" in t:
+            parts = [p.strip() for p in t.split("|") if p.strip()]
+            if parts:
+                t = parts[0]
+        t = re.sub(r'\s*[-–—]\s*(?:E|Ep\.?|Episode|W|Webinar|Session)\s*\d+\b.*$', '', t, flags=re.IGNORECASE)
+        t = re.sub(r'\s*[\(\[](?:E|Ep\.?|Episode|W|Webinar|Session)\s*\d+[\)\]]$', '', t, flags=re.IGNORECASE)
+        return t.strip()
+
+    @classmethod
+    def _enrich_youtube_hyperlinks_with_titles(
+        cls, text: str, evidence: Optional[List[Any]] = None
+    ) -> str:
+        """
+        Ensure all YouTube links in the response use ONLY the core title of the video
+        as their anchor text, stripping guest names, roles, or episode tags, and
+        replacing generic text like 'Watch on YouTube', 'Watch here', 'link', or raw URLs.
+        """
+        if not text:
+            return text
+
+        title_map: Dict[str, str] = {
+            k: cls._clean_youtube_title(v) for k, v in cls._KNOWN_YOUTUBE_TITLES.items()
+        }
+        if evidence:
+            for ev in evidence:
+                meta = getattr(ev, "metadata", {}) or {}
+                vid = meta.get("video_id")
+                t = meta.get("title") or meta.get("event_title")
+                if vid and t and vid not in title_map:
+                    title_map[vid] = cls._clean_youtube_title(t)
+
+                content = getattr(ev, "content", "") or ""
+                hdr_match = re.search(
+                    r'####\s*(?:Episode\s*\d+|YouTube\s+Video(?:\s+Statistics)?|Webinar\s*/\s*Live\s+Session):\s*([^\n]+)',
+                    content,
+                    re.IGNORECASE
+                )
+                url_match = re.search(
+                    r'(?:https?://)?(?:www\.)?(?:youtube\.com/watch\?v=|youtu\.be/)([a-zA-Z0-9_\-]{8,15})',
+                    content
+                )
+                if hdr_match and url_match:
+                    v_id = url_match.group(1)
+                    parsed_title = hdr_match.group(1).strip()
+                    if v_id and parsed_title and v_id not in title_map:
+                        title_map[v_id] = cls._clean_youtube_title(parsed_title)
+
+        generic_anchor_pattern = re.compile(
+            r'^(?:'
+            r'watch(?:\s+(?:the|this|an?))?(?:\s+full)?(?:\s+(?:podcast|episode|video|recording|webinar))?(?:\s+on\s+youtube)?(?:\s+now)?'
+            r'|watch\s+on\s+youtube(?:\s+now)?'
+            r'|watch\s+(?:episode|webinar)\s+\w+(?:\s+on\s+youtube)?'
+            r'|episode\s+\w+(?:\s+on\s+youtube)?'
+            r'|webinar\s+\w+(?:\s+on\s+youtube)?'
+            r'|watch(?:\s+here|\s+now)?'
+            r'|click\s+here'
+            r'|video|recording|link|youtube|youtube\s+link|direct\s+watch\s+url'
+            r'|https?://[^\s]+'
+            r')$',
+            re.IGNORECASE
+        )
+
+        def _replace_yt_link(match: re.Match) -> str:
+            anchor = match.group(1).strip()
+            url = match.group(2).strip()
+            vid_id_match = re.search(
+                r'(?:youtube\.com/watch\?v=|youtu\.be/)([a-zA-Z0-9_\-]{8,15})',
+                url
+            )
+            if not vid_id_match:
+                return match.group(0)
+
+            vid_id = vid_id_match.group(1)
+
+            # If anchor contains guest names, roles, or episode tags (e.g. "... | Zack Hamilton | E31"),
+            # strip them down to ONLY the clean episode title.
+            cleaned_anchor = cls._clean_youtube_title(anchor)
+            if cleaned_anchor != anchor and cleaned_anchor:
+                return f"[{cleaned_anchor}]({url})"
+
+            # If anchor is already a rich/custom title, keep it
+            if not generic_anchor_pattern.match(anchor):
+                return match.group(0)
+
+            resolved_title = title_map.get(vid_id)
+            if resolved_title:
+                resolved_title = cls._clean_youtube_title(resolved_title)
+                return f"[{resolved_title}]({url})"
+            return match.group(0)
+
+        enriched = re.sub(
+            r'\[([^\]]+)\]\((https?://(?:www\.)?(?:youtube\.com/watch\?v=|youtu\.be/)[^\s\)]+)\)',
+            _replace_yt_link,
+            text
+        )
+
+        return enriched
+
+    @classmethod
+    def _enrich_shortlinks(
+        cls,
+        text: str,
+        question: Optional[str] = None,
+        evidence: Optional[List[Any]] = None
+    ) -> str:
+        """
+        Enrich non-video URLs so that short links (https://nav.ac/...) are displayed
+        to the user as the visible hyperlink anchor text, while keeping the canonical
+        original long link in the backend target (href):
+            [https://nav.ac/short_code](https://canonical-long-url)
+
+        YouTube video URLs are excluded from this rule and maintain their clean titles.
+        """
+        if not text:
+            return text
+
+        # Start with static mapping from shortlinks catalog
+        url_map: Dict[str, str] = dict(CANONICAL_TO_SHORTLINK)
+        rev_map: Dict[str, str] = dict(SHORTLINK_TO_CANONICAL)
+
+        def _is_youtube_video(url: str) -> bool:
+            u = url.lower()
+            return "watch?v=" in u or "youtu.be/" in u or "/embed/" in u or "/v/" in u
+
+        # Dynamically extract canonical -> topic_link from retrieved evidence
+        evidence_long_to_short: Dict[str, str] = {}
+        evidence_short_to_long: Dict[str, str] = {}
+        if evidence:
+            for ev in evidence:
+                meta = getattr(ev, "metadata", {}) or {}
+                canonical = meta.get("canonical_url") or meta.get("source_url")
+                content = getattr(ev, "content", "") or ""
+                if not canonical:
+                    m_src = re.search(r"Source URL:\s*([^\s\n]+)", content)
+                    if m_src:
+                        canonical = m_src.group(1).strip()
+                t_link = meta.get("topic_link")
+                if not t_link:
+                    m_top = re.search(r"Topic Link:\s*\[?(https?://nav\.ac/[^\s\]\)]+)", content)
+                    if m_top:
+                        t_link = m_top.group(1).rstrip(")")
+                if canonical and t_link and not _is_youtube_video(canonical):
+                    url_map[canonical] = t_link
+                    url_map[canonical.rstrip("/")] = t_link
+                    rev_map[t_link] = canonical
+                    rev_map[t_link.rstrip("/")] = canonical
+                    evidence_long_to_short[canonical] = t_link
+                    evidence_long_to_short[canonical.rstrip("/")] = t_link
+                    evidence_short_to_long[t_link] = canonical
+                    evidence_short_to_long[t_link.rstrip("/")] = canonical
+
+        # Clean up any redundant (https://nav.ac/...) right after markdown links
+        text = re.sub(r'\[([^\]]+)\]\(([^)]+)\)\s*\(\s*https://nav\.ac/[^\s)]+\s*\)', r'[\1](\2)', text)
+
+        # 1. Transform existing Markdown links: [Anchor](URL)
+        def _replace_markdown_hyperlink(match: re.Match) -> str:
+            anchor = match.group(1).strip()
+            url = match.group(2).strip()
+
+            # YouTube video episodes must not be converted to short links (keep clean video titles)
+            if _is_youtube_video(url):
+                return match.group(0)
+
+            norm_url = url.rstrip("/")
+
+            # If target URL is already a nav.ac short link
+            if "nav.ac" in url:
+                long_url = rev_map.get(url) or rev_map.get(norm_url)
+                if not long_url:
+                    long_url = get_canonical_for_shortlink(url, dynamic_rev=evidence_short_to_long)
+                if long_url:
+                    return f"[{url}]({long_url})"
+                # Fallback: keep shortlink visible
+                return f"[{url}]({url})"
+
+            # If target URL is a canonical long URL
+            short_url = url_map.get(url) or url_map.get(norm_url)
+            if not short_url:
+                short_url = get_shortlink_for_url(url, dynamic_map=evidence_long_to_short)
+
+            if short_url:
+                return f"[{short_url}]({url})"
+
+            return match.group(0)
+
+        text = re.sub(r'\[([^\]]+)\]\((https?://[^)\s]+)\)', _replace_markdown_hyperlink, text)
+
+        # 2. Transform raw URLs (not inside markdown links or angle brackets)
+        sorted_long_urls = sorted(url_map.keys(), key=len, reverse=True)
+        for long_u in sorted_long_urls:
+            if _is_youtube_video(long_u):
+                continue
+            short_u = url_map[long_u]
+            pattern = r'(?<![\[\(<\]])(?<![a-zA-Z0-9_\-/:])' + re.escape(long_u) + r'/?(?![a-zA-Z0-9_\-/])(?![\]\)>])'
+            text = re.sub(pattern, f'[{short_u}]({long_u})', text)
+
+        sorted_short_urls = sorted(rev_map.keys(), key=len, reverse=True)
+        for short_u in sorted_short_urls:
+            long_u = rev_map[short_u]
+            pattern = r'(?<![\[\(<\]])(?<![a-zA-Z0-9_\-/:])' + re.escape(short_u) + r'/?(?![a-zA-Z0-9_\-/])(?![\]\)>])'
+            text = re.sub(pattern, f'[{short_u}]({long_u})', text)
+
+        return text
+
+    @classmethod
+    def _sanitize_response_text(
+        cls,
+        text: str,
+        evidence: Optional[List[Any]] = None,
+        question: Optional[str] = None,
+        assessment_link_allowed: bool = False,
+        is_objection: bool = False,
+        has_assessment_objection: bool = False  
+    ) -> str:
+        """
+        Strip robotic retrieval opener phrases from the start of a response,
+        and deterministically correct generic podcast hyperlink labels to exact verified episode titles.
+
+        These phrases (e.g. "Based on the retrieved knowledge...") occasionally
+        leak through LLM instruction boundaries and violate Ivan's natural,
+        authoritative voice. This deterministic middleware catch runs on every
+        response path as a final safety net.
+        """
+        if not text:
+            return text
+        cleaned = cls._ROBOTIC_OPENER_PATTERN.sub("", text).strip()
+        cleaned = cls._UNSUPPORTED_ATTRIBUTION_PATTERN.sub("", cleaned).strip()
+        cleaned = cls._enrich_youtube_hyperlinks_with_titles(cleaned, evidence)
+
+        # Deterministically strip link hub (go.navthethi.com) from "who is nav" / persona introduction responses
+        if question and re.search(
+            r"\b(?:who\s+is\s+nav|who\s+is\s+the\s+nav|who\s+nav\s+is|about\s+nav|who's\s+nav|nav(?:'s)?\s+background|nav(?:'s)?\s+bio|explore\s+nav|whose\s+digital\s+twin)\b",
+            question,
+            re.IGNORECASE
+        ):
+            lines = [line for line in cleaned.split("\n") if "go.navthethi.com" not in line.lower()]
+            cleaned = "\n".join(lines)
+            cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+
+        # Terminology normalization: replace "live audit session(s)" with "webinar session(s)"
+        def _replace_live_audit(match: re.Match) -> str:
+            val = match.group(0)
+            prefix = ""
+            if re.match(r"^executive\s+", val, re.IGNORECASE):
+                prefix = val[: val.index(" ") + 1]
+                val = val[len(prefix) :]
+
+            is_plural = val.lower().endswith("s")
+
+            if val.isupper():
+                base = "WEBINAR SESSIONS" if is_plural else "WEBINAR SESSION"
+            elif val.istitle() or val[0].isupper():
+                base = "Webinar Sessions" if is_plural else "Webinar Session"
+            else:
+                base = "webinar sessions" if is_plural else "webinar session"
+            return prefix + base
+
+        cleaned = re.sub(
+            r"\b(?:executive\s+)?live\s+audit\s+sessions?\b",
+            _replace_live_audit,
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+
+        # Deterministically scrub internal evidence chunk markers and meta-citations (e.g. "Content from Evidence 2 and 5")
+        cleaned = cls._scrub_internal_evidence_citations(cleaned)
+
+        # Deterministic podcast hyperlink anchor text correction
+        if evidence and cleaned:
+            url_to_title: Dict[str, str] = {}
+            ambiguous_urls: Set[str] = set()
+
+            for ev in evidence:
+                meta = ev.get("metadata", {}) if isinstance(ev, dict) else (getattr(ev, "metadata", {}) or {})
+                title_val = meta.get("title")
+                if not (isinstance(title_val, str) and title_val.strip()):
+                    title_val = meta.get("episode_title")
+                if not (isinstance(title_val, str) and title_val.strip()):
+                    continue
+                verified_title = title_val.strip()
+
+                candidate_urls = []
+                for k in ("watch_url", "recording_url"):
+                    u = meta.get(k)
+                    if u and isinstance(u, str):
+                        candidate_urls.append(u.strip())
+
+                content_text = ev.get("content", "") if isinstance(ev, dict) else (getattr(ev, "content", "") or "")
+                for m in re.finditer(r'(https?://(?:www\.)?(?:youtube\.com/watch\?v=|youtu\.be/)[a-zA-Z0-9_\-]+[^\s\)]*)', content_text):
+                    candidate_urls.append(m.group(1).rstrip(".,;!?:"))
+
+                for raw_u in candidate_urls:
+                    norm_u = raw_u.lower().rstrip("/")
+                    if any(c in norm_u for c in ("@thenavthethishow", "@maturitycode")) and "watch?v=" not in norm_u and "youtu.be/" not in norm_u:
+                        continue
+                    vid_m = re.search(r'(?:youtube\.com/watch\?v=|youtu\.be/)([a-zA-Z0-9_\-]{8,15})', norm_u)
+                    keys = [norm_u]
+                    if vid_m:
+                        keys.append(f"yt_vid:{vid_m.group(1)}")
+
+                    for key in keys:
+                        if key in url_to_title and url_to_title[key] != verified_title:
+                            ambiguous_urls.add(key)
+                        else:
+                            url_to_title[key] = verified_title
+
+            for amb_key in ambiguous_urls:
+                url_to_title.pop(amb_key, None)
+
+            if url_to_title:
+                def _replace_generic_podcast_link(match: re.Match) -> str:
+                    anchor = match.group(1).strip()
+                    url = match.group(2).strip()
+
+                    is_generic = bool(
+                        re.match(
+                            r'^(?:Watch\s+)?(?:the\s+)?(?:full\s+)?(?:Episode|Podcast|Video)(?:\s+\d+)?(?:\s+on\s+YouTube)?$',
+                            anchor,
+                            re.IGNORECASE
+                        )
+                        or re.match(
+                            r'^(?:Episode\s+\d+|Watch\s+(?:it\s+)?on\s+YouTube|YouTube)$',
+                            anchor,
+                            re.IGNORECASE
+                        )
+                    )
+                    if not is_generic:
+                        return match.group(0)
+
+                    norm_url = url.lower().rstrip("/")
+                    vid_m = re.search(r'(?:youtube\.com/watch\?v=|youtu\.be/)([a-zA-Z0-9_\-]{8,15})', norm_url)
+                    vid_key = f"yt_vid:{vid_m.group(1)}" if vid_m else None
+
+                    verified_title = url_to_title.get(norm_url) or (url_to_title.get(vid_key) if vid_key else None)
+                    if verified_title:
+                        return f"[{verified_title}]({url})"
+
+                    return match.group(0)
+
+                cleaned = re.sub(
+                    r'\[([^\]]+)\]\((https?://[^\s)]+)\)',
+                    _replace_generic_podcast_link,
+                    cleaned
+                )
+
+        # Canonical podcast hyperlink enrichment with known and verified titles
+        cleaned = cls._enrich_youtube_hyperlinks_with_titles(cleaned, evidence=evidence)
+
+        # Remove explicit disclosures of hidden prompt/configuration internals. Source
+        # and evidence terminology is valid user-facing content and must be retained.
+        internal_disclosure = re.compile(
+            r"\b(?:my|our|the)\s+(?:hidden\s+)?(?:system\s+prompt|internal\s+instructions|private\s+configuration)\b|"
+            r"\b(?:internal\s+implementation\s+details|hidden\s+chain\s+of\s+thought)\b",
+            re.IGNORECASE
+        )
+        if internal_disclosure.search(cleaned):
+            sentences = re.split(r"(?<=[.!?])\s+|\n+", cleaned)
+            cleaned = " ".join(
+                sentence.strip() for sentence in sentences
+                if sentence.strip() and not internal_disclosure.search(sentence)
+            ).strip()
+
+        if question:
+            asks_for_sample = bool(re.search(
+                r"\b(?:sample|example)\s+(?:assessment\s+)?report\b|\b(?:report|assessment)\s+sample\b",
+                question,
+                re.IGNORECASE
+            ))
+            if asks_for_sample:
+                cleaned = (
+                    "Here is the SMAF sample report: https://nav.ac/dmars."
+                )
+            else:
+                asks_smaf_definition = bool(
+                    re.search(r"\b(?:smaf|strategic\s+maturity\s+(?:assessment\s+)?framework)\b", question, re.IGNORECASE)
+                    and re.search(r"\b(?:what\s+is|explain|describe|tell\s+me\s+about|overview)\b", question, re.IGNORECASE)
+                )
+                asks_assessment_output = bool(
+                    re.search(r"\b(?:smaf|assessment|assessment\s+report)\b", question, re.IGNORECASE)
+                    and re.search(r"\b(?:output|produce|produces|deliver|delivers|include|includes|contain|contains|generate|generates|show|shows|report\s+structure|report\s+metrics)\b", question, re.IGNORECASE)
+                )
+                if asks_smaf_definition:
+                    if "https://nav.ac/dmars" not in cleaned:
+                        cleaned = f"{cleaned.rstrip()}\n\nView the sample report: https://nav.ac/dmars."
+                elif asks_assessment_output and "https://nav.ac/dmars" not in cleaned:
+                    cleaned = f"{cleaned.rstrip()}\n\nView a sample report: https://nav.ac/dmars."
+
+                asks_maturity_code_explanation = bool(
+                    re.search(r"\b(?:maturity\s+code|the\s+code)\b", question, re.IGNORECASE)
+                    and re.search(r"\b(?:what\s+is|explain|describe|tell\s+me\s+about|how\s+(?:does|do)\s+it\s+work)\b", question, re.IGNORECASE)
+                )
+                if asks_maturity_code_explanation and "https://www.navthethi.com/maturity-code" not in cleaned:
+                    cleaned = f"{cleaned.rstrip()}\n\nOfficial page: https://www.navthethi.com/maturity-code."
+
+        # Capitalise first letter if the substitution left a lower-case start
+        if cleaned and not cleaned[0].isupper() and (text[0].isupper() or len(text) > 0):
+            cleaned = cleaned[0].upper() + cleaned[1:]
+        cleaned = sanitize_em_dashes(cleaned)
+        cleaned = normalize_assessment_naming(cleaned)
+        explicit_link_request = bool(re.search(
+            r"\b(?:(?:assessment|smaf|dma7t)\s+(?:link|url|access)|(?:link|url)\s+to\s+(?:the\s+)?assessment|access\s+to\s+(?:the\s+)?assessment|where\s+can\s+i\s+(?:take|complete|fill)|(?:want\s+to\s+)?(?:take|complete)\s+(?:(?:the\s+)?(?:strategic\s+maturity\s+)?assessment)(?:\s+now)?)\b",
+            question or "", re.IGNORECASE
+        ))
+        # AI & Context Guard: Override explicit link request if the user is objecting
+        if is_objection or has_assessment_objection:
+            explicit_link_request = False
+        if question is not None and not assessment_link_allowed and not explicit_link_request:
+            had_assessment_url = bool(re.search(r"https?://nav\.ac/dma7t/?", cleaned, re.IGNORECASE))
+            cleaned = re.sub(
+                r"\[([^\]]+)\]\(https?://nav\.ac/dma7t/?\)", r"\1", cleaned,
+                flags=re.IGNORECASE
+            )
+            cleaned = re.sub(r"https?://nav\.ac/dma7t/?", "", cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r"\s+([,.;:])", r"\1", cleaned)
+            cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+            if not cleaned and had_assessment_url:
+                cleaned = "Would the Strategic Maturity Assessment link be useful?"
+        return cleaned if cleaned else text
+
+    @classmethod
+    def _scrub_internal_evidence_citations(cls, text: str) -> str:
+        """
+        Deterministically scrub internal prompt evidence chunk markers and meta-citations
+        (e.g. "Content from Evidence 2 and 5 also mentions...", "(Evidence 1)", "[Evidence 3]")
+        that occasionally leak through LLM generation.
+        """
+        if not text or not re.search(r'\bevidence\b', text, re.IGNORECASE):
+            return text
+
+        # 1. Clean 'Content from Evidence X (and Y) also mentions/notes/states...' or '[Evidence X] also mentions...'
+        def _replace_evidence_mention(match: re.Match) -> str:
+            prefix = match.group(1) or ""
+            return f"{prefix}Additional records also highlight "
+
+        text = re.sub(
+            r'(^|\n|\r|[*+-]\s+|\d+[.)]\s+)(?:\*{1,2}|_{1,2})?(?:\[\s*)?(?:Content\s+from\s+)?Evidence\s+\d+(?:\s*(?:and|&|,)\s*(?:\[?Evidence\s+)?\d+\]?)*(?:\s*\])?(?:\*{1,2}|_{1,2})?\s*(?:also\s+)?(?:mentions?|notes?|states?|indicates?|shows?|highlights?|features?|discusses?)\s+(?:that\s+)?',
+            _replace_evidence_mention,
+            text,
+            flags=re.IGNORECASE
+        )
+
+        # 2. Clean 'According to Evidence X...' / 'As noted in Evidence X...'
+        text = re.sub(
+            r'\b(?:According\s+to|As\s+(?:noted|stated|shown|described)\s+in)\s+(?:the\s+)?(?:content\s+of\s+)?(?:\*{1,2}|_{1,2})?(?:\[\s*)?Evidence\s+\d+(?:\s*(?:and|&|,)\s*(?:\[?Evidence\s+)?\d+\]?)*(?:\s*\])?(?:\*{1,2}|_{1,2})?[,:]?\s*',
+            'According to available records, ',
+            text,
+            flags=re.IGNORECASE
+        )
+
+        # 3. Clean parenthetical / bracket citations: (Evidence 1), (see Evidence 2 and 5), [Evidence 3]
+        text = re.sub(
+            r'\s*\((?:see\s+)?(?:content\s+from\s+)?\[?Evidence\s+\d+(?:\s*(?:and|&|,)\s*(?:\[?Evidence\s+)?\d+\]?)*\]?\)',
+            '',
+            text,
+            flags=re.IGNORECASE
+        )
+        text = re.sub(
+            r'\s*\[(?:see\s+)?(?:content\s+from\s+)?Evidence\s+\d+(?:\s*(?:and|&|,)\s*(?:\[?Evidence\s+)?\d+\]?)*\]',
+            '',
+            text,
+            flags=re.IGNORECASE
+        )
+
+        # 4. Clean any residual 'Content from Evidence X' or 'Evidence X and Y'
+        text = re.sub(
+            r'\bContent\s+from\s+(?:\*{1,2}|_{1,2})?\[?Evidence\s+\d+(?:\s*(?:and|&|,)\s*(?:\[?Evidence\s+)?\d+\]?)*\]?(?:\*{1,2}|_{1,2})?\b',
+            'available records',
+            text,
+            flags=re.IGNORECASE
+        )
+        text = re.sub(
+            r'\b(?:\*{1,2}|_{1,2})?\[?Evidence\s+\d+(?:\s*(?:and|&|,)\s*(?:\[?Evidence\s+)?\d+\]?)*\]?(?:\*{1,2}|_{1,2})?\b',
+            'available records',
+            text,
+            flags=re.IGNORECASE
+        )
+
+        # 5. Clean up any leftover empty bold/italic markers like **** or ____
+        text = re.sub(r'\*\*\s*\*\*', '', text)
+        text = re.sub(r'__\s*__', '', text)
+
+        # 6. Clean up spacing and punctuation
+        text = re.sub(r'  +', ' ', text)
+        text = re.sub(r'\s+([,.:;])', r'\1', text)
+        return text.strip()
+
+    def _generate_request_id(self) -> str:
+        """Generate a unique request ID."""
+        import uuid
+        return str(uuid.uuid4())
+
+    @staticmethod
+    def _extract_recent_antecedent(recent_messages: List[Any]) -> Optional[str]:
+        """
+        Extract the most recent topical antecedent from conversation history,
+        prioritizing the immediately preceding turn.
+        """
+        if not recent_messages:
+            return None
+
+        # Identify the most recent user message and assistant message
+        last_user_msg: Optional[str] = None
+        last_assistant_msg: Optional[str] = None
+
+        for msg in reversed(recent_messages[-6:]):
+            role = getattr(msg, "role", None)
+            role_val = role.value.lower() if hasattr(role, "value") else str(role or "").lower()
+            if role_val == "user" and last_user_msg is None:
+                last_user_msg = (getattr(msg, "content", None) or "").strip()
+            elif role_val == "assistant" and last_assistant_msg is None:
+                last_assistant_msg = (getattr(msg, "content", None) or "").strip()
+            if last_user_msg is not None and last_assistant_msg is not None:
+                break
+
+        is_user_question = bool(
+            last_user_msg
+            and (
+                "?" in last_user_msg
+                or re.search(r"^(?:what|who|which|where|when|why|how|do|does|can|could|is|are)\b", last_user_msg.strip(), re.IGNORECASE)
+            )
+        )
+
+        # 1. If the assistant responded with specific named entities/frameworks to a question,
+        # prioritize that entity since the user is following up on the assistant's answer
+        if is_user_question and last_assistant_msg:
+            named_matches = re.findall(
+                r"\b(SMAF(?:\s+5x5)?|MATURITY\s+Code™?|Gary\s+Lyng|The\s+Nav\s+Thethi\s+Show|Beyond\s+Transformation\s+Theater|From\s+Yield\s+Crisis|Marketing\s+in\s+Metamorphosis|knowledge\s+base|executive\s+advisory|governance\s+framework)\b",
+                last_assistant_msg,
+                re.IGNORECASE
+            )
+            if named_matches:
+                return named_matches[0]
+
+        # 2. Prioritize the topic explicitly introduced by the user in the immediately preceding turn
+        if last_user_msg:
+            cleaned_user = re.sub(
+                r"^(?:what\s+is|what\s+are|tell\s+me\s+about|do\s+you\s+know\s+about|how\s+about|can\s+we\s+discuss|let's\s+talk\s+about|i\s+want\s+to\s+know\s+about|do\s+you\s+have\s+information\s+on)\s+",
+                "",
+                last_user_msg,
+                flags=re.IGNORECASE
+            ).strip(" ?.")
+            ignore_phrases = {"hello", "hi", "hey", "thanks", "thank you", "yes", "no", "ok", "okay", "sure"}
+            if cleaned_user.lower() not in ignore_phrases and len(cleaned_user.split()) <= 15:
+                return cleaned_user
+
+        # 3. Check the assistant response for named entities or domains if not yet resolved
+        if last_assistant_msg:
+            named_matches = re.findall(
+                r"\b(SMAF(?:\s+5x5)?|MATURITY\s+Code™?|Gary\s+Lyng|The\s+Nav\s+Thethi\s+Show|Beyond\s+Transformation\s+Theater|From\s+Yield\s+Crisis|Marketing\s+in\s+Metamorphosis|knowledge\s+base|executive\s+advisory|governance\s+framework)\b",
+                last_assistant_msg,
+                re.IGNORECASE
+            )
+            if named_matches:
+                return named_matches[0]
+
+            domain_matches = re.findall(
+                r"\b(AI\s+strategy|digital\s+transformation|responsible\s+AI|organizational\s+maturity|strategic\s+maturity|AI\s+governance|P&L\s+yield|customer\s+experience|data\s+maturity|telecom|laptop\s+industry)\b",
+                last_assistant_msg,
+                re.IGNORECASE
+            )
+            if domain_matches:
+                seen = set()
+                unique_domains = []
+                for d in domain_matches:
+                    if d.lower() not in seen:
+                        seen.add(d.lower())
+                        unique_domains.append(d)
+                return " ".join(unique_domains[:2])
+
+        # 4. Fallback to significant tokens from earlier user messages if needed
+        for msg in reversed(recent_messages):
+            role = getattr(msg, "role", None)
+            role_val = role.value.lower() if hasattr(role, "value") else str(role or "").lower()
+            if role_val == "user":
+                content = (getattr(msg, "content", None) or "").strip()
+                words = [
+                    w for w in re.findall(r"[a-zA-Z0-9_-]+", content)
+                    if len(w) > 3 and w.lower() not in {"what", "when", "where", "which", "about", "does", "have", "more", "tell", "this", "that"}
+                ]
+                if words:
+                    return " ".join(words[:4])
+
+        return None
