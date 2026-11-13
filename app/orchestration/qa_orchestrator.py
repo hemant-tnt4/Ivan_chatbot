@@ -149,6 +149,7 @@ class ConversationQAOrchestrator:
         r"\b(?:otp|verification\s+code|code)\s*(?:(?:is|:|#|-)\s*)?(\d{6})\b",
         re.IGNORECASE,
     )
+    CHAT_NUMERIC_ONLY_PATTERN = re.compile(r"^\s*[\d\s\\,;:/|._-]+\s*$")
     CHAT_OTP_INTENT_PATTERN = re.compile(
         r"\b(?:otp|verification\s+code|verify\s+(?:my\s+)?email)\b",
         re.IGNORECASE,
@@ -1819,7 +1820,10 @@ Rules:
             return False
         is_weak = bool(re.fullmatch(r"(?:i|we)\s+changed\s+my\s+mind", match.group(0).strip(), re.IGNORECASE))
         if not is_weak:
-            return True
+            last_assistant = recent_assistant_texts[-1] if recent_assistant_texts else ""
+            return bool(
+                cls.ASSISTANT_BOOKING_PROMPT_PATTERN.search(last_assistant or "")
+            )
         if cls.BOOKING_CONTEXT_PATTERN.search(question):
             return True
         last_assistant = recent_assistant_texts[-1] if recent_assistant_texts else ""
@@ -1932,6 +1936,9 @@ Rules:
         raw_code_match = self.CHAT_OTP_PATTERN.fullmatch(question)
         text_code_match = self.CHAT_OTP_TEXT_PATTERN.search(question)
         code = raw_code_match.group(1) if raw_code_match else (text_code_match.group(1) if text_code_match else None)
+        numeric_only_input = bool(question.strip()) and bool(
+            self.CHAT_NUMERIC_ONLY_PATTERN.fullmatch(question)
+        )
         explicit_otp_intent = bool(self.CHAT_OTP_INTENT_PATTERN.search(question))
         resend_requested = bool(self.CHAT_OTP_RESEND_PATTERN.search(question))
         metadata = dict(getattr(conversation_context, "metadata", None) or {})
@@ -1960,6 +1967,7 @@ Rules:
             and not resend_requested
             and not availability_ack_while_verifying
             and not contextual_resend
+            and not numeric_only_input
         ):
             return None
 
@@ -2042,6 +2050,10 @@ Rules:
             stale_pending_marker = bool(metadata.get("email_verification_pending"))
             if code is not None and not explicit_otp_intent and not resend_requested and not stale_pending_marker:
                 return None
+            if numeric_only_input and not explicit_otp_intent and not resend_requested and not stale_pending_marker:
+                # Numeric replies still belong to the normal booking flow (for
+                # example, selecting a displayed slot) when no OTP is pending.
+                return None
 
             if verification is not None and verification.verified_at is not None and booking is not None:
                 reply, appointment_metadata = await self._resume_after_email_verified(
@@ -2076,10 +2088,16 @@ Rules:
             )
 
         if code is None and not resend_requested:
-            reply = (
-                f"Please enter the 6-digit code requested for {booking.email} if it arrived, or send a different "
-                "email address if that one is wrong. You can also ask me to resend the code."
-            )
+            if numeric_only_input:
+                reply = (
+                    "That doesn't look like one complete verification code. Please enter exactly one 6-digit "
+                    f"code sent to {booking.email}. You can also ask me to resend the code."
+                )
+            else:
+                reply = (
+                    f"Please enter the 6-digit code requested for {booking.email} if it arrived, or send a different "
+                    "email address if that one is wrong. You can also ask me to resend the code."
+                )
             return await self._persist_chat_otp_reply(
                 conversation_id, "[email verification reminder]", reply,
                 conversation_context, metadata, pipeline_metadata, "email_verification_pending",
@@ -2599,6 +2617,15 @@ Rules:
                             )
                             otp_response.request_id = request_id
                             return otp_response, active_booking
+                        if appointment_metadata.get("missing_fields"):
+                            answer = await self._generate_booking_confirmation_intake_response(
+                                request=request,
+                                conversation_context=conversation_context,
+                                user_memory=user_memory,
+                                intent_result=intent_result,
+                                booking_response=answer,
+                                appointment_metadata=appointment_metadata,
+                            )
                         if appointment_metadata.get("phone_verified"):
                             conv_metadata["phone_verified"] = True
                         if appointment_metadata.get("state") == "awaiting_availability_confirmation":
@@ -2718,28 +2745,13 @@ Rules:
                     )
                     return qa_response, active_booking
 
-                elif is_offer_clarification:
-                    conv_metadata["appointment_offer_response"] = "clarification"
-                    topic_text = f" about { _pending_topic }" if _pending_topic else ""
-                    answer = (
-                        f"The appointment can focus on the issue and context you've shared{topic_text}. "
-                        "Would you like me to book a time with Nav?"
-                    )
-                    qa_response = QAResponse(
-                        answer=answer,
-                        status=QAStatus.SUCCESS,
-                        conversation_id=conversation_id,
-                        session_id=guest_session.session_id,
-                        request_id=request_id,
-                        metadata={"appointment_booking": {"state": "clarification"}},
-                    )
-                    await self._persist_conversation(
-                        conversation_id, request.question, answer, metadata=conv_metadata
-                    )
-                    return qa_response, active_booking
                 else:
-                    self._reset_booking_state(conv_metadata)
+                    # Unrelated question or message: preserve the pending appointment offer.
+                    # Continue through the normal QA pipeline.
                     is_pending_confirmation = False
+                # else:
+                #     self._reset_booking_state(conv_metadata)
+                #     is_pending_confirmation = False
 
         if not is_pending_confirmation:
             last_assistant_msg = self._get_last_assistant_message(conversation_context)
@@ -2885,6 +2897,157 @@ Rules:
             return qa_response
 
         return None
+    
+    async def _generate_booking_offer_response(
+        self,
+        request: QARequest,
+        conversation_context: Any,
+        user_memory: Optional[dict] = None,
+    ) -> str:
+        """Generate a natural acknowledgment followed by a fixed booking question."""
+
+        fixed_question = "Would you like to book an appointment with Nav?"
+        fallback_acknowledgment = "That's a great decision."
+
+        directive = (
+            "BOOKING OFFER ACKNOWLEDGMENT DIRECTIVE:\n"
+            "The client has expressed an intention to book an appointment "
+            "or connect with Nav.\n"
+            "Generate one brief, sincere statement of appreciation that praises "
+            "the client's proactive decision to connect with Nav.\n"
+            "Make the client feel that taking this step is positive and worthwhile.\n"
+            "Do not use generic acknowledgments such as 'Absolutely', 'Sure', "
+            "'Of course', or 'Certainly'.\n"
+            "- Use the conversation context to make the acknowledgment natural.\n"
+            "- Vary the wording naturally; do not use a repetitive template.\n"
+            "- Keep it professional, warm, and conversational.\n"
+            "- Return only one short acknowledgment sentence.\n"
+            "- Do not ask any questions.\n"
+            "- Do not mention appointment details or collect information.\n"
+            "- Do not generate the booking question; application code will append it.\n"
+            "- Avoid exaggerated praise or unnecessary enthusiasm."
+        )
+
+        try:
+            generation_request = ResponseGenerationRequest(
+                current_user_message=request.question,
+                conversation_context=conversation_context,
+                user_memory=user_memory,
+                intent_result=None,
+                routing_decision={
+                    "workflow": "appointment_confirmation_prompt",
+                    "deterministic": True,
+                },
+                retrieved_evidence=[],
+                validation_feedback=directive,
+            )
+
+            generation_result = await self.response_generator.generate(
+                generation_request
+            )
+
+            acknowledgment = (
+                generation_result.response.strip()
+                if generation_result and generation_result.response
+                else ""
+            )
+
+            acknowledgment = re.sub(r"\s+", " ", acknowledgment).strip()
+
+            # Keep only the first sentence generated by the LLM.
+            if acknowledgment:
+                acknowledgment = re.split(
+                    r"(?<=[.!?])\s+", acknowledgment, maxsplit=1
+                )[0]
+
+            acknowledgment = acknowledgment.rstrip(" .!?").strip()
+
+            if (
+                not acknowledgment
+                or "?" in acknowledgment
+                or len(acknowledgment) > 180
+            ):
+                acknowledgment = fallback_acknowledgment
+
+        except Exception as exc:
+            logger.warning(
+                "Booking offer acknowledgment generation failed: %s", exc
+            )
+            acknowledgment = fallback_acknowledgment
+
+        return f"{acknowledgment}. {fixed_question}"
+
+    async def _generate_booking_confirmation_intake_response(
+        self,
+        request: QARequest,
+        conversation_context: Any,
+        user_memory: Optional[dict],
+        intent_result: Optional[IntentResult],
+        booking_response: str,
+        appointment_metadata: dict,
+    ) -> str:
+        """Generate a contextual acknowledgment followed by the existing booking intake request."""
+
+        missing_fields = appointment_metadata.get("missing_fields") or []
+        meeting_reason = appointment_metadata.get("issue") or ""
+
+        
+        directive = (
+            "BOOKING CONFIRMATION AND INTAKE RESPONSE DIRECTIVE:\n"
+            "The user has accepted an appointment offer with Nav.\n"
+            "Generate the complete response as Ivan.\n\n"
+            "STRICT RESPONSE STRUCTURE:\n"
+            "- Use ONE single, natural paragraph. Never use bullet points, numbered lists, or separate lines.\n"
+            "- Start with a brief acknowledgment such as 'Of course.' or another natural variation.\n"
+            "- Clearly mention that the meeting is being arranged with Nav.\n"
+            "- Include the meeting purpose when available.\n"
+            "- Ask for all remaining required details naturally in the same paragraph.\n"
+            "- Follow this structural example:\n"
+            "'Of course. To arrange a meeting with Nav regarding [meeting purpose], I'll need a few details: your full name, email address, company name, and mobile number.'\n\n"
+            "ADDITIONAL RULES:\n"
+            "- Use the booking service response as the source of truth.\n"
+            "- Request ONLY fields listed as missing.\n"
+            "- Do not repeat information already provided.\n"
+            "- Preserve the actual meeting purpose; never invent one.\n"
+            "- Keep the response concise, professional, warm, and conversational.\n"
+            "- Do not show availability or initiate verification at this stage.\n"
+            "- Do not ask whether the user wants to book; they have already agreed.\n"
+            "Return only the complete message intended for the user.\n\n"
+            f"Meeting reason: {meeting_reason}\n"
+            f"Missing fields: {', '.join(missing_fields)}\n"
+            f"Booking service response: {booking_response}"
+        )
+
+
+        try:
+            generation_request = ResponseGenerationRequest(
+                current_user_message=request.question,
+                conversation_context=conversation_context,
+                user_memory=user_memory,
+                intent_result=intent_result,
+                routing_decision={
+                    "workflow": "appointment_confirmation_intake",
+                    "deterministic": True,
+                },
+                retrieved_evidence=[],
+                validation_feedback=directive,
+            )
+
+            generation_result = await self.response_generator.generate(
+                generation_request
+            )
+
+            if generation_result and generation_result.response.strip():
+                return generation_result.response.strip()
+
+        except Exception:
+            logger.exception(
+                "Booking confirmation intake response generation failed"
+            )
+
+        # Preserve the booking service response if generation fails.
+        return booking_response
+
 
     async def _handle_appointment_handoff(
         self,
@@ -2944,7 +3107,11 @@ Rules:
                 ) or ""
             if topic and AppointmentBookingService.is_pure_contact_request(topic):
                 topic = ""
-            offer_text = "Would you like me to help you book an appointment with Nav to discuss this?"
+            offer_text = await self._generate_booking_offer_response(
+                request=request,
+                conversation_context=conversation_context,
+                user_memory=user_memory,
+            )
 
             conv_metadata["booking_confirmation_state"] = "PENDING_BOOKING_CONFIRMATION"
             conv_metadata["pending_appointment_offer"] = {"topic": topic}
@@ -2980,12 +3147,13 @@ Rules:
             )
             if prior_problem and AppointmentBookingService.is_pure_contact_request(prior_problem):
                 prior_problem = None
-            if prior_problem:
-                offer_text = f"Would you like to book an appointment with Nav to discuss {prior_problem}?"
-                offer_topic = prior_problem
-            else:
-                offer_text = "Would you like to book an appointment with Nav?"
-                offer_topic = ""
+            offer_topic = prior_problem or ""
+
+            offer_text = await self._generate_booking_offer_response(
+                request=request,
+                conversation_context=conversation_context,
+                user_memory=user_memory,
+            )
             conv_metadata["booking_confirmation_state"] = "PENDING_BOOKING_CONFIRMATION"
             conv_metadata["pending_appointment_offer"] = {"topic": offer_topic}
             conv_metadata["awaiting_booking_slot"] = "reason" if not offer_topic else "confirmation"
@@ -3885,15 +4053,68 @@ Rules:
                     )
                     if booking_turn is not None:
                         answer, appointment_metadata = booking_turn
+
                         otp_response = await self._gate_response_if_needed(
                             answer, appointment_metadata, request, conversation_context,
                             guest_session, conv_metadata, pipeline_metadata, request_id,
                             fallback_booking=existing_booking,
                         )
+
                         if otp_response is not None:
                             return otp_response
+
+                        # Generate natural, professional booking-intake responses.
+                        if appointment_metadata.get("missing_fields"):
+                            missing_fields = appointment_metadata["missing_fields"]
+                            meeting_reason = appointment_metadata.get("issue") or "Not provided"
+
+                            booking_intake_directive = (
+                                "BOOKING INTAKE RESPONSE DIRECTIVE:\n"
+                                "The user is currently completing an appointment booking with Nav.\n"
+                                f"Meeting reason: {meeting_reason}\n"
+                                f"Fields still missing: {', '.join(missing_fields)}\n\n"
+                                "Generate the next conversational response as Ivan.\n"
+                                "- Request only the information that is still missing.\n"
+                                "- If multiple fields are missing, request them together naturally.\n"
+                                "- If only one field is missing, ask only for that field.\n"
+                                "- Never repeat information that has already been provided.\n"
+                                "- Maintain a professional, courteous, and polished tone.\n"
+                                "- Use grammatically correct, clear, and natural English.\n"
+                                "- Sound approachable without being overly casual.\n"
+                                "- Avoid slang, awkward phrasing, canned openings, and repetitive wording.\n"
+                                "- Do not list all details and then separately ask for one of them.\n"
+                                "- Do not show availability, request OTP verification, or confirm an appointment at this stage.\n"
+                                "- Treat the supplied missing fields as authoritative.\n"
+                                "Return only the message intended for the user."
+                            )
+
+                            try:
+                                generation_request = ResponseGenerationRequest(
+                                    current_user_message=request.question,
+                                    conversation_context=conversation_context,
+                                    user_memory=user_memory,
+                                    intent_result=intent_result,
+                                    routing_decision=routing_decision,
+                                    retrieved_evidence=[],
+                                    validation_feedback=booking_intake_directive,
+                                )
+
+                                generation_result = await self.response_generator.generate(
+                                    generation_request
+                                )
+
+                                if generation_result and generation_result.response.strip():
+                                    answer = generation_result.response.strip()
+
+                            except Exception as exc:
+                                logger.warning(
+                                    f"Booking intake response generation failed; "
+                                    f"using deterministic fallback: {exc}"
+                                )
+
                         if appointment_metadata.get("phone_verified"):
                             conv_metadata["phone_verified"] = True
+
                         pipeline_metadata.intent_type = IntentType.APPOINTMENT_BOOKING.value
                         pipeline_metadata.routing_decision = {
                             "workflow": "appointment_booking",

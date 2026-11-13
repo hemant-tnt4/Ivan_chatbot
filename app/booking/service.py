@@ -424,10 +424,25 @@ class AppointmentBookingService:
         r")\b",
         re.IGNORECASE
     )
+    QUESTION_STARTER_PATTERN = re.compile(
+        r"^\s*(?:"
+        r"who|what|where|when|why|how|which|whose|whom|"
+        r"can|could|would|will|should|shall|may|might|must|"
+        r"is|are|am|was|were|do|does|did|have|has|had|"
+        r"tell\s+me|explain|describe|clarify|show\s+me"
+        r")\b",
+        re.IGNORECASE,
+    )
     INQUIRY_QUESTION_PATTERN = re.compile(
-        r"\b(?:what\s+is|what\s+are|what\s+does|what\s+can|what\s+would|"
-        r"who\s+is|why\s+is|why\s+do|how\s+much|how\s+does|how\s+do|"
-        r"can\s+you|could\s+you|tell\s+me|explain|"
+        r"\b(?:what\s+is|what\s+are|what\s+does|what\s+can|what\s+would|what\s+will|what\s+was|what\s+were|"
+        r"who\s+is|who\s+are|who\s+was|who\s+were|who\s+can|who\s+will|who\s+would|"
+        r"where\s+is|where\s+are|where\s+can|where\s+do|where\s+does|where\s+will|where\s+would|"
+        r"when\s+is|when\s+are|when\s+can|when\s+will|when\s+would|when\s+do|when\s+does|"
+        r"why\s+is|why\s+do|why\s+does|why\s+would|why\s+should|why\s+are|"
+        r"how\s+much|how\s+does|how\s+do|how\s+can|how\s+is|how\s+are|how\s+will|how\s+would|how\s+long|"
+        r"can\s+(?:you|we|i|nav)|could\s+(?:you|we|i|nav)|would\s+(?:you|we|i|nav|this)|"
+        r"should\s+(?:we|i|you)|will\s+(?:you|we|nav)|"
+        r"tell\s+me|explain|"
         r"first\s+i\s+want\s+to|i\s+want\s+to\s+understand|i\s+want\s+to\s+know|let\s+me\s+understand|"
         r"understand\s+what\s+exactly|understand\s+the\s+cost|"
         r"cost\s+of\s+nav|expertise\s+of\s+nav|nav's\s+expertise|nav's\s+cost|"
@@ -1906,7 +1921,12 @@ class AppointmentBookingService:
             # --- NEW TANGENT ESCAPE HATCH ---
             # If the user asks a question or makes a conversational remark, 
             # return None to bypass the calendar error and route it to the LLM.
-            if self.INQUIRY_QUESTION_PATTERN.search(user_message) or "?" in user_message or len(user_message.split()) >= 4:
+            if (
+                "?" in user_message
+                or self.QUESTION_STARTER_PATTERN.search(user_message)
+                or self.INQUIRY_QUESTION_PATTERN.search(user_message)
+                or len(user_message.split()) >= 3
+            ):
                 return None
             # --------------------------------
             # Slot selection was unclear - ask user to be more specific
@@ -2069,13 +2089,14 @@ class AppointmentBookingService:
             first_missing = missing[0]
             if is_new_booking:
                 intro = self._format_meeting_intro(booking.issue, missing)
-                if first_missing == "issue":
-                    prompt_q = f"Let's start with the reason for your meeting. {self.FIELD_QUESTIONS['issue']}"
-                else:
-                    prompt_q = self.FIELD_QUESTIONS[first_missing]
                 return (
-                    f"{intro}{prompt_q}",
-                    self._chat_metadata(booking, "collecting_details", missing, awaiting_personal_info=True)
+                    intro,
+                    self._chat_metadata(
+                        booking,
+                        "collecting_details",
+                        missing,
+                        awaiting_personal_info=True
+                    )
                 )
 
             greeting = f"Thanks, {booking.name}. " if (booking.name and first_missing != "name") else ("Thanks. " if first_missing != "name" else "")

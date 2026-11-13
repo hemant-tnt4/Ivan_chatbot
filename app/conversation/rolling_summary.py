@@ -69,7 +69,11 @@ class RollingSummaryService:
                 ordered_messages = [Message(
                     id=str(row.id), conversation_id=str(row.conversation_id),
                     role=MessageRole(row.role), content=row.content,
-                    metadata=(getattr(row, "msg_metadata", None) or getattr(row, "metadata", None) or {}),
+                    metadata=(
+                        row.msg_metadata
+                        if isinstance(getattr(row, "msg_metadata", None), dict)
+                        else {}
+                    ),
                     created_at=row.created_at,
                 ) for row in rows]
                 ids = [m.id for m in ordered_messages]
