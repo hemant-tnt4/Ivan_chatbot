@@ -90,6 +90,10 @@ class IntentResult(BaseModel):
     assessment_relevance: Literal["strong", "potential", "none"] = "none"
     assessment_relevance_reason: Optional[str] = None
     dynamic_problem_statement: Optional[str] = None
+    topic_label: Optional[str] = Field(
+        default=None,
+        description="A concise, neutral noun phrase (max 8 words) summarizing the core business problem. NEVER use first-person pronouns (I, we, our), URLs, or trailing punctuation. If no business problem is present, return null."
+    )
     # Semantic engagement annotations are produced by the existing intent call;
     # they do not require a second model request.
     engagement_signals: Dict[str, Any] = Field(default_factory=dict)
@@ -102,7 +106,6 @@ class IntentResult(BaseModel):
     context_sensitivity: Optional[Literal["ordinary", "sensitive", "uncertain"]] = None
     nav_concern: Optional[NavConcernClassification] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
-
 
 class IntentAnalysisInput(BaseModel):
     """Input for intent analysis."""

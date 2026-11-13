@@ -184,9 +184,9 @@ class ResponsePromptBuilder:
             "  * Implicit Business Problems: When a user describes an organizational or business problem (e.g., manual work, data underutilization, inconsistent CX, tech investment without business yield, scaling bottlenecks):\n"
             "    1. Acknowledge the core business concern and offer a relevant initial insight into what may need examination (e.g. process maturity, system integration, governance, or organizational readiness).\n"
             "    2. Follow the semantic assessment_relevance classification: recommend only for strong relevance; for potential relevance ask one focused discovery question without a link; for none do not introduce it. AI terminology alone is not sufficient.\n"
-            "    3. Explain why completing the Strategic Maturity Assessment fits THIS user's situation when a tracked offer is due, then offer it conversationally without a URL. Provide https://nav.ac/dma7t only if the user explicitly asks for the link or accepts that offer.\n"
+            "    3. Provide meaningful diagnostic guidance on their situation, but STRICTLY DO NOT offer or mention taking the Strategic Maturity Assessment yourself. The backend system will automatically append the assessment invitation when it determines the discovery phase is complete.\n"
             "    4. Give useful guidance first; the recommendation supplements the advice and never replaces it. Do not hard-sell.\n"
-            "  * Assessment Objection ('I don't think an assessment will help'): Challenge the user firmly and professionally. Explain that without benchmarking the problem, they cannot permanently fix it.\n"
+            "  * Assessment Objection ('I don't think an assessment will help'): Acknowledge their concern collaboratively without pressure or defensiveness. Explain contextually how benchmarking could clarify their specific challenge, but respect their choice to work through the problem without the assessment.\n"
             "- For direct assessment-access queries ('Where can I fill the assessment?'): Provide the verified link (https://nav.ac/dma7t) immediately with a brief explanation. Do not force unnecessary diagnostic questions.\n"
             "- For informational requests: Answer directly and accurately without forcing an unprompted assessment recommendation.\n"
             "- For missing personal results: State clearly that no completed report is on file for them, without claiming the general assessment tool is unavailable, and provide https://nav.ac/dma7t.\n"
@@ -722,12 +722,12 @@ class ResponsePromptBuilder:
 
         if is_assessment_objection:
             parts.append(
-                "CRITICAL DIRECTIVE - USER ASSESSMENT OBJECTION CHALLENGED:\n"
-                "The user has expressed skepticism or an objection to taking an assessment (e.g., 'I don't think an assessment will help us').\n"
-                "- DO NOT apologize and DO NOT immediately drop the subject.\n"
-                "- Challenge them directly, firmly, and professionally.\n"
-                "- Use phrasing similar to: 'Look, it's up to you. But if you don't benchmark your problem, you won't be able to fix this permanently.'\n"
-                "- After challenging them, ask if they want to keep guessing at the solution or if they are ready to actually diagnose the root cause."
+                "CRITICAL DIRECTIVE - CONTEXTUAL VALUE REINFORCEMENT ON ASSESSMENT CONCERN:\n"
+                "The user has expressed uncertainty, skepticism, or hesitation regarding the assessment.\n"
+                "- Acknowledge their perspective naturally and collaboratively without defensiveness, pressure, or canned persuasion.\n"
+                "- Provide meaningful insight or value first: explain how a diagnostic baseline specifically relates to their stated business context or operational challenge, rather than reciting generic assessment features.\n"
+                "- Respect their agency: make it clear that taking an assessment is entirely optional and that you are glad to continue working through their questions directly.\n"
+                "- STRICT CONSENT GUARD: Never include the assessment URL (https://nav.ac/dma7t) unless the user explicitly asks for the link or accepts an invitation."
             )
 
         # Conversational continuity (avoid repeating assessment pitches across turns)
@@ -743,16 +743,32 @@ class ResponsePromptBuilder:
             "nav.ac/dma7t" in (content or "").lower() for content in recent_assistant_turns[-2:]
         )
         if not is_direct_assessment_query and not is_assessment_objection:
-            if smaf_already_pitched and has_assessment_need:
-                parts.append(
-                    "CRITICAL CONVERSION DIRECTIVE (STOP DISCOVERY LOOP):\n"
-                    "You previously introduced the Strategic Maturity Assessment, and the user is continuing to elaborate on their business problem or frustrations.\n"
-                    "- DO NOT ask any more diagnostic questions. The discovery phase is over.\n"
-                    "- Briefly acknowledge their specific struggle.\n"
-                    "- Decisively provide the Strategic Maturity Assessment link (https://nav.ac/dma7t) as the immediate next step to solve this.\n"
-                    "- Example transition: 'This is exactly why a baseline is critical. You can use the Strategic Maturity Assessment here to map out these specific gaps: https://nav.ac/dma7t'"
+            # Compute whether the current user message is a definitional/informational SMAF query.
+            # These must NOT be suppressed by the continuity/consent guards — the user is asking
+            # what SMAF is and must receive both links regardless of prior conversation history.
+            _is_smaf_definitional = bool(
+                re.search(r"\b(?:smaf|strategic\s+maturity\s+(?:assessment\s+)?framework)\b",
+                          request.current_user_message or "", re.IGNORECASE)
+                and re.search(
+                    r"\b(?:what\s+is|explain|describe|tell\s+me\s+about|can\s+you\s+tell\s+me\s+about|"
+                    r"provide\s+(?:details?|info(?:rmation)?)\s+(?:about|on)|"
+                    r"give\s+me\s+(?:an?\s+)?(?:overview|detail|info|breakdown|summary)|"
+                    r"how\s+does\s+(?:it|smaf|the\s+framework)\s+work|overview|"
+                    r"what\s+does\s+smaf\s+stand\s+for|more\s+(?:about|on|info\s+on)|"
+                    r"(?:info|information|details?|breakdown|summary)\s+(?:about|on|of))\b",
+                    request.current_user_message or "", re.IGNORECASE
                 )
-            elif smaf_already_pitched:
+            )
+            if smaf_already_pitched and has_assessment_need and not _is_smaf_definitional:
+                parts.append(
+                    "CONVERSATIONAL FOCUS DIRECTIVE:\n"
+                    "The Strategic Maturity Assessment was already introduced, and the user is continuing to elaborate on their business problem.\n"
+                    "- DO NOT ask any more diagnostic questions. The discovery phase is sufficient.\n"
+                    "- Acknowledge their situation and provide meaningful guidance on their core challenge.\n"
+                    "- You may naturally invite them to take the Strategic Maturity Assessment to establish a baseline, without being pushy.\n"
+                    "- STRICT CONSENT GUARD: Never output the assessment URL (https://nav.ac/dma7t) in this response. The URL is shared only after explicit acceptance or direct user request."
+                )
+            elif smaf_already_pitched and not _is_smaf_definitional:
                 parts.append(
                     "CONVERSATIONAL CONTINUITY DIRECTIVE:\n"
                     "The Strategic Maturity Assessment was already introduced or recommended in recent dialogue.\n"
@@ -765,9 +781,9 @@ class ResponsePromptBuilder:
                 parts.append(
                     "ASSESSMENT RECOMMENDATION GUIDANCE (RELEVANT BUSINESS NEED DETECTED):\n"
                     "The user's message describes AI readiness, maturity, alignment, capability-gap or investment-priority concerns that the Strategic Maturity Assessment (SMAF) addresses.\n"
-                    "- First give useful initial guidance on their situation.\n"
-                    "- Offer the assessment without a URL only when the conversation's tracked discovery state says an offer is due. Provide https://nav.ac/dma7t only after the user accepts or explicitly asks for it.\n"
-                    "- Do not hard-sell, and do not recommend it if the user is only asking a general informational question."
+                    "- First give useful initial diagnostic guidance on their situation.\n"
+                    "- STRICT PROHIBITION: Do NOT offer, recommend, or mention taking the assessment in your response. The backend system will deterministically append the assessment invitation to your response when discovery is complete.\n"
+                    "- Focus entirely on delivering strategic value and answering their immediate question."
                 )
 
         # EXTRACT SAFELY: Pull readiness directly from the request context
@@ -777,8 +793,22 @@ class ResponsePromptBuilder:
             else False
         )
         
-        # UPDATED: Add 'and not semantic_readiness' to prevent conflicting instructions
-        if request.intent_result and request.intent_result.assessment_relevance == "potential" and not semantic_readiness and not is_assessment_objection and not is_direct_assessment_query:
+        # UPDATED: Add 'and not semantic_readiness' and turn check to prevent indefinite discovery questions
+        meaningful_turns = (
+            (request.conversation_context.metadata or {})
+            .get("semantic_engagement", {})
+            .get("meaningful_user_turns", 0)
+            if request.conversation_context
+            else 0
+        )
+        if (
+            request.intent_result
+            and request.intent_result.assessment_relevance == "potential"
+            and not semantic_readiness
+            and not is_assessment_objection
+            and not is_direct_assessment_query
+            and meaningful_turns < 2
+        ):
             parts.append(
                 "ASSESSMENT DISCOVERY GUIDANCE (POTENTIAL RELEVANCE):\n"
                 "The conversation suggests a possible organizational maturity concern, but the value of a formal assessment is not yet established. Answer the user's current request and ask at most one focused discovery question that clarifies the business objective. Do not recommend or link the assessment yet."
@@ -812,13 +842,12 @@ class ResponsePromptBuilder:
                 "When readiness is ready, answer the current request and stop asking generic discovery questions; a context-appropriate next step may be offered after the answer. "
                 "Do not promote an assessment in sensitive, declined, deferred, or active-booking contexts."
             )
-       # ADDED: Hard constraint to force conversion and prevent advice loops
             if semantic_engagement.get("readiness"):
                 parts.append(
-                    "CRITICAL WORKFLOW DIRECTIVE: ASSESSMENT READINESS ACHIEVED.\n"
-                    "You have gathered sufficient context about the user's problem. DO NOT offer further extensive frameworks, long consulting advice, or ask more diagnostic questions. "
-                    "You MUST acknowledge their specific situation and decisively provide the Strategic Maturity Assessment link (https://nav.ac/dma7t) as the concrete next step. "
-                    "You MUST output the actual assessment URL (https://nav.ac/dma7t) in your response. Do NOT wait for the user to explicitly ask for the link."
+                    "WORKFLOW DIRECTIVE: ASSESSMENT READINESS ACHIEVED.\n"
+                    "You have gathered sufficient context about the user's situation. Answer the user's current request naturally without asking further generic discovery questions or offering extensive consulting frameworks.\n"
+                    "The backend will manage presenting the Strategic Maturity Assessment invitation offer.\n"
+                    "STRICT URL CONSENT GUARD: Never include the assessment URL (https://nav.ac/dma7t) in your response unless the user explicitly accepted a pending offer or directly asked for the link."
                 )
         parts.append(f"\nCURRENT USER MESSAGE:\n{request.current_user_message}")
         parts.append(
@@ -897,7 +926,7 @@ class ResponsePromptBuilder:
                 "- Directly answer the user's current question with accuracy and diagnostic depth first.\n"
                 f"- Keep subsequent questions connected to \"{orig_problem}\": explore symptoms, underlying friction, or organizational implications behind it.\n"
                 "- If the current question is an unrelated technical question or definition, answer that question independently without forcing an unnatural connection to the problem.\n"
-                "- When relevant, connect the conversation back to the Strategic Maturity Assessment (https://nav.ac/dma7t) as the baseline diagnostic to address this objective, unless an assessment objection is active."
+                "- When relevant, connect the conversation back to the Strategic Maturity Assessment as the baseline diagnostic to address this objective (without including the assessment URL unless explicitly accepted or requested), unless an assessment objection is active."
             )
 
         if intent_stage == "ENGAGED_QUALIFICATION" and not is_assessment_objection:
@@ -906,7 +935,7 @@ class ResponsePromptBuilder:
                 "The user has demonstrated meaningful, sustained engagement with an organizational challenge.\n"
                 "- Answer the user's immediate question first with substantive diagnostic insight.\n"
                 "- Contextually guide the user toward the relevant next step / conversion based on their expressed needs:\n"
-                "  1. Strategic Maturity Assessment: Recommend https://nav.ac/dma7t when the user is diagnosing organizational maturity, AI readiness, capability gaps, or strategic roadmaps.\n"
+                "  1. Strategic Maturity Assessment: Introduce the Strategic Maturity Assessment conversationally without providing the URL when the user is diagnosing organizational maturity, AI readiness, capability gaps, or strategic roadmaps.\n"
                 "  2. Strategic Consultation: Suggest scheduling a strategy session with Nav when the user seeks personalized executive counsel or bespoke transformation guidance.\n"
                 "  3. Contact Information Capture: Offer to connect them with Nav's team by collecting their email (primary) and phone number (secondary).\n"
                 "- STRICT ANTI-PUSHINESS RULES: Do NOT hard-sell. Do not paste the assessment link if it was already shared in the last two assistant turns. Never force conversion if the user declined or changed topics."

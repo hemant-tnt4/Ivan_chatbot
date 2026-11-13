@@ -26,17 +26,52 @@ _SHORT_NON_SUBSTANTIVE_REPLY = re.compile(
 )
 
 _IMPACT_CUES = re.compile(
-    r"\b(?:because|as a result|which means|leading to|causing|costs? us|takes? up|"
-    r"spend(?:ing)?\s+(?:most|all|hours)|affects?|impact|consequence|so that|"
-    r"leaves? us|delays?|delay|rework|lost revenue|missed deadlines|customer complaints)\b",
+    r"\b(?:"
+    # Causation / consequence openers
+    r"because|as a result|which means|leading to|causing|consequence|so that|"
+    # Cost / spending
+    r"costs?\s+(?:me|us|the\s+(?:company|team|business))|"
+    r"spend(?:ing)?\s+(?:most|all|hours|days|too\s+much\s+time)|"
+    # Time / strategic constraint / workload
+    r"takes?\s+up\s+(?:all|most|too\s+much|valuable)?\s*(?:of\s+)?(?:my|our)?\s*time|"
+    r"(?:leaves?|leaving)\s+(?:me|us|the\s+team|leadership)\b|"
+    r"(?:very\s+)?little\s+(?:to\s+no\s+)?time\s+for|"
+    r"(?:no|less|scarce)\s+time\s+for\s+(?:strategic|planning|growth)|"
+    r"limit(?:ing|s)?\s+(?:strategic|growth|our\s+ability)|"
+    r"prevent(?:ing|s)?\s+(?:me|us)\s+from|"
+    r"(?:increas\w*|heavy|high|overwhelm\w*)\s+(?:my|our|the)?\s*workload|"
+    r"workload\s+(?:is\s+)?(?:increasing|heavy|too\s+high|overwhelming)|"
+    # Growth / Scaling / Bottlenecks
+    r"slow(?:s|ing|ed)?\s+down\s+(?:growth|progress|operations?|scaling|decisions?)|"
+    r"slow(?:s|ing)?\s+(?:growth|progress|scaling|decisions?)|"
+    r"(?:difficult|hard|struggl\w*|unable|cannot|can't|fail\w*)\s+to\s+scale|"
+    r"scal(?:ing|ability)\s+(?:challenges?|issues?|problems?|bottlenecks?)|"
+    r"(?:operational\s+)?bottlenecks?|bottlenecking|"
+    # Approvals / Decision delays
+    r"delayed?\s+decisions?|decision\w*\s+(?:are\s+)?delayed|delays?\s+in\s+decision\w*|"
+    r"review(?:ing)?\s+and\s+approv(?:ing)?|"
+    r"(?:excessive|constant|endless)\s+approvals?|"
+    r"(?:approv(?:ing|al)\s+(?:almost\s+)?everything)|"
+    r"(?:need|needs|seeking|waits?\s+for)\s+(?:my|our)?\s*approval|"
+    # General impact & operational pain
+    r"affects?|impacts?|delays?|delay|rework|lost\s+(?:revenue|time|clients?|customers?|deals?)|"
+    r"missed\s+deadlines?|customer\s+complaints?|churn|burnout"
+    r")\b",
     re.IGNORECASE,
 )
 
 _OUTCOME_CUES = re.compile(
     r"\b(?:want to|aim to|goal is|need to|trying to|hope to|looking to|so we can|"
-    r"so that we|would like to|plan to|objective is|our priority is|we intend to)\b",
+    r"so that we|would like to|plan to|objective is|our priority is|we intend to|"
+    r"build a (?:business|company|team)|operate more independently|free up (?:my|our)?\s*time)\b",
     re.IGNORECASE,
 )
+_FIRST_PERSON_PATTERN = re.compile(
+    r"\b(?:i|i'm|i've|i'd|i'll|me|my|mine|we|we're|we've|our|ours|you|your)\b",
+    re.IGNORECASE,
+)
+
+_URL_PATTERN = re.compile(r"https?://|www\.|@|\.com|\.co", re.IGNORECASE)
 
 # Exclude only explicit calls to action. Do not blacklist conversational
 # openings such as "would you like", because they can introduce discovery.
@@ -120,26 +155,47 @@ class SemanticEngagementTracker:
         }
 
     @classmethod
+    def _validate_topic_label(cls, label: Any) -> str:
+        """Enforces strict constraints on topic phrases before they enter state."""
+        if not label:
+            return ""
+        text = " ".join(str(label).split())
+        if not text or len(text) > 90 or len(text.split()) > 10:
+            return ""
+        if _FIRST_PERSON_PATTERN.search(text):
+            return ""
+        if _URL_PATTERN.search(text):
+            return ""
+        if re.search(r"[.!?](?:\s|$)", text):
+            return ""
+        return text
+
+    @classmethod
     def _derive_topic(
         cls, intent_result: Any, metadata: dict, signals: dict, message: str
     ) -> str:
-        signal_topic = signals.get("topic")
+        """Derives a safe noun phrase topic. NEVER falls back to the raw user message."""
+        # 1. Try the strict LLM topic_label first
+        topic_label = getattr(intent_result, "topic_label", None)
+        if not topic_label and isinstance(getattr(intent_result, "metadata", None), dict):
+            topic_label = intent_result.metadata.get("topic_label")
+            
+        valid_label = cls._validate_topic_label(topic_label)
+        if valid_label:
+            return valid_label
+            
+        # 2. Fallback to existing signal topic if it passes strict validation
+        signal_topic = cls._validate_topic_label(signals.get("topic"))
         if signal_topic:
-            return str(signal_topic).strip()[:160]
+            return signal_topic
 
-        topics = [
-            str(topic).strip().replace("_", " ")
-            for topic in (getattr(intent_result, "topics", None) or [])
-            if str(topic).strip()
-        ]
-        if topics:
-            return ", ".join(topics[:3])[:160]
-
-        return str(
-            metadata.get("original_problem_statement")
-            or metadata.get("last_discussed_topic")
-            or message
-        ).strip()[:160]
+        # 3. Try to use previously established safe topics. NEVER fall back to raw message.
+        prior = str(
+            metadata.get("original_problem_statement") 
+            or metadata.get("last_discussed_topic") 
+            or ""
+        )
+        return cls._validate_topic_label(prior)
 
     
     @staticmethod
@@ -387,20 +443,26 @@ class SemanticEngagementTracker:
             state.get("desired_outcome_understood") is True
         )
         diagnostic_exchanges = int(state.get("diagnostic_exchanges", 0))
+        meaningful_turns = int(state.get("meaningful_user_turns", 0))
 
         early_ready = bool(
             has_problem
             and problem_understood
             and impact_understood
             and desired_outcome_understood
-            and diagnostic_exchanges >= cls.EARLY_READINESS_EXCHANGES
+            and (
+                diagnostic_exchanges >= cls.EARLY_READINESS_EXCHANGES
+                or meaningful_turns >= 1
+            )
         )
         standard_ready = bool(
             has_problem
             and problem_understood
             and impact_understood
-            and not desired_outcome_understood
-            and diagnostic_exchanges >= cls.STANDARD_READINESS_EXCHANGES
+            and (
+                diagnostic_exchanges >= cls.STANDARD_READINESS_EXCHANGES
+                or meaningful_turns >= 2
+            )
         )
 
         state["readiness"] = early_ready or standard_ready

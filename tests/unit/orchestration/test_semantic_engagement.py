@@ -116,8 +116,8 @@ def test_multi_turn_semantic_scenarios_offer_once_when_context_is_understood(tur
 
     assessment_answer = answers[offer_indexes[0]]
     assert "establish a baseline" in assessment_answer
-    assert "https://nav.ac/dma7t" in assessment_answer
-    assert assessment_answer.count("https://nav.ac/dma7t") == 1
+    assert "Would you like to take it?" in assessment_answer
+    assert "https://nav.ac/dma7t" not in assessment_answer
     assert all(
         "Would it be helpful to book an appointment" not in answer
         for answer in answers
@@ -149,8 +149,8 @@ def test_substantial_context_can_be_ready_in_two_turns():
     )
     assert state["readiness"] is True
     assert "Strategic Maturity Assessment" in answer
-    assert "https://nav.ac/dma7t" in answer
-    assert answer.count("https://nav.ac/dma7t") == 1
+    assert "Would you like to take it?" in answer
+    assert "https://nav.ac/dma7t" not in answer
 
 def test_short_answers_and_repeated_questions_do_not_create_false_readiness():
     metadata = {}
@@ -461,8 +461,8 @@ def test_generated_offer_is_registered_without_appending_a_second_offer():
     assert assessment_offer_presented is True
     assert "Strategic Maturity Assessment" in result
     assert "management autonomy" in result
-    assert "https://nav.ac/dma7t" in result
-    assert result.count("https://nav.ac/dma7t") == 1
+    assert "Would you like to take it?" in result
+    assert "https://nav.ac/dma7t" not in result
     assert metadata["assessment_engagement"]["status"] == "offered"
     assert metadata["appointment_offer_eligible"] is False
 

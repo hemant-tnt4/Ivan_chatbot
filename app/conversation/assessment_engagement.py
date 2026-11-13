@@ -21,6 +21,7 @@ AssessmentClassification = Literal[
     "deferred",
     "clarification",
     "unrelated",
+    "firm_refused",
 ]
 
 
@@ -38,7 +39,35 @@ _CLEAR_ACCEPT = {
 }
 _CLEAR_DECLINE = {"no", "no thanks", "no thank you", "nope", "nah"}
 _CLEAR_DEFER = {"maybe later", "not today", "not now", "ask me later"}
-_TERMINAL_CLASSIFICATIONS = {"accepted", "declined", "deferred"}
+_TERMINAL_CLASSIFICATIONS = {"accepted", "declined", "deferred", "firm_refused"}
+
+_EXPLICIT_REFUSAL_PATTERN = re.compile(
+    r"\b(?:no\s+thanks?|no\s+thank\s+you|not\s+interested|"
+    r"(?:i\s+)?don't\s+want\s+(?:it|the\s+assessment|this)|"
+    r"(?:i\s+)?do\s+not\s+want\s+(?:it|the\s+assessment|this)|"
+    r"(?:i\s+)?decline\s+(?:it|the\s+assessment)?|"
+    r"pass\s+on\s+(?:it|this|the\s+assessment)|"
+    r"stop\s+asking|stop\s+pitching|definitely\s+not)\b",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_LINK_REQUEST_PATTERN = re.compile(
+    r"\b(?:(?:assessment|smaf|dma7t)\s+(?:link|url|access)|(?:link|url)\s+to\s+(?:the\s+)?assessment|"
+    r"access\s+to\s+(?:the\s+)?assessment|where\s+can\s+i\s+(?:take|complete|fill)|"
+    r"(?:send|give|share|provide)\s+(?:me\s+)?(?:the\s+)?(?:assessment\s+)?(?:link|url)|"
+    r"(?:want\s+to\s+)?(?:take|complete)\s+(?:(?:the\s+)?(?:strategic\s+maturity\s+)?assessment)(?:\s+now)?)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_explicit_refusal(normalized_reply: str, user_message: str) -> bool:
+    if normalized_reply in _CLEAR_DECLINE:
+        return True
+    return bool(_EXPLICIT_REFUSAL_PATTERN.search(user_message or ""))
+
+
+def _is_explicit_link_request(user_message: str) -> bool:
+    return bool(_EXPLICIT_LINK_REQUEST_PATTERN.search(user_message or ""))
 
 
 def _normalize_short_reply(message: str) -> str:
@@ -153,10 +182,52 @@ class AssessmentEngagementTracker:
         has_assessment_objection: bool = False,
     ) -> AssessmentReplyDecision:
         state = metadata.get("assessment_engagement")
-        if not isinstance(state, dict) or state.get("status") != "offered":
+        if not isinstance(state, dict):
             return _fallback_decision("none", confidence=1.0)
 
         normalized_reply = _normalize_short_reply(user_message)
+
+        # Handle state lifecycle when already in declined or firm_refused state
+        if state.get("status") in {"declined", "firm_refused"}:
+            # Renewed explicit acceptance must be honored
+            if normalized_reply in _CLEAR_ACCEPT:
+                state["status"] = "accepted"
+                metadata["assessment_firm_refusal"] = False
+                semantic = metadata.get("semantic_engagement")
+                if isinstance(semantic, dict):
+                    semantic["assessment_status"] = "accepted"
+                logger.info("Assessment offer accepted after prior refusal")
+                return AssessmentReplyDecision(
+                    classification="accepted",
+                    standalone_reply=True,
+                    confidence=1.0,
+                )
+
+            # Explicit refusal: only explicit refusals increment refusal_count
+            if _is_explicit_refusal(normalized_reply, user_message):
+                if state.get("status") == "declined":
+                    refusal_count = int(state.get("refusal_count", 1)) + 1
+                    state["refusal_count"] = refusal_count
+                    state["status"] = "firm_refused"
+                    metadata["assessment_firm_refusal"] = True
+                    semantic = metadata.get("semantic_engagement")
+                    if isinstance(semantic, dict):
+                        semantic["assessment_status"] = "firm_refused"
+                    logger.info(
+                        "Assessment offer response resolved to firm_refused (refusal_count=%d)",
+                        refusal_count,
+                    )
+                return AssessmentReplyDecision(
+                    classification="firm_refused",
+                    standalone_reply=normalized_reply in _CLEAR_DECLINE,
+                    confidence=1.0,
+                )
+
+            # Direct link requests, uncertainty, objections, questions do NOT change status or increment refusal_count
+            return _fallback_decision("none", confidence=1.0)
+
+        if state.get("status") != "offered":
+            return _fallback_decision("none", confidence=1.0)
         if normalized_reply in _CLEAR_ACCEPT:
             decision = _fallback_decision(
                 "accepted", standalone_reply=True, confidence=1.0
@@ -196,13 +267,31 @@ class AssessmentEngagementTracker:
                 logger.exception("Assessment offer reply classification failed")
                 decision = _fallback_decision()
 
-            if has_assessment_objection and decision.classification == "unrelated":
+        if decision.classification == "declined":
+            if _is_explicit_refusal(normalized_reply, user_message):
+                refusal_count = int(state.get("refusal_count", 0)) + 1
+                state["refusal_count"] = refusal_count
+                if refusal_count >= 2:
+                    decision = AssessmentReplyDecision(
+                        classification="firm_refused",
+                        standalone_reply=decision.standalone_reply,
+                        has_follow_up_request=decision.has_follow_up_request,
+                        follow_up_request=decision.follow_up_request,
+                        confidence=decision.confidence,
+                    )
+            else:
+                # Objections, uncertainty, or general resistance are NOT explicit refusals.
+                # Keep offer pending so Ivan can provide contextual value reinforcement
+                # without permanently suppressing the assessment.
+                logger.info(
+                    "Declined classification without explicit refusal; treating as objection/clarification"
+                )
                 decision = AssessmentReplyDecision(
-                    classification="declined",
+                    classification="clarification",
                     standalone_reply=False,
-                    has_follow_up_request=False,
-                    follow_up_request=None,
-                    confidence=max(decision.confidence, 0.5),
+                    has_follow_up_request=decision.has_follow_up_request,
+                    follow_up_request=decision.follow_up_request,
+                    confidence=decision.confidence,
                 )
 
         if decision.classification in _TERMINAL_CLASSIFICATIONS:
@@ -233,7 +322,7 @@ class AssessmentEngagementTracker:
         if not eligible or not topic:
             return False
         state = metadata.setdefault("assessment_engagement", {})
-        if state.get("status") in {"offered", "accepted", "declined", "deferred"}:
+        if state.get("status") in {"offered", "accepted", "declined", "deferred", "firm_refused"}:
             return False
         if readiness is not None:
             if not readiness:

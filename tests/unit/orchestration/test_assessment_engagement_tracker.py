@@ -24,8 +24,8 @@ async def test_assessment_offer_after_three_distinct_topic_questions_and_accepta
 
     assert "Strategic Maturity Assessment" in response
     assert "establish a baseline" in response
-    assert "https://nav.ac/dma7t" in response
-    assert response.count("https://nav.ac/dma7t") == 1
+    assert "Would you like to take it?" in response
+    assert "https://nav.ac/dma7t" not in response
 
     decision = await AssessmentEngagementTracker.resolve_offer(metadata, "Yes, please")
 
