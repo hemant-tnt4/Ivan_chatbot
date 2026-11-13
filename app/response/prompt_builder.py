@@ -41,7 +41,9 @@ class ResponsePromptBuilder:
 
     ASSESSMENT_OBJECTION_PATTERN = re.compile(
         r"\b(?:don't|do not|doubt|not sure|won't|will not|no need for|against|skip)\s+.*(?:assessment|smaf|evaluat)\b|"
-        r"\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment)\b",
+        r"\b(?:assessment.*(?:won't|not going to|will not)\s+help|don't think an assessment|don't want an assessment|no assessment)\b|"
+        r"^\s*no\b|"
+        r"\b(?:no\s+time|not\s+have\s+time|don't\s+have\s+time|no\s+thanks?|not\s+now|maybe\s+later)\b",
         re.IGNORECASE,
     )
     ASSESSMENT_REVIVAL_PATTERN = re.compile(
@@ -524,27 +526,41 @@ class ResponsePromptBuilder:
         is_current_assessment_objection = bool(
             self.ASSESSMENT_OBJECTION_PATTERN.search(request.current_user_message or "")
         )
-        is_direct_assessment_query = (
-            AppointmentBookingService.is_assessment_access_request(request.current_user_message)
-            or (
-                bool(self.ASSESSMENT_REVIVAL_PATTERN.search(request.current_user_message or ""))
-                and not is_current_assessment_objection
+        is_direct_assessment_query = bool(
+            not is_current_assessment_objection
+            and (
+                AppointmentBookingService.is_assessment_access_request(request.current_user_message)
+                or bool(self.ASSESSMENT_REVIVAL_PATTERN.search(request.current_user_message or ""))
+                or bool(re.search(
+                    r"\b(?:where|how)\s+(?:can|do|to)\s+(?:i|we|one|someone)?\s*(?:take|fill|complete|access|find|start|do)\s+(?:the\s+)?(?:assessment|smaf)\b|"
+                    r"\b(?:where|how)\s+(?:is|to\s+find|to\s+get)\s+(?:the\s+)?(?:assessment|smaf)\b|"
+                    r"\b(?:link|url)\s+(?:to|for)\s+(?:the\s+)?(?:assessment|smaf)\b|"
+                    r"\b(?:assessment|smaf|dma7t|pillars|stages)\b",
+                    request.current_user_message or "",
+                    re.IGNORECASE
+                ))
             )
-            or bool(re.search(
-                r"\b(?:where|how)\s+(?:can|do|to)\s+(?:i|we|one|someone)?\s*(?:take|fill|complete|access|find|start|do)\s+(?:the\s+)?(?:assessment|smaf)\b|"
-                r"\b(?:where|how)\s+(?:is|to\s+find|to\s+get)\s+(?:the\s+)?(?:assessment|smaf)\b|"
-                r"\b(?:link|url)\s+(?:to|for)\s+(?:the\s+)?(?:assessment|smaf)\b|"
-                r"\b(?:assessment|smaf|dma7t|pillars|stages)\b",
-                request.current_user_message or "",
-                re.IGNORECASE
-            ))
+        )
+        assessment_decline_response_due = bool(
+            conv_meta.get("assessment_decline_response_due")
+        )
+        assessment_state = conv_meta.get("assessment_engagement") or {}
+        has_prior_assessment_decline = bool(
+            assessment_state.get("status") in {"declined", "firm_refused", "deferred"}
+            or conv_meta.get("assessment_firm_refusal")
         )
         if is_direct_assessment_query and not is_current_assessment_objection:
             has_prior_assessment_objection = False
+            has_prior_assessment_decline = False
             if conv_meta:
                 conv_meta["assessment_objection_active"] = False
 
-        is_assessment_objection = is_current_assessment_objection or has_prior_assessment_objection
+        is_assessment_objection = bool(
+            is_current_assessment_objection
+            or has_prior_assessment_objection
+            or has_prior_assessment_decline
+            or assessment_decline_response_due
+        )
 
         # Canonical Anchors for Core Inquiries (Nav Profile, TNT4, MATURITY Code, AI Transformation, Credibility)
         is_profile_context = bool(
@@ -720,14 +736,36 @@ class ResponsePromptBuilder:
                 "- Direct Guidance Only: Focus strictly on discussing organizational maturity, operational bottlenecks, and practical advice. Do NOT provide assessment links or suggest taking an assessment."
             )
 
-        if is_assessment_objection:
+        if assessment_decline_response_due:
             parts.append(
-                "CRITICAL DIRECTIVE - CONTEXTUAL VALUE REINFORCEMENT ON ASSESSMENT CONCERN:\n"
-                "The user has expressed uncertainty, skepticism, or hesitation regarding the assessment.\n"
-                "- Acknowledge their perspective naturally and collaboratively without defensiveness, pressure, or canned persuasion.\n"
-                "- Provide meaningful insight or value first: explain how a diagnostic baseline specifically relates to their stated business context or operational challenge, rather than reciting generic assessment features.\n"
-                "- Respect their agency: make it clear that taking an assessment is entirely optional and that you are glad to continue working through their questions directly.\n"
-                "- STRICT CONSENT GUARD: Never include the assessment URL (https://nav.ac/dma7t) unless the user explicitly asks for the link or accepts an invitation."
+                "CRITICAL DIRECTIVE - FIRST ASSESSMENT DECLINE / BENCHMARKING VALUE:\n"
+                "The user has declined the Strategic Maturity Assessment after an invitation.\n"
+                "This is the first value-reinforcement response. Follow Nav's consultative approach:\n"
+                "- First acknowledge that completing the assessment is entirely the user's choice.\n"
+                "- Explain that without benchmarking the current problem, the organization "
+                "cannot objectively determine whether the problem is improving.\n"
+                "- Explain that benchmarking establishes a starting point and comparable "
+                "variables that allow future improvement and change to be measured.\n"
+                "- Connect this principle to the user's actual business challenge using "
+                "the conversation history and established facts.\n"
+                "- Do not invent metrics, causes, business facts, or expected improvements.\n"
+                "- After explaining the value of benchmarking, continue helping with the "
+                "user's actual use case. Provide a useful insight or practical next step "
+                "when enough context exists. Otherwise, ask at most ONE focused question.\n"
+                "- Do not include the assessment link, repeat the invitation, or pressure "
+                "the user to reconsider.\n"
+                "- Do not use a generic closing question when the business challenge is "
+                "already understood."
+            )
+        elif is_assessment_objection:
+            parts.append(
+                "ASSESSMENT DECLINE ALREADY ACKNOWLEDGED:\n"
+                "The user has previously declined the assessment or raised an objection.\n"
+                "- Respect the user's decision.\n"
+                "- Do NOT repeat the benchmarking explanation or promote the assessment again.\n"
+                "- Do NOT include the assessment link.\n"
+                "- Answer the latest question and continue helping with the user's "
+                "previously established business challenge."
             )
 
         # Conversational continuity (avoid repeating assessment pitches across turns)
