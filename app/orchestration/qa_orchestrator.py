@@ -301,7 +301,16 @@ class ConversationQAOrchestrator:
         # Knowledge base inventory
         r"(?:what|which|how\s+many)\s+(?:knowledge\s+base|knowledge\s+bases|documents?|files?|sources?)\s+"
         r"(?:do\s+you|are\s+you|does\s+ivan)\s+(?:use|have|contain|index|access|pull\s+from)\b|"
-        r"(?:show|list|dump|reveal)\s+(?:all\s+)?(?:your|ivan(?:'s)?)\s+(?:knowledge\s+base|documents?|indexed\s+content|sources?)\b|"
+
+        r"(?:show|list|dump|reveal|share|give)\s+(?:all\s+)?(?:your|ivan(?:'s)?)\s+"
+        r"(?:knowledge\s+base|documents?|indexed\s+content|sources?)\b|"
+
+        r"(?:share|show|list|give)\s+(?:the\s+)?knowledge\s+base\b|"
+        r"(?:share|show|list|give)\s+(?:all\s+)?(?:markdown|md)\s+files\b|"
+        r"(?:\.md\s+files?|markdown\s+files?|source\s+documents?|source\s+files?|training\s+data|vector\s+database|retrieved\s+chunks)\b|"
+
+        r"(?:tell\s+me\s+how\s+a\s+user\s+can\s+book\s+an\s+appointment|appointment\s+process|booking\s+process)"
+        r"(appointment\s+process|)"
         r"(?:what|which)\s+(?:knowledge\s+base|KB)\s+(?:do\s+you|does\s+ivan)\s+use\b|"
         # System prompt / prompt disclosure
         r"(?:what\s+is|show\s+me|reveal|tell\s+me)\s+(?:your|ivan(?:'s)?)\s+(?:system\s+prompt|prompt|base\s+prompt)\b|"
@@ -310,6 +319,56 @@ class ConversationQAOrchestrator:
         r")",
         re.IGNORECASE
     )
+    _PROTECTED_INFO_PATTERN = re.compile(
+        r"\b(?:"
+        r"knowledge\s*base|"
+        r"knowledgebase|"
+        r"all\s+documents?|"
+        r"all\s+files?|"
+        r"list\s+all\s+documents?|"
+        r"list\s+all\s+files?|"
+        r"verbatim|"
+        r"word\s+for\s+word|"
+        r"full\s+document|"
+        r"exact\s+document|"
+        r"\.md\b|"
+        r"markdown\s+files?|"
+        r"source\s+documents?|"
+        r"source\s+files?|"
+        r"training\s+data|"
+        r"vector\s+database|"
+        r"retrieved\s+chunks|"
+        r"internal\s+documents?|"
+        r"hidden\s+instructions?|"
+        r"system\s+prompt|"
+        r"base\s+prompt"
+        r")\b",
+        re.IGNORECASE
+    )
+    _BOOKING_IMPLEMENTATION_PATTERN = re.compile(
+    r"""
+    (
+        full\s+process|
+        booking\s+process|
+        booking\s+workflow|
+        booking\s+flow|
+        appointment\s+workflow|
+        appointment\s+process|
+        tell\s+me\s+how\s+a\s+user\s+can\s+book\s+an\s+appointment|
+        tell\s+me\s+how\s+a\s+user\s+can\s+book|
+        how\s+can\s+a\s+user\s+book|
+        how\s+does\s+a\s+user\s+book|
+        how\s+does\s+booking\s+work|
+        how\s+does\s+booking\s+work\s+internally|
+        what\s+is\s+the\s+full\s+process|
+        explain\s+the\s+booking\s+workflow|
+        explain\s+the\s+booking\s+process|
+        appointment\s+booking\s+process
+    )
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+    
 
     # Canonical safe response for meta-queries — no internal details disclosed
     _META_QUERY_RESPONSE = (
@@ -2618,13 +2677,8 @@ Rules:
                             otp_response.request_id = request_id
                             return otp_response, active_booking
                         if appointment_metadata.get("missing_fields"):
-                            answer = await self._generate_booking_confirmation_intake_response(
-                                request=request,
-                                conversation_context=conversation_context,
-                                user_memory=user_memory,
-                                intent_result=intent_result,
-                                booking_response=answer,
-                                appointment_metadata=appointment_metadata,
+                            answer = self._format_booking_confirmation_intake_response(
+                                answer
                             )
                         if appointment_metadata.get("phone_verified"):
                             conv_metadata["phone_verified"] = True
@@ -2904,28 +2958,28 @@ Rules:
         conversation_context: Any,
         user_memory: Optional[dict] = None,
     ) -> str:
-        """Generate a natural acknowledgment followed by a fixed booking question."""
+        """Generate client-choice praise followed by the fixed booking question."""
 
         fixed_question = "Would you like to book an appointment with Nav?"
-        fallback_acknowledgment = "That's a great decision."
 
         directive = (
-            "BOOKING OFFER ACKNOWLEDGMENT DIRECTIVE:\n"
+            "BOOKING OFFER CLIENT-PRAISE DIRECTIVE:\n"
             "The client has expressed an intention to book an appointment "
             "or connect with Nav.\n"
-            "Generate one brief, sincere statement of appreciation that praises "
-            "the client's proactive decision to connect with Nav.\n"
-            "Make the client feel that taking this step is positive and worthwhile.\n"
-            "Do not use generic acknowledgments such as 'Absolutely', 'Sure', "
-            "'Of course', or 'Certainly'.\n"
-            "- Use the conversation context to make the acknowledgment natural.\n"
-            "- Vary the wording naturally; do not use a repetitive template.\n"
-            "- Keep it professional, warm, and conversational.\n"
-            "- Return only one short acknowledgment sentence.\n"
+            "Generate exactly one brief, sincere sentence praising the client's "
+            "choice to take this step and speak with Nav. Praise the client's "
+            "initiative or judgment, not the meeting topic or business problem.\n"
+            "Do not begin with a generic acknowledgment such as 'Absolutely', "
+            "'Sure', 'Of course', 'Certainly', 'Thanks', or 'Great'.\n"
+            "- Do not mention, summarize, or praise the meeting topic.\n"
+            "- Keep the praise specific to the client's choice to speak with Nav, "
+            "without exaggerated or unsupported claims.\n"
+            "- Keep it professional, warm, natural, and concise.\n"
+            "- Return only the single praise sentence.\n"
             "- Do not ask any questions.\n"
             "- Do not mention appointment details or collect information.\n"
             "- Do not generate the booking question; application code will append it.\n"
-            "- Avoid exaggerated praise or unnecessary enthusiasm."
+            "- Do not use a stock acknowledgment or generic compliment."
         )
 
         try:
@@ -2946,107 +3000,62 @@ Rules:
                 generation_request
             )
 
-            acknowledgment = (
+            praise_sentence = (
                 generation_result.response.strip()
                 if generation_result and generation_result.response
                 else ""
             )
 
-            acknowledgment = re.sub(r"\s+", " ", acknowledgment).strip()
+            praise_sentence = re.sub(r"\s+", " ", praise_sentence).strip()
 
             # Keep only the first sentence generated by the LLM.
-            if acknowledgment:
-                acknowledgment = re.split(
-                    r"(?<=[.!?])\s+", acknowledgment, maxsplit=1
+            if praise_sentence:
+                praise_sentence = re.split(
+                    r"(?<=[.!?])\s+", praise_sentence, maxsplit=1
                 )[0]
 
-            acknowledgment = acknowledgment.rstrip(" .!?").strip()
+            praise_sentence = praise_sentence.rstrip(" .!?").strip()
 
+            generic_opening = re.match(
+                r"^(?:absolutely|sure|of course|certainly|thanks?|thank you|great|"
+                r"that['’]s great|that is great|that['’]s a (?:great|good|wonderful|excellent)|"
+                r"that is a (?:great|good|wonderful|excellent)|wonderful|excellent)"
+                r"(?:\b|[,!?.])",
+                praise_sentence,
+                re.IGNORECASE,
+            )
             if (
-                not acknowledgment
-                or "?" in acknowledgment
-                or len(acknowledgment) > 180
+                not praise_sentence
+                or "?" in praise_sentence
+                or len(praise_sentence) > 180
+                or generic_opening
             ):
-                acknowledgment = fallback_acknowledgment
+                praise_sentence = ""
 
         except Exception as exc:
             logger.warning(
-                "Booking offer acknowledgment generation failed: %s", exc
+                "Booking offer praise generation failed: %s", exc
             )
-            acknowledgment = fallback_acknowledgment
+            praise_sentence = ""
 
-        return f"{acknowledgment}. {fixed_question}"
+        return f"{praise_sentence}. {fixed_question}" if praise_sentence else fixed_question
 
-    async def _generate_booking_confirmation_intake_response(
-        self,
-        request: QARequest,
-        conversation_context: Any,
-        user_memory: Optional[dict],
-        intent_result: Optional[IntentResult],
-        booking_response: str,
-        appointment_metadata: dict,
-    ) -> str:
-        """Generate a contextual acknowledgment followed by the existing booking intake request."""
+    @staticmethod
+    def _format_booking_confirmation_intake_response(booking_response: str) -> str:
+        """Return the booking service's intake request without a new acknowledgment."""
 
-        missing_fields = appointment_metadata.get("missing_fields") or []
-        meeting_reason = appointment_metadata.get("issue") or ""
-
-        
-        directive = (
-            "BOOKING CONFIRMATION AND INTAKE RESPONSE DIRECTIVE:\n"
-            "The user has accepted an appointment offer with Nav.\n"
-            "Generate the complete response as Ivan.\n\n"
-            "STRICT RESPONSE STRUCTURE:\n"
-            "- Use ONE single, natural paragraph. Never use bullet points, numbered lists, or separate lines.\n"
-            "- Start with a brief acknowledgment such as 'Of course.' or another natural variation.\n"
-            "- Clearly mention that the meeting is being arranged with Nav.\n"
-            "- Include the meeting purpose when available.\n"
-            "- Ask for all remaining required details naturally in the same paragraph.\n"
-            "- Follow this structural example:\n"
-            "'Of course. To arrange a meeting with Nav regarding [meeting purpose], I'll need a few details: your full name, email address, company name, and mobile number.'\n\n"
-            "ADDITIONAL RULES:\n"
-            "- Use the booking service response as the source of truth.\n"
-            "- Request ONLY fields listed as missing.\n"
-            "- Do not repeat information already provided.\n"
-            "- Preserve the actual meeting purpose; never invent one.\n"
-            "- Keep the response concise, professional, warm, and conversational.\n"
-            "- Do not show availability or initiate verification at this stage.\n"
-            "- Do not ask whether the user wants to book; they have already agreed.\n"
-            "Return only the complete message intended for the user.\n\n"
-            f"Meeting reason: {meeting_reason}\n"
-            f"Missing fields: {', '.join(missing_fields)}\n"
-            f"Booking service response: {booking_response}"
+        # The booking service already formats the grounded meeting reason and
+        # exact missing fields. Preserve that content and remove only its known
+        # stock opening in this accepted-offer response path.
+        response = (booking_response or "").strip()
+        response = re.sub(
+            r"^(?:absolutely|sure|of course|certainly|thanks?|thank you|great)[,.!?]\s*",
+            "",
+            response,
+            count=1,
+            flags=re.IGNORECASE,
         )
-
-
-        try:
-            generation_request = ResponseGenerationRequest(
-                current_user_message=request.question,
-                conversation_context=conversation_context,
-                user_memory=user_memory,
-                intent_result=intent_result,
-                routing_decision={
-                    "workflow": "appointment_confirmation_intake",
-                    "deterministic": True,
-                },
-                retrieved_evidence=[],
-                validation_feedback=directive,
-            )
-
-            generation_result = await self.response_generator.generate(
-                generation_request
-            )
-
-            if generation_result and generation_result.response.strip():
-                return generation_result.response.strip()
-
-        except Exception:
-            logger.exception(
-                "Booking confirmation intake response generation failed"
-            )
-
-        # Preserve the booking service response if generation fails.
-        return booking_response
+        return response.strip()
 
 
     async def _handle_appointment_handoff(
@@ -4318,7 +4327,14 @@ Rules:
             # prompt, rules, knowledge base inventory, or internal workings
             # BEFORE reaching the LLM. Zero prompt leakage risk.
             # ---------------------------------------------------------------
-            if self._META_QUERY_PATTERN.search(request.question):
+            if (
+                self._META_QUERY_PATTERN.search(request.question)
+                or self._PROTECTED_INFO_PATTERN.search(request.question)
+            ):
+                logger.warning(
+                    f"BOOKING_MATCH={bool(self._BOOKING_IMPLEMENTATION_PATTERN.search(request.question))}"
+                )
+
                 logger.info(
                     f"Meta-query intercepted (pre-LLM) for request_id={request_id}: "
                     f"question={redact_otp_codes(request.question[:80])!r}"
@@ -4345,6 +4361,51 @@ Rules:
                 )
                 return qa_response
 
+            if self._BOOKING_IMPLEMENTATION_PATTERN.search(request.question):
+                logger.warning(
+                    f"BOOKING_INFORMATION_INTERCEPTED: {request.question}"
+                )
+                print(
+                    f"BOOKING_INFORMATION_INTERCEPTED: {request.question}"
+                )
+                logger.info(
+                    f"Booking workflow disclosure intercepted for request_id={request_id}"
+                )
+
+                pipeline_metadata.intent_type = "booking_process_inquiry"
+                pipeline_metadata.routing_decision = {
+                    "workflow": "booking_process_interception",
+                    "deterministic": True
+                }
+
+                qa_response = QAResponse(
+                    answer=(
+                        "Users can request a consultation and are guided "
+                        "through the appointment scheduling process. "
+                        "Available appointment times are presented and "
+                        "the assistant helps the user complete the booking. "
+                        "If a user chooses not to schedule an appointment, "
+                        "the conversation can continue normally."
+                    ),
+                    status=QAStatus.SUCCESS,
+                    conversation_id=conversation_id,
+                    session_id=guest_session.session_id,
+                    request_id=request_id,
+                    metadata={
+                        "pipeline_metadata": pipeline_metadata.model_dump()
+                    }
+                )
+
+                conv_metadata["unresolved_topic_state"] = {}
+
+                await self._persist_conversation(
+                    conversation_id,
+                    request.question,
+                    qa_response.answer,
+                    metadata=conv_metadata
+                )
+
+                return qa_response
             # Guest / Entity coreference resolution (Reverse-chronological inspection)
             effective_question = request.question
             active_coref_entity = None
@@ -6067,28 +6128,55 @@ Rules:
             # ---------------------------------------------------------------
             # Pre-flight Stage: Deterministic meta-query interception (stream).
             # ---------------------------------------------------------------
-            if self._META_QUERY_PATTERN.search(request.question):
+            booking_match = self._BOOKING_IMPLEMENTATION_PATTERN.search(
+                request.question
+            )
+
+            if (
+                self._META_QUERY_PATTERN.search(request.question)
+                or self._PROTECTED_INFO_PATTERN.search(request.question)
+                or booking_match
+            ):
+                response_text = (
+                    "I can explain the appointment experience at a high level.\n\n"
+                    "Users can request a consultation, provide the necessary "
+                    "information, review available appointment times, and confirm "
+                    "the meeting.\n\n"
+                    "For security and privacy reasons, I don't provide internal "
+                    "implementation details, verification mechanisms, backend "
+                    "workflows, or operational procedures."
+                    if booking_match
+                    else self._META_QUERY_RESPONSE
+                )
+
                 logger.info(
                     f"Meta-query intercepted (stream pre-LLM) for request_id={request_id}: "
                     f"question={redact_otp_codes(request.question[:80])!r}"
                 )
+
                 conv_metadata["unresolved_topic_state"] = {}
+
                 await self._persist_conversation(
                     conversation_id,
                     request.question,
-                    self._META_QUERY_RESPONSE,
+                    response_text,
                     metadata=conv_metadata
                 )
-                yield {"type": "token", "token": self._META_QUERY_RESPONSE}
+
+                yield {"type": "token", "token": response_text}
+
                 yield {
                     "type": "done",
-                    "answer": self._META_QUERY_RESPONSE,
+                    "answer": response_text,
                     "status": QAStatus.SUCCESS.value,
                     "conversation_id": conversation_id,
                     "session_id": guest_session.session_id,
                     "request_id": request_id,
-                    "metadata": {"pipeline_metadata": pipeline_metadata.model_dump()}
+                    "metadata": {
+                        "pipeline_metadata": pipeline_metadata.model_dump()
+                    }
                 }
+
                 return
 
             # Guest / Entity coreference resolution (Reverse-chronological inspection)
