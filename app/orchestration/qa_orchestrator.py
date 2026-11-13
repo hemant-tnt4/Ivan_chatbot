@@ -867,13 +867,18 @@ Rules:
         )
         raw_problem = str(conv_metadata.get("original_problem_statement") or "")
         multi_turn = int(conv_metadata.get("problem_turn_counter") or 0) >= 2
+        has_rolling_summary = bool(
+            self._get_rolling_summary_text(conversation_context)
+        )
         # multi_turn is now standalone: if 2+ problem turns occurred, always attempt
         # LLM summarization regardless of whether prior/raw_problem are populated.
+        # has_rolling_summary allows the rolling summary to recover a problem when deterministic extraction finds nothing.
         # The summarizer has its own safe exits (timeout, no_user_messages, no_problem).
         needs_summary = bool(
             len(raw_problem) > _MEETING_REASON_MAX_CHARS
             or len(prior or "") > _MEETING_REASON_MAX_CHARS
             or multi_turn
+            or (has_rolling_summary and not prior)
             or (not prior and getattr(settings, "APPOINTMENT_TOPIC_LLM_FALLBACK", False))
         )
         if needs_summary:
