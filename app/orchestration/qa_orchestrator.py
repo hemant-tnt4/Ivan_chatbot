@@ -429,7 +429,11 @@ class ConversationQAOrchestrator:
         r"inconsistent.*(?:customer\s+experience|cx)|cx\s+(?:is\s+)?inconsistent|"
         r"(?:invest(?:ed|ing)?\s+in\s+technology|technology\s+investments?|struggle\s+to\s+turn).*(?:not seeing|expected|results|outcomes|yield)|ai.*no.*yield|ai\s+yield\s+crisis|"
         r"doing most things manually|processes? cannot keep up|digital transformation.*(?:going wrong|stalled)|"
-        r"leadership\s+is\s+pushing.*middle\s+managers?|alignment\s+gap|misalignment|team\s+friction|causing\s+friction|friction\s+and\s+misalignment"
+        r"leadership\s+is\s+pushing.*middle\s+managers?|alignment\s+gap|misalignment|team\s+friction|causing\s+friction|friction\s+and\s+misalignment|"
+        # Constructive business implementation, execution & capability building
+        r"(?:how\s+to\s+(?:begin|start)\s+)?implementing\s+(?:good\s+|better\s+|effective\s+|awesome\s+)?(?:cx|customer\s+experience|ai\s+strategy|data\s+governance)|"
+        r"(?:how\s+to\s+)?(?:build|improve|enhance|execute)\s+(?:an?\s+)?(?:awesome\s+|good\s+|effective\s+)?(?:cx|customer\s+experience|data\s+maturity|ai\s+governance|operational\s+framework)|"
+        r"implementing\s+(?:good\s+|better\s+|effective\s+|awesome\s+)?(?:cx|customer\s+experience)"
         r")\b",
         re.IGNORECASE,
     )
@@ -1465,7 +1469,7 @@ Rules:
         r"^\s*(?:"
         r"(?:can|could|may|shall|should)\s+(?:i|we)\s+(?:start|begin|resume|proceed|continue)(?:\s+now)?(?:\s+please)?|"
         r"(?:let's|lets)\s+(?:start|begin|proceed|resume|continue)(?:\s+now)?(?:\s+please)?|"
-        r"(?:how|where)\s+(?:do|can)\s+(?:i|we)\s+(?:start|begin)|"
+        r"(?:how|where)\s+(?:to\s+|(?:do|can|should)\s+(?:i|we)\s+)(?:start|begin)|"
         r"can\s+(?:i|we)\s+(?:start|begin|proceed|resume|continue)|"
         r"should\s+(?:i|we)\s+(?:start|begin|proceed|resume|continue)|"
         r"(?:start|begin|resume|proceed|continue)\s+now|"
@@ -1495,6 +1499,7 @@ Rules:
         cls,
         conversation_context: Optional[Any],
         conv_metadata: Optional[Dict[str, Any]] = None,
+        prior_assistant_text: Optional[str] = None,
     ) -> Optional[str]:
         """Detect the candidate activity from recent conversation context.
 
@@ -1503,6 +1508,24 @@ Rules:
         - 'manufacturing': manufacturing stoppage / restarting production
         - None: no clear context (general)
         """
+        if prior_assistant_text:
+            text_lower = prior_assistant_text.lower()
+            if (
+                "nav.ac/dma7t" in text_lower
+                or "strategic maturity assessment" in text_lower
+                or re.search(r"\b(?:smaf|dma7t)\b", text_lower)
+                or re.search(r"\b(?:evaluat(?:e|ing|ion)|assess(?:ing|ment)?)\s+(?:our|the|a|company|business)?\s*(?:maturity|readiness|framework)\b", text_lower)
+                or re.search(r"\bcompany(?:'s)?\s+maturity\b", text_lower)
+            ):
+                return "assessment"
+            if (
+                re.search(r"\b(?:stopped\s+production|production\s+(?:had\s+to\s+stop|had\s+stopped|has\s+stopped|stopped)|halt(?:s|ed|ing)?\s+production|restart(?:ing)?\s+production)\b", text_lower)
+                or re.search(r"\b(?:manufacturing|factory|plant)\b.*?\b(?:stops?|stopped|stoppage|halts?|halted|halting|down|breakdowns?)\b", text_lower)
+                or re.search(r"\b(?:stops?|stopped|stoppage|halts?|halted|halting|down|breakdowns?)\b.*?\b(?:manufacturing|production)\b", text_lower)
+                or "stopped production" in text_lower
+            ):
+                return "manufacturing"
+
         if not conversation_context or not getattr(conversation_context, "recent_messages", None):
             return None
 
@@ -1523,10 +1546,10 @@ Rules:
                 return "assessment"
 
             if (
-                re.search(r"\b(?:stopped\s+production|production\s+(?:had\s+to\s+stop|had\s+stopped|has\s+stopped|stopped)|halt(?:ed)?\s+production|restart(?:ing)?\s+production)\b", text_lower)
-                or re.search(r"\b(?:manufacturing|factory|plant)\b.*?\b(?:stop|halt|down|breakdown|stoppage|stopped)\b", text_lower)
-                or re.search(r"\b(?:stop|halt|down|breakdown|stoppage|stopped)\b.*?\b(?:manufacturing|production)\b", text_lower)
-                or re.search(r"\b(?:manufacturing|production)\b.*?\b(?:stop|halt|down|breakdown|stoppage|stopped)\b", text_lower)
+                re.search(r"\b(?:stopped\s+production|production\s+(?:had\s+to\s+stop|had\s+stopped|has\s+stopped|stopped)|halt(?:s|ed|ing)?\s+production|restart(?:ing)?\s+production)\b", text_lower)
+                or re.search(r"\b(?:manufacturing|factory|plant)\b.*?\b(?:stops?|stopped|stoppage|halts?|halted|halting|down|breakdowns?)\b", text_lower)
+                or re.search(r"\b(?:stops?|stopped|stoppage|halts?|halted|halting|down|breakdowns?)\b.*?\b(?:manufacturing|production)\b", text_lower)
+                or re.search(r"\b(?:manufacturing|production)\b.*?\b(?:stops?|stopped|stoppage|halts?|halted|halting|down|breakdowns?)\b", text_lower)
                 or "stopped production" in text_lower
             ):
                 return "manufacturing"
@@ -2910,9 +2933,32 @@ Rules:
 
         # Ambiguous Process Resumption Interception (Clarification Gate)
         if self._is_ambiguous_process_resumption(request.question):
+            last_asst = self._get_last_assistant_message(conversation_context) or ""
             candidate_activity = self._detect_recent_context_activity(
-                conversation_context, conv_metadata
+                conversation_context, conv_metadata, prior_assistant_text=last_asst
             )
+            # If candidate activity is not assessment or manufacturing, check if prior assistant
+            # message established a concrete topic/steps. If so, bypass generic clarification
+            # fallback for elliptical start follow-ups ("how to begin", "how do I start").
+            if not candidate_activity:
+                is_elliptical_start = bool(re.search(
+                    r"\b(?:how|where)\s+(?:do|can|to|should)\s+(?:i|we)?\s*(?:start|begin)\b|\bhow\s+to\s+(?:start|begin)\b",
+                    request.question,
+                    re.IGNORECASE
+                ))
+                is_clarification_prompt = bool(re.match(
+                    r"^\s*(?:sure[\.,]\s*what would you like to start|what would you like to start|are you referring to|could you clarify|are you asking whether)",
+                    last_asst.strip(),
+                    re.IGNORECASE
+                ))
+                has_concrete_context = bool(
+                    last_asst
+                    and len(last_asst.split()) > 10
+                    and not is_clarification_prompt
+                )
+                if is_elliptical_start and has_concrete_context:
+                    return None
+
             clarification_text, workflow_name = self._generate_process_clarification_response(
                 candidate_activity
             )
@@ -4649,6 +4695,42 @@ Rules:
                 else:
                     external_state = ExternalState(booking=booking_state)
 
+            # Source/link follow-up: if the user asks for the link/article from last turn,
+            # skip retrieval entirely and return the persisted sources directly.
+            if self._is_source_followup_query(request.question):
+                _saved_sources = conv_metadata.get("last_retrieved_sources") or []
+                if _saved_sources:
+                    _source_lines = [
+                        f"- [{_s['title']}]({_s['url']})"
+                        for _s in _saved_sources
+                        if _s.get("title") and _s.get("url")
+                    ]
+                    if _source_lines:
+                        _source_reply = (
+                            "Here are the sources from our last discussion:\n\n"
+                            + "\n".join(_source_lines)
+                        )
+                        pipeline_metadata.intent_type = IntentType.CONVERSATIONAL.value
+                        pipeline_metadata.routing_decision = {
+                            "workflow": "source_followup",
+                            "deterministic": True,
+                        }
+                        _src_qa_response = QAResponse(
+                            answer=_source_reply,
+                            status=QAStatus.SUCCESS,
+                            conversation_id=conversation_id,
+                            session_id=guest_session.session_id,
+                            request_id=request_id,
+                            metadata={"pipeline_metadata": pipeline_metadata.model_dump()},
+                        )
+                        await self._persist_conversation(
+                            conversation_id,
+                            request.question,
+                            _source_reply,
+                            metadata=conv_metadata,
+                        )
+                        return _src_qa_response
+
             # Stage 4: Retrieval
             logger.info(f"Stage: Retrieval for request_id={request_id}")
             is_evidence_objection = bool(is_objection and re.search(r"\b(?:what\s+evidence|where(?:'s|\s+is)\s+(?:your|the)\s+evidence|prove\s+it)\b", request.question, re.IGNORECASE))
@@ -5335,7 +5417,7 @@ Rules:
             conv_metadata = dict(conversation_context.metadata or {})
             unresolved_state = dict(conv_metadata.get("unresolved_topic_state") or {})
 
-            is_vague = self._is_vague_or_ambiguous(request.question, intent_result)
+            is_vague = self._is_vague_or_ambiguous(request.question, intent_result, conversation_context)
             is_kb_meta = bool(re.search(
                 r"\b(?:system prompt|internal instructions|inside your knowledge base|show me (?:all )?your documents|dump your (?:indexed )?content|all your documents)\b",
                 request.question,
@@ -5394,6 +5476,16 @@ Rules:
             conv_metadata["unresolved_topic_state"] = unresolved_state
             conversation_context.metadata = conv_metadata
 
+            assessment_link_allowed = bool(
+                not has_assessment_objection
+                and not is_objection
+                and (
+                    is_general_access_query
+                    or assessment_consent
+                    or explicit_assessment_request
+                )
+            )
+
             # Stage 8: Build and persist the exact answer returned to the user.
             qa_response = self._build_qa_response(
                 generation_result.response,
@@ -5406,7 +5498,8 @@ Rules:
                 question=request.question,
                 is_objection=is_objection,
                 conversation_context=conversation_context,
-                evidence=assembled_context.retrieved_evidence if assembled_context else None
+                evidence=assembled_context.retrieved_evidence if assembled_context else None,
+                assessment_link_allowed=assessment_link_allowed,
             )
             assessment_topic = str(
                 (conv_metadata.get("semantic_engagement") or {}).get("active_topic")
@@ -5468,6 +5561,21 @@ Rules:
                     "missing_fields": missing_fields
                 }
             conv_metadata.pop("assessment_decline_response_due", None)
+
+            # Persist retrieval provenance so source/link follow-ups can reference it next turn.
+            _raw_evidence = getattr(retrieval_result, "evidence", None) or []
+            _persisted_sources = []
+            _seen_urls: set = set()
+            for _ev in _raw_evidence:
+                _title, _url = self._extract_evidence_title_and_url(_ev)
+                if _title and _url and _url not in _seen_urls:
+                    _seen_urls.add(_url)
+                    _persisted_sources.append({"title": _title, "url": _url})
+                if len(_persisted_sources) >= 5:
+                    break
+            if _persisted_sources:
+                conv_metadata["last_retrieved_sources"] = _persisted_sources
+
             await self._persist_conversation(
                 conversation_id,
                 request.question,
@@ -6400,6 +6508,44 @@ Rules:
                 else:
                     external_state = ExternalState(booking=booking_state)
 
+            # Source/link follow-up: if the user asks for the link/article from last turn,
+            # skip retrieval entirely and return the persisted sources directly (streaming path).
+            if self._is_source_followup_query(request.question):
+                _saved_sources = conv_metadata.get("last_retrieved_sources") or []
+                if _saved_sources:
+                    _source_lines = [
+                        f"- [{_s['title']}]({_s['url']})"
+                        for _s in _saved_sources
+                        if _s.get("title") and _s.get("url")
+                    ]
+                    if _source_lines:
+                        _source_reply = (
+                            "Here are the sources from our last discussion:\n\n"
+                            + "\n".join(_source_lines)
+                        )
+                        pipeline_metadata.intent_type = IntentType.CONVERSATIONAL.value
+                        pipeline_metadata.routing_decision = {
+                            "workflow": "source_followup",
+                            "deterministic": True,
+                        }
+                        await self._persist_conversation(
+                            conversation_id,
+                            request.question,
+                            _source_reply,
+                            metadata=conv_metadata,
+                        )
+                        yield {"type": "token", "token": _source_reply}
+                        yield {
+                            "type": "done",
+                            "answer": _source_reply,
+                            "status": QAStatus.SUCCESS.value,
+                            "conversation_id": conversation_id,
+                            "session_id": guest_session.session_id,
+                            "request_id": request_id,
+                            "metadata": {"pipeline_metadata": pipeline_metadata.model_dump()},
+                        }
+                        return
+
             # Stage 4: Retrieval
             logger.info(f"Stage: Retrieval for streaming request_id={request_id}")
             is_evidence_objection = bool(is_objection and re.search(r"\b(?:what\s+evidence|where(?:'s|\s+is)\s+(?:your|the)\s+evidence|prove\s+it)\b", request.question, re.IGNORECASE))
@@ -6954,6 +7100,21 @@ Rules:
                     has_assessment_objection=has_assessment_objection
                 )
             conv_metadata.pop("assessment_decline_response_due", None)
+
+            # Persist retrieval provenance so source/link follow-ups can reference it next turn.
+            _raw_evidence = getattr(retrieval_result, "evidence", None) or []
+            _persisted_sources = []
+            _seen_urls: set = set()
+            for _ev in _raw_evidence:
+                _title, _url = self._extract_evidence_title_and_url(_ev)
+                if _title and _url and _url not in _seen_urls:
+                    _seen_urls.add(_url)
+                    _persisted_sources.append({"title": _title, "url": _url})
+                if len(_persisted_sources) >= 5:
+                    break
+            if _persisted_sources:
+                conv_metadata["last_retrieved_sources"] = _persisted_sources
+
             await self._persist_conversation(
                 conversation_id,
                 request.question,
@@ -7049,11 +7210,13 @@ Rules:
         # Ensures that even if the user's specific answer misses the regex,
         # the established problem context forces the offer to drop.
         _turn_count = len(conversation_context.recent_messages) if conversation_context and getattr(conversation_context, "recent_messages", None) else 0
-        if _turn_count >= 2 and conv_metadata.get("original_problem_statement"):
+        if _turn_count >= 2 and (conv_metadata.get("original_problem_statement") or conv_metadata.get("last_discussed_topic") or is_org_business_problem):
             if "semantic_engagement" not in conv_metadata:
                 conv_metadata["semantic_engagement"] = {}
             conv_metadata["semantic_engagement"]["readiness"] = True
             assessment_eligible = True
+            if not conv_metadata.get("original_problem_statement"):
+                conv_metadata["original_problem_statement"] = conv_metadata.get("last_discussed_topic") or question.strip()[:500]
         # ---------------------------------------------------
         assessment_decision = await AssessmentEngagementTracker.resolve_offer(
             conv_metadata,
@@ -7812,11 +7975,10 @@ Rules:
             # Demonstrative pronoun and follow-up coreference resolution ("that", "this", "it")
             is_demonstrative_followup = bool(re.search(
                 r"\b(?:"
+                r"what(?:'s|s|\s+is|\s+about)?\s+(?:that|this|it)|"
+                r"(?:tell\s+me|explain|elaborate|clarify|expand)\s+(?:more\s+)?(?:about\s+)?(?:that|this|it)|"
                 r"(?:about|on|regarding|for|with)\s+(?:that|this)|"
                 r"(?:knowledge|information|details)\s+about\s+(?:that|this)|"
-                r"(?:explain|elaborate|clarify|expand\s+on)\s+(?:that|this|it)|"
-                r"tell\s+me\s+more\s+(?:about\s+)?(?:that|this|it)|"
-                r"what\s+(?:about|did\s+we\s+discuss\s+about)\s+(?:that|this)|"
                 r"how\s+does\s+(?:that|this|it)\s+work|"
                 r"is\s+(?:that|this)\s+(?:true|verified|documented|covered)|"
                 r"can\s+you\s+(?:explain|elaborate\s+on|tell\s+me\s+more\s+about)\s+(?:that|this|it)|"
@@ -7825,7 +7987,7 @@ Rules:
                 r")\b",
                 effective_query,
                 re.IGNORECASE
-            )) or bool(re.match(r"^\s*(?:what\s+about\s+)?(?:that|this|it)\??\s*$", effective_query, re.IGNORECASE))
+            )) or bool(re.match(r"^\s*(?:what\s+about\s+|what(?:'s|s|\s+is)\s+)?(?:that|this|it)\??\s*$", effective_query, re.IGNORECASE))
 
             if is_demonstrative_followup:
                 antecedent = self._extract_recent_antecedent(conversation_context.recent_messages)
@@ -8163,7 +8325,7 @@ Rules:
         )
         return self.validation_orchestrator.validate(validation_request)
 
-    def _is_vague_or_ambiguous(self, question: str, intent_result) -> bool:
+    def _is_vague_or_ambiguous(self, question: str, intent_result, conversation_context=None) -> bool:
         """Check if a question is genuinely ambiguous or vague needing clarification."""
         if intent_result and (
             intent_result.metadata.get("off_topic")
@@ -8197,8 +8359,84 @@ Rules:
             return True
         if intent_result and intent_result.intent_type == IntentType.UNKNOWN:
             if len(q.split()) <= 4 and not re.search(r"\b(?:hi|hello|hey|who is|what is|when was|how much|book|schedule)\b", q):
+                # Bug 3 fix: if the previous assistant turn established a concrete topic, do NOT
+                # classify this as vague — let RAG answer it in that context.
+                if conversation_context is not None:
+                    _last_asst = self._get_last_assistant_message(conversation_context) or ""
+                    _is_clarification_itself = bool(re.match(
+                        r"^\s*(?:sure[\.,]\s*what would you like to start|what would you like to start|are you referring to|could you clarify|"
+                        r"are you asking whether)",
+                        _last_asst,
+                        re.IGNORECASE,
+                    ))
+                    if _last_asst and not _is_clarification_itself and len(_last_asst.split()) > 10:
+                        return False
                 return True
         return False
+
+    @staticmethod
+    def _extract_evidence_title_and_url(ev: Any) -> Tuple[Optional[str], Optional[str]]:
+        """Extract canonical/article URL and title from retrieved evidence."""
+        meta = getattr(ev, "metadata", {}) or {}
+        # 1. URL extraction
+        url = (
+            meta.get("canonical_url")
+            or meta.get("watch_url")
+            or meta.get("source_url")
+            or meta.get("url")
+            or ""
+        ).strip()
+        content = str(getattr(ev, "content", "") or getattr(ev, "text", "") or "")
+        if not url and content:
+            m_src = re.search(r"Source URL:\s*(https?://\S+)", content, re.IGNORECASE)
+            if m_src:
+                url = m_src.group(1).strip()
+            else:
+                m_watch = re.search(r"https?://(?:www\.)?youtube\.com/watch\?v=[a-zA-Z0-9_-]+", content, re.IGNORECASE)
+                if m_watch:
+                    url = m_watch.group(0).strip()
+
+        # 2. Title extraction
+        title = (
+            meta.get("title")
+            or meta.get("source_title")
+            or meta.get("episode_title")
+            or ""
+        ).strip()
+        if not title and content:
+            m_entry = re.search(r"###\s*(?:Website\s+Entry\s*\d+:\s*)?([^\n]+)", content, re.IGNORECASE)
+            if m_entry:
+                title = m_entry.group(1).strip()
+            elif heading := getattr(ev, "heading_path", ""):
+                m_hd = re.search(r"source_title:\s*([^r\n]+?)(?:retrieval_status|$)", heading, re.IGNORECASE)
+                if m_hd:
+                    title = m_hd.group(1).strip()
+                else:
+                    parts = [p.strip() for p in heading.split(">") if p.strip()]
+                    if parts:
+                        title = parts[-1]
+            if not title:
+                doc_name = getattr(ev, "document_name", "") or ""
+                if doc_name and not doc_name.endswith(".md"):
+                    title = doc_name
+
+        return (title or None, url or None)
+
+    @staticmethod
+    def _is_source_followup_query(question: str) -> bool:
+        """Detect source/link follow-up queries like 'send the link', 'link of that article'."""
+        return bool(re.search(
+            r"\b(?:"
+            r"link(?:\s+(?:of|to|for))?(?:\s+(?:that|the|this))?(?:\s+(?:article|artricle|post|episode|video|blog|column|webinar|page))?|"
+            r"send(?:\s+me)?(?:\s+the)?\s+link|"
+            r"what(?:'s|s|\s+is|\s+was)(?:\s+the)?\s+(?:url|link|source)|"
+            r"which\s+(?:article|artricle|post|episode|video|link)|"
+            r"where\s+(?:can\s+i\s+find|is)\s+(?:that|the)\s+(?:article|artricle|post|episode|link)|"
+            r"what(?:'s|s|\s+is|\s+was)\s+the\s+(?:article|artricle|source|url|post)\s+(?:about|on|for|from)"
+            r")\b",
+            question,
+            re.IGNORECASE,
+        ))
 
     @staticmethod
     def _is_off_topic_query(question: str) -> bool:
@@ -8282,7 +8520,8 @@ Rules:
         question: str = "",
         is_objection: bool = False,
         conversation_context=None,
-        evidence: Optional[List[Any]] = None
+        evidence: Optional[List[Any]] = None,
+        assessment_link_allowed: bool = False,
     ) -> QAResponse:
         """Build the final QA response based on validation result."""
         if validation_result.status == ValidationStatus.PASS:
@@ -8396,7 +8635,7 @@ Rules:
             final_answer,
             evidence=evidence,
             question=question,
-            assessment_link_allowed=bool(
+            assessment_link_allowed=assessment_link_allowed or bool(
                 ((getattr(conversation_context, "metadata", {}) or {}).get("assessment_engagement", {}) or {}).get("status") == "accepted"
             ),
         )
@@ -8994,11 +9233,25 @@ Rules:
             )
         )
 
+        # 0. Priority: if the assistant message ends with an assessment/engagement offer,
+        # demonstrative follow-ups ("what's that?", "tell me about that") refer to that offer.
+        if last_assistant_msg:
+            _ASSESSMENT_TAIL = re.compile(
+                r"(?:strategic\s+maturity\s+assessment|SMAF\b).{0,200}$",
+                re.IGNORECASE | re.DOTALL,
+            )
+            _TAIL_TEXT = last_assistant_msg[-500:]
+            # Check whether the offer is in the closing sentence(s) of the assistant reply
+            _CLOSING_SENTENCES = re.split(r"(?<=[.!?])\s+", _TAIL_TEXT)
+            _LAST_TWO = " ".join(_CLOSING_SENTENCES[-2:]) if len(_CLOSING_SENTENCES) >= 2 else _TAIL_TEXT
+            if _ASSESSMENT_TAIL.search(_LAST_TWO):
+                return "Strategic Maturity Assessment"
+
         # 1. If the assistant responded with specific named entities/frameworks to a question,
         # prioritize that entity since the user is following up on the assistant's answer
         if is_user_question and last_assistant_msg:
             named_matches = re.findall(
-                r"\b(SMAF(?:\s+5x5)?|MATURITY\s+Code™?|Gary\s+Lyng|The\s+Nav\s+Thethi\s+Show|Beyond\s+Transformation\s+Theater|From\s+Yield\s+Crisis|Marketing\s+in\s+Metamorphosis|knowledge\s+base|executive\s+advisory|governance\s+framework)\b",
+                r"\b(Strategic\s+Maturity\s+Assessment|SMAF(?:\s+5x5)?|MATURITY\s+Code™?|Gary\s+Lyng|The\s+Nav\s+Thethi\s+Show|Beyond\s+Transformation\s+Theater|From\s+Yield\s+Crisis|Marketing\s+in\s+Metamorphosis|knowledge\s+base|executive\s+advisory|governance\s+framework)\b",
                 last_assistant_msg,
                 re.IGNORECASE
             )
@@ -9020,7 +9273,7 @@ Rules:
         # 3. Check the assistant response for named entities or domains if not yet resolved
         if last_assistant_msg:
             named_matches = re.findall(
-                r"\b(SMAF(?:\s+5x5)?|MATURITY\s+Code™?|Gary\s+Lyng|The\s+Nav\s+Thethi\s+Show|Beyond\s+Transformation\s+Theater|From\s+Yield\s+Crisis|Marketing\s+in\s+Metamorphosis|knowledge\s+base|executive\s+advisory|governance\s+framework)\b",
+                r"\b(Strategic\s+Maturity\s+Assessment|SMAF(?:\s+5x5)?|MATURITY\s+Code™?|Gary\s+Lyng|The\s+Nav\s+Thethi\s+Show|Beyond\s+Transformation\s+Theater|From\s+Yield\s+Crisis|Marketing\s+in\s+Metamorphosis|knowledge\s+base|executive\s+advisory|governance\s+framework)\b",
                 last_assistant_msg,
                 re.IGNORECASE
             )

@@ -293,7 +293,7 @@ class ResponsePromptBuilder:
             )
         return LLMMessage(
             role=MessageRole.SYSTEM,
-            content=content
+            content=content,
         )
 
     def _build_user_message(self, request: ResponseGenerationRequest) -> LLMMessage:
@@ -323,21 +323,44 @@ class ResponsePromptBuilder:
                 f"Summary: {request.conversation_context.summary.summary_text}"
             )
 
-        # First question of conversation anchor (guarantees memory of opening topic)
-        first_q = None
-        if request.conversation_context and getattr(request.conversation_context, "metadata", None):
-            first_q = request.conversation_context.metadata.get("first_user_message")
-        if not first_q and request.conversation_context and request.conversation_context.recent_messages:
-            for m in request.conversation_context.recent_messages:
-                if getattr(m, "role", None) in (MessageRole.USER, "user"):
-                    first_q = m.content
-                    break
-        if first_q:
+        # Filter out current user message from recent messages to check prior conversation context
+        prior_msgs = []
+        if request.conversation_context and request.conversation_context.recent_messages:
+            current_clean = (request.current_user_message or "").strip().lower()
+            prior_msgs = [
+                m for m in request.conversation_context.recent_messages
+                if not (
+                    getattr(m, "role", None) in (MessageRole.USER, "user", "USER")
+                    and (getattr(m, "content", "") or "").strip().lower() == current_clean
+                    and m == request.conversation_context.recent_messages[-1]
+                )
+            ]
+
+        if not prior_msgs:
             parts.append(
-                f"CONVERSATION OPENING (FIRST USER QUESTION):\n"
-                f"The user's very first question in this conversation was: \"{first_q}\".\n"
-                f"If the user asks what their first question was, answer directly with this opening question."
+                "CONVERSATION STATE: Fresh session (0 prior turns, no prior context).\n"
+                "- If the user asks about previous discussion, history, or context "
+                "(e.g., 'what were we talking about?', 'recap', 'remind me'), "
+                "do NOT quote or reference their current message as a past topic. "
+                "Respond verbatim with:\n"
+                "\"We haven't covered a topic yet—we just started this session. Tell me what problem or initiative you're working on, and we'll jump right in.\""
             )
+        else:
+            # First question of conversation anchor (guarantees memory of opening topic)
+            first_q = None
+            if request.conversation_context and getattr(request.conversation_context, "metadata", None):
+                first_q = request.conversation_context.metadata.get("first_user_message")
+            if not first_q:
+                for m in prior_msgs:
+                    if getattr(m, "role", None) in (MessageRole.USER, "user", "USER"):
+                        first_q = m.content
+                        break
+            if first_q:
+                parts.append(
+                    f"CONVERSATION OPENING (FIRST USER QUESTION):\n"
+                    f"The user's very first question in this conversation was: \"{first_q}\".\n"
+                    f"If the user asks what their first question was, answer directly with this opening question."
+                )
 
         # Stored User Memory & Exact-Fact Ledger
         ledger_facts = []
@@ -855,11 +878,22 @@ class ResponsePromptBuilder:
         # Current User Message
         engagement = (request.conversation_context.metadata or {}).get("assessment_engagement", {}) if request.conversation_context else {}
         if engagement:
+            status_desc = f"Offer state: {engagement.get('status', 'not offered')}\n"
+            extra_guidance = ""
+            if engagement.get("status") == "offered" or engagement.get("offer_presented"):
+                extra_guidance = (
+                    "Last Action: You just offered the Strategic Maturity Assessment at the end of your previous response. "
+                    "If the user asks a demonstrative question like 'what's that?' or 'tell me more', explain the Strategic "
+                    "Maturity Assessment (what it measures, how it benchmarks maturity across pillars, and how it identifies gaps) "
+                    "and invite them to start—do NOT refer back to earlier topics.\n"
+                )
             parts.append(
                 "ASSESSMENT DISCOVERY STATE (conversation metadata):\n"
                 f"Topic: {engagement.get('topic', 'current business challenge')}\n"
                 f"Distinct diagnostic questions already asked: {len(engagement.get('questions', []))}\n"
                 f"Offer state: {engagement.get('status', 'not offered')}\n"
+                f"{status_desc}"
+                f"{extra_guidance}"
                 "Continue the topic after interruptions without repeating prior questions. Honor declines; do not offer again. "
                 "A pending offer may receive a short yes/no/later response. Share the assessment URL only after explicit acceptance or a direct link request."
             )
