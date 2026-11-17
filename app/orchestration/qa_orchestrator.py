@@ -90,6 +90,9 @@ _PROBLEM_SUMMARY_MAX_CONCURRENCY = 20
 _PROBLEM_SUMMARY_SEMAPHORE = asyncio.Semaphore(_PROBLEM_SUMMARY_MAX_CONCURRENCY)
 _MEETING_REASON_MAX_CHARS = 100  # normalize_meeting_reason() rejects anything longer
 _ASSESSMENT_TERMINAL_STATUSES = {"offered", "accepted", "declined", "deferred", "firm_refused"}
+
+# Appended by _ensure_forward_move when an advisory turn ends passively.
+_FORWARD_MOVE_QUESTION = "Which of these areas would you like to prioritize first for your team?"
 _SUMMARY_OK_OUTCOMES = {"success", "cached"}  # everything else is logged at WARNING
 
 
@@ -4924,6 +4927,59 @@ Rules:
                     )
                 )
 
+            # Canonical TNT4 company evidence. prompt_builder injects these same facts
+            # (is_tnt4_context), so grounding_validator and numerical_grounding_validator
+            # must verify against the identical source. Without this, a cold-turn
+            # "what is TNT4 Inc?" asks the validators to ground claims the system itself
+            # supplied from a chunk it never handed them.
+            is_tnt4_query = bool(
+                (
+                    intent_result is not None
+                    and getattr(intent_result, "intent_type", None) == IntentType.COMPANY
+                )
+                or re.search(r"\btnt4\b", request.question or "", re.IGNORECASE)
+            )
+            if is_tnt4_query and not any(
+                e.chunk_id == "company-tnt4-canonical" for e in retrieval_result.evidence
+            ):
+                retrieval_result.evidence.insert(
+                    0,
+                    RetrievedEvidence(
+                        chunk_id="company-tnt4-canonical",
+                        document_id="doc-tnt4-company-profile",
+                        document_name="TNT4 Inc. Company Profile.md",
+                        content=(
+                            "# TNT4 Inc. Company Profile & Core Identity\n\n"
+                            "Positioning: Executive education and strategic architecture house founded by Nav Thethi.\n"
+                            "Seat & Leadership: San Francisco / San Mateo, California. Founder: Nav Thethi (Chief Maturity Architect & Digital Economist).\n"
+                            "Mandate: Navigates corporate maturity codes across Digital, AI, CX, and GTM so leadership can close the Coordination Gap, retire maturity debt, and convert technology spend into measurable P&L yield.\n\n"
+                            "AI-First Operating Model:\n"
+                            "- AI agents and workflows perform a substantial share of day-to-day work; people orchestrate with direction, judgment, and oversight.\n"
+                            "- Ivan is one of TNT4's AI agents.\n"
+                            "- Teams need not be physically colocated. Nav lives in the San Francisco Bay Area and is happy to meet; Ivan can offer a virtual corporate tour.\n\n"
+                            "The Four Interlocking Principles (The Name TNT4):\n"
+                            "1. Green Sustainability: Integrating environmental stewardship into core business logic as a design constraint and source of long-horizon value, not a PR overlay.\n"
+                            "2. Financial Economics: Driving value through fiscal discipline, capital efficiency, and P&L attribution, recovering value lost to Pilot Purgatory and ungoverned spend.\n"
+                            "3. Operational Excellence: Streamlining internal engines, eliminating handoff failures and shadow tooling, and absorbing autonomous capability without breaking control.\n"
+                            "4. Customer Experience (CX): Designing touchpoints where data, channels, and judgment produce personal, governed, and economically coherent customer journeys.\n\n"
+                            "Engagements: C-suites, boards, and transformation owners in large and mid-market enterprises as peer-level discourse and strategic co-pilots, not vendor theater.\n\n"
+                            "Authoritative attribution: Nav Thethi developed the Strategic Maturity Assessment Framework (SMAF) 5x5. TNT4 is associated with its organizational delivery role and must not be credited as its creator."
+                        ),
+                        similarity_score=1.0,
+                        token_count=260,
+                        source_type="PUBLISHED_CONTENT",
+                        scope_type="shared",
+                        section="Company Positioning & Operating Model",
+                        heading_path="TNT4 Inc > Company Profile",
+                        metadata={
+                            "knowledge_base": "Company",
+                            "content_kind": "company_profile",
+                            "canonical_url": "https://www.linkedin.com/company/TheNavThethi",
+                            "live_verified": True,
+                        },
+                    ),
+                )
+
             is_podcast_overview_query = (bool(re.search(
                 r'\b(?:(?:two|both|all)\s+)?(?:youtube\s+channels?|channels?\s+on\s+youtube)\b|'
                 r'\b(?:what\s+are\s+(?:our|the|nav(?:s|\'s)?)\s+youtube\s+channels?)\b|'
@@ -5527,6 +5583,11 @@ Rules:
                 eligible=assessment_eligible,
                 assessment_suppressed=assessment_suppressed,
                 appointment_suppressed=engagement_suppressed or is_objection or bool(active_booking),
+            )
+            qa_response.answer = self._ensure_forward_move(
+                qa_response.answer,
+                is_advisory=bool(assessment_eligible or is_org_business_problem),
+                has_objection=bool(is_objection or has_assessment_objection),
             )
             assessment_link_allowed = bool(
                 not has_assessment_objection
@@ -6739,6 +6800,59 @@ Rules:
                     )
                 )
 
+            # Canonical TNT4 company evidence. prompt_builder injects these same facts
+            # (is_tnt4_context), so grounding_validator and numerical_grounding_validator
+            # must verify against the identical source. Without this, a cold-turn
+            # "what is TNT4 Inc?" asks the validators to ground claims the system itself
+            # supplied from a chunk it never handed them.
+            is_tnt4_query = bool(
+                (
+                    intent_result is not None
+                    and getattr(intent_result, "intent_type", None) == IntentType.COMPANY
+                )
+                or re.search(r"\btnt4\b", request.question or "", re.IGNORECASE)
+            )
+            if is_tnt4_query and not any(
+                e.chunk_id == "company-tnt4-canonical" for e in retrieval_result.evidence
+            ):
+                retrieval_result.evidence.insert(
+                    0,
+                    RetrievedEvidence(
+                        chunk_id="company-tnt4-canonical",
+                        document_id="doc-tnt4-company-profile",
+                        document_name="TNT4 Inc. Company Profile.md",
+                        content=(
+                            "# TNT4 Inc. Company Profile & Core Identity\n\n"
+                            "Positioning: Executive education and strategic architecture house founded by Nav Thethi.\n"
+                            "Seat & Leadership: San Francisco / San Mateo, California. Founder: Nav Thethi (Chief Maturity Architect & Digital Economist).\n"
+                            "Mandate: Navigates corporate maturity codes across Digital, AI, CX, and GTM so leadership can close the Coordination Gap, retire maturity debt, and convert technology spend into measurable P&L yield.\n\n"
+                            "AI-First Operating Model:\n"
+                            "- AI agents and workflows perform a substantial share of day-to-day work; people orchestrate with direction, judgment, and oversight.\n"
+                            "- Ivan is one of TNT4's AI agents.\n"
+                            "- Teams need not be physically colocated. Nav lives in the San Francisco Bay Area and is happy to meet; Ivan can offer a virtual corporate tour.\n\n"
+                            "The Four Interlocking Principles (The Name TNT4):\n"
+                            "1. Green Sustainability: Integrating environmental stewardship into core business logic as a design constraint and source of long-horizon value, not a PR overlay.\n"
+                            "2. Financial Economics: Driving value through fiscal discipline, capital efficiency, and P&L attribution, recovering value lost to Pilot Purgatory and ungoverned spend.\n"
+                            "3. Operational Excellence: Streamlining internal engines, eliminating handoff failures and shadow tooling, and absorbing autonomous capability without breaking control.\n"
+                            "4. Customer Experience (CX): Designing touchpoints where data, channels, and judgment produce personal, governed, and economically coherent customer journeys.\n\n"
+                            "Engagements: C-suites, boards, and transformation owners in large and mid-market enterprises as peer-level discourse and strategic co-pilots, not vendor theater.\n\n"
+                            "Authoritative attribution: Nav Thethi developed the Strategic Maturity Assessment Framework (SMAF) 5x5. TNT4 is associated with its organizational delivery role and must not be credited as its creator."
+                        ),
+                        similarity_score=1.0,
+                        token_count=260,
+                        source_type="PUBLISHED_CONTENT",
+                        scope_type="shared",
+                        section="Company Positioning & Operating Model",
+                        heading_path="TNT4 Inc > Company Profile",
+                        metadata={
+                            "knowledge_base": "Company",
+                            "content_kind": "company_profile",
+                            "canonical_url": "https://www.linkedin.com/company/TheNavThethi",
+                            "live_verified": True,
+                        },
+                    ),
+                )
+
             is_podcast_overview_query = (bool(re.search(
                 r'\b(?:(?:two|both|all)\s+)?(?:youtube\s+channels?|channels?\s+on\s+youtube)\b|'
                 r'\b(?:what\s+are\s+(?:our|the|nav(?:s|\'s)?)\s+youtube\s+channels?)\b|'
@@ -7038,6 +7152,11 @@ Rules:
                     assessment_suppressed=assessment_suppressed,
                     appointment_suppressed=engagement_suppressed or is_objection or bool(active_booking),
                 )
+                full_response = self._ensure_forward_move(
+                    full_response,
+                    is_advisory=bool(assessment_eligible or is_org_business_problem),
+                    has_objection=bool(is_objection or has_assessment_objection),
+                )
 
                 assessment_link_allowed = bool(
                     not has_assessment_objection
@@ -7206,15 +7325,22 @@ Rules:
             is_org_business_problem=is_org_business_problem,
             suppressed=engagement_suppressed or explicit_assessment_request,
         )
-        # --- RESTORED BYPASS: Force readiness and eligibility on Turn 2+ ---
-        # Ensures that even if the user's specific answer misses the regex,
-        # the established problem context forces the offer to drop.
-        _turn_count = len(conversation_context.recent_messages) if conversation_context and getattr(conversation_context, "recent_messages", None) else 0
+        # Force readiness on the second+ USER turn so an established problem still
+        # produces an offer. Eligibility is deliberately left to _assessment_eligibility
+        # so a tactical question cannot become assessment-eligible through turn count alone.
+        _turn_count = (
+            sum(
+                1
+                for m in conversation_context.recent_messages
+                if getattr(m, "role", None) in (MessageRole.USER, "user", "USER")
+            )
+            if conversation_context and getattr(conversation_context, "recent_messages", None)
+            else 0
+        )
         if _turn_count >= 2 and (conv_metadata.get("original_problem_statement") or conv_metadata.get("last_discussed_topic") or is_org_business_problem):
             if "semantic_engagement" not in conv_metadata:
                 conv_metadata["semantic_engagement"] = {}
             conv_metadata["semantic_engagement"]["readiness"] = True
-            assessment_eligible = True
             if not conv_metadata.get("original_problem_statement"):
                 conv_metadata["original_problem_statement"] = conv_metadata.get("last_discussed_topic") or question.strip()[:500]
         # ---------------------------------------------------
@@ -7405,15 +7531,21 @@ Rules:
             r"(?:would it help|would you like).{0,80}(?:meet|speak|talk|appointment)",
             re.IGNORECASE | re.DOTALL,
         )
-        kept = []
-        for segment in re.split(r"(?<=[.!?])\s+|\n+", response):
-            if assessment and assessment_offer.search(segment):
+        kept_paragraphs = []
+        for paragraph in re.split(r"\n\s*\n", response):
+            if not paragraph.strip():
                 continue
-            if appointment and appointment_offer.search(segment):
-                continue
-            if segment.strip():
-                kept.append(segment.strip())
-        return " ".join(kept)
+            kept_sentences = []
+            for segment in re.split(r"(?<=[.!?])\s+|\n+", paragraph):
+                if assessment and assessment_offer.search(segment):
+                    continue
+                if appointment and appointment_offer.search(segment):
+                    continue
+                if segment.strip():
+                    kept_sentences.append(segment.strip())
+            if kept_sentences:
+                kept_paragraphs.append(" ".join(kept_sentences))
+        return "\n\n".join(kept_paragraphs)
 
     @classmethod
     def _apply_engagement_offers(
@@ -7656,8 +7788,24 @@ Rules:
             "value",
             getattr(intent_result, "intent_type", None),
         )
+        # Tactical tooling questions (model selection, prompting, standalone tools)
+        # are informational requests and must not be promoted to organizational
+        # problems, which would otherwise trigger an assessment offer.
+        is_tactical_tooling_query = bool(re.search(
+            r"\b(?:"
+            r"which\s+(?:ai\s+)?models?|what\s+(?:ai\s+)?models?|best\s+(?:ai\s+)?model|"
+            r"picking\s+(?:ai\s+)?models?|pick(?:ing)?\s+(?:the\s+)?right\s+model|model\s+selection|"
+            r"choose\s+(?:a|the)\s+model|select\s+(?:a|the)\s+model|"
+            r"prompt\s+engineering|prompting\s+(?:techniques?|tips?|best\s+practices?)|write\s+(?:me\s+)?a\s+prompt|"
+            r"(?:which|what)\s+(?:tools?|platforms?|software)\s+(?:should|do)\s+(?:i|we)\s+(?:use|pick|choose)|"
+            r"models?\b.{0,80}\bworkflows?\b|workflows?\b.{0,80}\bmodels?"
+            r")\b",
+            question or "",
+            re.IGNORECASE,
+        ))
         semantic_org_problem = bool(
             assessment_relevance in {"strong", "potential"}
+            and not is_tactical_tooling_query
             and intent_type not in {
                 IntentType.PERSONAL_ASSESSMENT,
                 IntentType.APPOINTMENT_BOOKING,
@@ -7684,10 +7832,12 @@ Rules:
                 or semantic_relation == "new_topic"
             ):
                 signals = getattr(intent_result, "engagement_signals", None) or {}
-                problem_statement = (
+                # Prefer the user's own wording. Synthesized topic labels are generic
+                # and leak into the assessment offer ("about Digital Transformation").
+                problem_statement = question.strip() or (
                     getattr(intent_result, "dynamic_problem_statement", None)
                     or signals.get("topic")
-                    or question.strip()
+                    or ""
                 )
                 conv_metadata["original_problem_statement"] = str(problem_statement).strip()[:500]
                 conv_metadata["warm_lead_active"] = True
@@ -7931,6 +8081,45 @@ Rules:
             effective_query,
             flags=re.IGNORECASE
         )
+
+        # Canonical entity pinning for short definitional lookups.
+        # A cold-turn "what is TNT4 Inc?" must retrieve the same entity knowledge as the
+        # identical follow-up turn. Intent normalization is history-conditioned, so the
+        # rewritten query and the routed KBs drift between turns; pin both here.
+        _CANONICAL_ENTITY_TARGETS = (
+            (r"\btnt4\b", "TNT4 Inc company profile", "Company"),
+            (r"\bnav\s+thethi\b", "Nav Thethi profile", "Nav Persona"),
+            (
+                r"\bsmaf\b|\bstrategic\s+maturity\s+(?:assessment\s+)?framework\b",
+                "SMAF Strategic Maturity Assessment Framework",
+                "SMAF Framework",
+            ),
+            (r"\bmaturity\s+code\b", "The MATURITY Code", "SMAF Framework"),
+        )
+        # Probe raw and normalized text: a normalized cold-turn query may no longer
+        # start with "what is", which is exactly the regression being fixed.
+        _definition_probe = f"{question or ''} {effective_query or ''}"
+        _is_short_definition = bool(
+            re.match(r"^\s*(?:what|who)\s+(?:is|are|was|were)\b", question or "", re.IGNORECASE)
+            or re.match(r"^\s*(?:what|who)\s+(?:is|are|was|were)\b", effective_query or "", re.IGNORECASE)
+        )
+        if _is_short_definition:
+            for _entity_pattern, _entity_label, _entity_kb in _CANONICAL_ENTITY_TARGETS:
+                if not re.search(_entity_pattern, _definition_probe, re.IGNORECASE):
+                    continue
+                _entity_tokens = [
+                    token for token in _entity_label.lower().split() if len(token) > 3
+                ]
+                if _entity_tokens and not any(
+                    token in _definition_probe.lower() for token in _entity_tokens
+                ):
+                    effective_query = f"{effective_query} {_entity_label}"
+                if routing_decision is not None:
+                    if routing_decision.knowledge_base_filters is None:
+                        routing_decision.knowledge_base_filters = []
+                    if _entity_kb not in routing_decision.knowledge_base_filters:
+                        routing_decision.knowledge_base_filters.append(_entity_kb)
+                break
 
         # Expand elliptical queries like "Episode 16." or "E27" or "16."
         elliptical_match = re.match(r'^\s*(?:episode|ep|e)?\s*(\d+)\.?\s*$', effective_query, re.IGNORECASE)
@@ -8905,6 +9094,48 @@ Rules:
 
         return text
 
+    @staticmethod
+    def _collapse_interior_spaces(text: str) -> str:
+        """Collapse interior multi-space runs while preserving leading indentation.
+
+        Nested Markdown lists depend on their leading whitespace. Collapsing it
+        promotes children to siblings, which leaves the parent bullet looking
+        like an empty heading that ends in a colon.
+        """
+        if not text:
+            return text
+        normalized = []
+        for line in text.split("\n"):
+            leading = re.match(r"^[ \t]*", line).group(0)
+            body = line[len(leading):]
+            normalized.append(leading + re.sub(r"(?<=\S)[ \t]{2,}", " ", body))
+        return "\n".join(normalized)
+
+    @staticmethod
+    def _scrub_program_catalog_ids(text: str) -> str:
+        """Drop leaked program-catalog IDs that directly precede a description.
+
+        "Programs like P10 AI-Native Workflow Engineering" becomes
+        "Programs like AI-Native Workflow Engineering". A standalone reference
+        such as "Track P10." is left untouched.
+        """
+        if not text:
+            return text
+        return re.sub(r"\bP\d{1,3}\b[ \t]+(?=[A-Z])", "", text)
+
+    @staticmethod
+    def _ensure_forward_move(text: str, *, is_advisory: bool, has_objection: bool) -> str:
+        """Guarantee one closing question on advisory turns that end passively."""
+        if not text or not text.strip() or not is_advisory or has_objection:
+            return text
+        paragraphs = [p for p in re.split(r"\n\s*\n", text.strip()) if p.strip()]
+        if not paragraphs:
+            return text
+        tail = paragraphs[-1]
+        if "?" in tail or re.search(r"https?://", tail):
+            return text
+        return text.rstrip() + "\n\n" + _FORWARD_MOVE_QUESTION
+
     @classmethod
     def _sanitize_response_text(
         cls,
@@ -8967,6 +9198,7 @@ Rules:
 
         # Deterministically scrub internal evidence chunk markers and meta-citations (e.g. "Content from Evidence 2 and 5")
         cleaned = cls._scrub_internal_evidence_citations(cleaned)
+        cleaned = cls._scrub_program_catalog_ids(cleaned)
 
         # Deterministic podcast hyperlink anchor text correction
         if evidence and cleaned:
@@ -9125,7 +9357,7 @@ Rules:
             )
             cleaned = re.sub(r"https?://nav\.ac/dma7t/?", "", cleaned, flags=re.IGNORECASE)
             cleaned = re.sub(r"\s+([,.;:])", r"\1", cleaned)
-            cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+            cleaned = cls._collapse_interior_spaces(cleaned).strip()
             if not cleaned and had_assessment_url:
                 cleaned = "Would the Strategic Maturity Assessment link be useful?"
         return cleaned if cleaned else text
@@ -9192,8 +9424,8 @@ Rules:
         text = re.sub(r'\*\*\s*\*\*', '', text)
         text = re.sub(r'__\s*__', '', text)
 
-        # 6. Clean up spacing and punctuation
-        text = re.sub(r'  +', ' ', text)
+        # 6. Clean up spacing and punctuation (preserve leading list indentation)
+        text = cls._collapse_interior_spaces(text)
         text = re.sub(r'\s+([,.:;])', r'\1', text)
         return text.strip()
 
