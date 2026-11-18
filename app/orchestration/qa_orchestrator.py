@@ -130,6 +130,17 @@ class ConversationQAOrchestrator:
     - Automatically regenerate on validation failure
     """
 
+    _SESSION_RECAP_QUERY_PATTERN = re.compile(
+        r"\b(?:what\s+were\s+we\s+(?:talking|discussing)(?:\s+about)?|"
+        r"what\s+did\s+we\s+(?:discuss|talk\s+about)|recap|remind\s+me|"
+        r"previous\s+(?:discussion|topic|context|conversation)|"
+        r"where\s+did\s+we\s+leave\s+off|summari[sz]e\s+(?:our\s+)?(?:conversation|chat|session))\b",
+        re.IGNORECASE,
+    )
+    _FRESH_SESSION_RECAP_RESPONSE = (
+        "We haven't covered a topic yet—we just started this session. Tell me what problem or initiative you're working on, and we'll jump right in."
+    )
+
     EXPLICIT_CONSENT_BOOKING_PATTERN = re.compile(
         r"(?:"
         r"^\s*(?:please\s+)?(?:book|schedule|set\s+up)\s+(?:an?\s+)?(?:appointment|meeting|call|session)\s+with\s+nav\b|"
@@ -3685,15 +3696,6 @@ Rules:
             if not conversation_context.metadata:
                 conversation_context.metadata = {}
             conversation_context.metadata["fact_ledger"] = [f.model_dump(mode="json") for f in all_facts]
-            if not conversation_context.metadata.get("first_user_message"):
-                if conversation_context.recent_messages:
-                    for m in conversation_context.recent_messages:
-                        if getattr(m, "role", None) in (MessageRole.USER, "user"):
-                            conversation_context.metadata["first_user_message"] = m.content
-                            break
-                if not conversation_context.metadata.get("first_user_message"):
-                    conversation_context.metadata["first_user_message"] = request.question
-
             try:
                 user_memory = await self.user_memory_service.remember_from_message(
                     guest_session.token_hash,
@@ -3723,6 +3725,34 @@ Rules:
             )
             self._classify_privacy_context(request.question, conversation_context, intent_result)
             pipeline_metadata.intent_type = intent_result.intent_type.value
+            conv_metadata = dict(conversation_context.metadata or {})
+            is_recap_query = bool(self._SESSION_RECAP_QUERY_PATTERN.search(request.question or ""))
+            is_substantive_turn = bool(
+                intent_result.intent_type != IntentType.CONVERSATIONAL and not is_recap_query
+            )
+            if is_substantive_turn:
+                conv_metadata["substantive_turn_count"] = int(conv_metadata.get("substantive_turn_count", 0)) + 1
+                conv_metadata.setdefault("first_user_message", request.question)
+                conversation_context.metadata = conv_metadata
+            if int(conv_metadata.get("substantive_turn_count", 0)) == 0 and is_recap_query:
+                pipeline_metadata.intent_type = IntentType.CONVERSATIONAL.value
+                pipeline_metadata.routing_decision = {"workflow": "fresh_session_recap", "deterministic": True}
+                await self._persist_conversation(
+                    conversation_id,
+                    request.question,
+                    self._FRESH_SESSION_RECAP_RESPONSE,
+                    metadata=conv_metadata,
+                )
+                response = QAResponse(
+                    answer=self._FRESH_SESSION_RECAP_RESPONSE,
+                    status=QAStatus.SUCCESS,
+                    conversation_id=conversation_id,
+                    session_id=getattr(conversation_context, "session_id", None),
+                    request_id=request_id,
+                    metadata={"pipeline_metadata": pipeline_metadata.model_dump()},
+                )
+                response.answer = self._FRESH_SESSION_RECAP_RESPONSE
+                return response
             # -----------------------------------------------------
 
             existing_booking = None
@@ -5728,15 +5758,6 @@ Rules:
             if not conversation_context.metadata:
                 conversation_context.metadata = {}
             conversation_context.metadata["fact_ledger"] = [f.model_dump(mode="json") for f in all_facts]
-            if not conversation_context.metadata.get("first_user_message"):
-                if conversation_context.recent_messages:
-                    for m in conversation_context.recent_messages:
-                        if getattr(m, "role", None) in (MessageRole.USER, "user"):
-                            conversation_context.metadata["first_user_message"] = m.content
-                            break
-                if not conversation_context.metadata.get("first_user_message"):
-                    conversation_context.metadata["first_user_message"] = request.question
-
             try:
                 user_memory = await self.user_memory_service.remember_from_message(
                     guest_session.token_hash,
@@ -5765,6 +5786,36 @@ Rules:
             )
             self._classify_privacy_context(request.question, conversation_context, intent_result)
             pipeline_metadata.intent_type = intent_result.intent_type.value
+            conv_metadata = dict(conversation_context.metadata or {})
+            is_recap_query = bool(self._SESSION_RECAP_QUERY_PATTERN.search(request.question or ""))
+            is_substantive_turn = bool(
+                intent_result.intent_type != IntentType.CONVERSATIONAL and not is_recap_query
+            )
+            if is_substantive_turn:
+                conv_metadata["substantive_turn_count"] = int(conv_metadata.get("substantive_turn_count", 0)) + 1
+                conv_metadata.setdefault("first_user_message", request.question)
+                conversation_context.metadata = conv_metadata
+            if int(conv_metadata.get("substantive_turn_count", 0)) == 0 and is_recap_query:
+                pipeline_metadata.intent_type = IntentType.CONVERSATIONAL.value
+                pipeline_metadata.routing_decision = {"workflow": "fresh_session_recap", "deterministic": True}
+                await self._persist_conversation(
+                    conversation_id,
+                    request.question,
+                    self._FRESH_SESSION_RECAP_RESPONSE,
+                    metadata=conv_metadata,
+                )
+                qa_response = QAResponse(
+                    answer=self._FRESH_SESSION_RECAP_RESPONSE,
+                    status=QAStatus.SUCCESS,
+                    conversation_id=conversation_id,
+                    session_id=getattr(conversation_context, "session_id", None),
+                    request_id=request_id,
+                    metadata={"pipeline_metadata": pipeline_metadata.model_dump()},
+                )
+                qa_response.answer = self._FRESH_SESSION_RECAP_RESPONSE
+                for event in self._format_stream_response(qa_response):
+                    yield event
+                return
             # -----------------------------------------------------
 
             existing_booking = None
