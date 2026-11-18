@@ -9172,6 +9172,8 @@ Rules:
         """
         if not text:
             return text
+        text = re.sub(r"\bprogram\s+P\d{1,2}\s*[,:-]?\s*", "program ", text, flags=re.IGNORECASE)
+        text = re.sub(r"\bP\d{1,2}\s*[,:-]\s*(?=[A-Z])", "", text)
         return re.sub(r"\bP\d{1,3}\b[ \t]+(?=[A-Z])", "", text)
 
     @staticmethod
@@ -9250,6 +9252,17 @@ Rules:
         # Deterministically scrub internal evidence chunk markers and meta-citations (e.g. "Content from Evidence 2 and 5")
         cleaned = cls._scrub_internal_evidence_citations(cleaned)
         cleaned = cls._scrub_program_catalog_ids(cleaned)
+        citation_lead_in = r"\b(?:as\s+(?:mentioned|noted|outlined|detailed|described|highlighted)\s+in|according\s+to)"
+        cleaned = re.sub(
+            citation_lead_in + r"\s+available records\s*([,;:.])",
+            r"\1",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        cleaned = re.sub(citation_lead_in + r"\s*([,;:.])", r"\1", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r" {2,}", " ", cleaned)
+        cleaned = re.sub(r" ([,;:.])", r"\1", cleaned)
+        cleaned = re.sub(r"([,;:.])\s*([,;:.])", r"\1", cleaned)
 
         # Deterministic podcast hyperlink anchor text correction
         if evidence and cleaned:
