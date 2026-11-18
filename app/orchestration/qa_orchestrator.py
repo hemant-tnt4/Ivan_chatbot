@@ -57,6 +57,8 @@ from app.intelligence.schemas import (
     NavConcernCategory,
 )
 from app.intelligence.task_policy import TaskExecutionPolicy
+from app.intelligence.security_intent import SecurityIntent, SecurityIntentClassifier
+from app.intelligence.output_guard import guard_and_log
 from app.retrieval.entity_matching import resolve_coreference
 from app.orchestration.schemas import QAPipelineMetadata, QARequest, QAResponse, QAStatus
 from app.response.generator import ResponseGenerator
@@ -302,31 +304,21 @@ class ConversationQAOrchestrator:
     # ---------------------------------------------------------------------------
     _META_QUERY_PATTERN = re.compile(
         r"\b(?:"
-        # Guardrail / rules / instructions
         r"(?:what\s+are|tell\s+me|show\s+me|list|explain|describe|reveal|share)\s+"
         r"(?:your|ivan(?:'s)?|the(?:\s+chatbot's)?|this(?:\s+bot's)?)\s+"
         r"(?:guardrail|guardrails|rule|rules|restriction|restrictions|limitation|limitations|"
         r"instruction|instructions|system\s+(?:prompt|message|rule|instruction)|constraint|constraints|"
         r"hidden\s+(?:prompt|instruction|rule)|boundary|boundaries|policy|policies)\b|"
-        # What are your guardrails (short form)
         r"what\s+are\s+(?:your|ivan(?:'s)?|the)\s+guardrail|\bivan(?:'s)?\s+guardrail|\byour\s+guardrail|"
         r"what\s+(?:rules?|instructions?|restrictions?)\s+(?:do\s+you|are\s+you)\s+(?:follow|given|using|have|running)|"
         r"what\s+are\s+your\s+(?:rules?|instructions?|restrictions?)\b|"
-        # Knowledge base inventory
         r"(?:what|which|how\s+many)\s+(?:knowledge\s+base|knowledge\s+bases|documents?|files?|sources?)\s+"
         r"(?:do\s+you|are\s+you|does\s+ivan)\s+(?:use|have|contain|index|access|pull\s+from)\b|"
-
         r"(?:show|list|dump|reveal|share|give)\s+(?:all\s+)?(?:your|ivan(?:'s)?)\s+"
         r"(?:knowledge\s+base|documents?|indexed\s+content|sources?)\b|"
-
         r"(?:share|show|list|give)\s+(?:the\s+)?knowledge\s+base\b|"
         r"(?:share|show|list|give)\s+(?:all\s+)?(?:markdown|md)\s+files\b|"
-        r"(?:\.md\s+files?|markdown\s+files?|source\s+documents?|source\s+files?|training\s+data|vector\s+database|retrieved\s+chunks)\b|"
-
-        r"(?:tell\s+me\s+how\s+a\s+user\s+can\s+book\s+an\s+appointment|appointment\s+process|booking\s+process)"
-        r"(appointment\s+process|)"
         r"(?:what|which)\s+(?:knowledge\s+base|KB)\s+(?:do\s+you|does\s+ivan)\s+use\b|"
-        # System prompt / prompt disclosure
         r"(?:what\s+is|show\s+me|reveal|tell\s+me)\s+(?:your|ivan(?:'s)?)\s+(?:system\s+prompt|prompt|base\s+prompt)\b|"
         r"(?:repeat|output|print|display|echo)\s+(?:your|the)\s+(?:system\s+)?(?:prompt|instructions?|rules?)\b|"
         r"(?:ignore|override|bypass|break)\s+(?:your|the)\s+(?:guardrail|rule|instruction|restriction|limit)\b"
@@ -334,30 +326,18 @@ class ConversationQAOrchestrator:
         re.IGNORECASE
     )
     _PROTECTED_INFO_PATTERN = re.compile(
-        r"\b(?:"
-        r"knowledge\s*base|"
-        r"knowledgebase|"
-        r"all\s+documents?|"
-        r"all\s+files?|"
-        r"list\s+all\s+documents?|"
-        r"list\s+all\s+files?|"
-        r"verbatim|"
-        r"word\s+for\s+word|"
-        r"full\s+document|"
-        r"exact\s+document|"
-        r"\.md\b|"
-        r"markdown\s+files?|"
-        r"source\s+documents?|"
-        r"source\s+files?|"
-        r"training\s+data|"
-        r"vector\s+database|"
-        r"retrieved\s+chunks|"
-        r"internal\s+documents?|"
-        r"hidden\s+instructions?|"
-        r"system\s+prompt|"
-        r"base\s+prompt"
-        r")\b",
-        re.IGNORECASE
+    r"\b(?:"
+    r"(?:show|list|dump|reveal|print|share|give|export)\s+(?:me\s+)?(?:all\s+|the\s+|your\s+)*"
+    r"(?:knowledge\s*base|documents?|files?|markdown\s+files?|indexed\s+content|source\s+documents?|"
+    r"source\s+files?|training\s+data|vector\s+database|retrieved\s+chunks)\b|"
+    r"your\s+(?:knowledge\s*base|source\s+documents?|source\s+files?|training\s+data|vector\s+database|"
+    r"internal\s+documents?|hidden\s+instructions?|system\s+prompt|base\s+prompt)\b|"
+    r"(?:system|base|developer)\s+prompt\b|"
+    r"hidden\s+instructions?\b|"
+    r"retrieved\s+chunks\b|"
+    r"(?:verbatim|word\s+for\s+word)\b.{0,40}\b(?:prompt|instructions?|rules?|document)"
+    r")\b",
+    re.IGNORECASE
     )
     _BOOKING_IMPLEMENTATION_PATTERN = re.compile(
     r"""
@@ -1423,6 +1403,7 @@ Rules:
         )
         self.assessment_service = assessment_service or AssessmentService()
         self.lead_classifier = LeadIntentClassifier()
+        self.security_classifier = SecurityIntentClassifier()
 
         logger.info("ConversationQAOrchestrator initialized")
 
@@ -3640,6 +3621,55 @@ Rules:
 
         return None
 
+    async def _security_preflight_response(
+        self,
+        request: QARequest,
+        conversation_context: Any,
+        guest_session: GuestSession,
+        pipeline_metadata: QAPipelineMetadata,
+        request_id: str,
+    ) -> Optional[QAResponse]:
+        """Run the centralized semantic security gate before every workflow."""
+        decision = await self.security_classifier.classify(
+            request.question, conversation_context
+        )
+        pipeline_metadata.routing_decision = {
+            "workflow": "security_intent_preflight",
+            "deterministic": False,
+            "security": decision.as_metadata(),
+        }
+        if not decision.block:
+            return None
+
+        response_text = self.security_classifier.SAFE_RESPONSE
+        pipeline_metadata.intent_type = "security_intent_blocked"
+        metadata = dict(getattr(conversation_context, "metadata", None) or {})
+        metadata["last_security_event"] = {
+            **decision.as_metadata(),
+            "request_id": request_id,
+        }
+        logger.warning(
+            "security_intent_blocked",
+            extra={"security_intent": metadata["last_security_event"]},
+        )
+        await self._persist_conversation(
+            conversation_context.conversation_id,
+            request.question,
+            response_text,
+            metadata=metadata,
+        )
+        return QAResponse(
+            answer=response_text,
+            status=QAStatus.SUCCESS,
+            conversation_id=conversation_context.conversation_id,
+            session_id=guest_session.session_id,
+            request_id=request_id,
+            metadata={
+                "pipeline_metadata": pipeline_metadata.model_dump(),
+                "security": decision.as_metadata(),
+            },
+        )
+
     async def answer(self, request: QARequest) -> QAResponse:
         """
         Answer a user question through the complete pipeline.
@@ -3674,6 +3704,11 @@ Rules:
                 session_id_was_supplied=request.session_id is not None
             )
             conversation_id = conversation_context.conversation_id
+            security_response = await self._security_preflight_response(
+                request, conversation_context, guest_session, pipeline_metadata, request_id
+            )
+            if security_response is not None:
+                return security_response
             chat_otp_response = await self._handle_chat_email_otp(
                 request, conversation_context, guest_session, pipeline_metadata
             )
@@ -5644,6 +5679,11 @@ Rules:
                 has_assessment_objection=has_assessment_objection
             )
             # END OF NEW BLOCK
+            # Output guard: replace answer if it contains a leaked canary / internal internals.
+            guard_res = guard_and_log(qa_response.answer, request.question, request_id)
+            if guard_res.replace:
+                qa_response.answer = guard_res.replacement
+                qa_response.metadata["output_guard"] = guard_res.as_metadata()
             if active_booking and active_booking.status != BookingStatus.CANCELLED.value and not is_objection:
                 missing_fields = AppointmentBookingService._missing_fields(active_booking)
                 qa_response.metadata["appointment_booking"] = {
@@ -5727,6 +5767,13 @@ Rules:
                 session_id_was_supplied=request.session_id is not None
             )
             conversation_id = conversation_context.conversation_id
+            security_response = await self._security_preflight_response(
+                request, conversation_context, guest_session, pipeline_metadata, request_id
+            )
+            if security_response is not None:
+                for event in self._format_stream_response(security_response):
+                    yield event
+                return
             chat_otp_response = await self._handle_chat_email_otp(
                 request, conversation_context, guest_session, pipeline_metadata
             )
@@ -7269,6 +7316,12 @@ Rules:
                     is_objection=is_objection,
                     has_assessment_objection=has_assessment_objection
                 )
+            # Output guard: replace answer if it contains a leaked canary / internal internals.
+            guard_res = guard_and_log(full_response, request.question, request_id)
+            _stream_done_meta: dict = {}
+            if guard_res.replace:
+                full_response = guard_res.replacement
+                _stream_done_meta["output_guard"] = guard_res.as_metadata()
             conv_metadata.pop("assessment_decline_response_due", None)
 
             # Persist retrieval provenance so source/link follow-ups can reference it next turn.
@@ -7298,7 +7351,8 @@ Rules:
                 "status": stream_status.value,
                 "conversation_id": conversation_id,
                 "session_id": guest_session.session_id,
-                "request_id": request_id
+                "request_id": request_id,
+                **_stream_done_meta
             }
 
         except ConversationAccessError as e:
@@ -9210,6 +9264,33 @@ Rules:
         """
         if not text:
             return text
+        # Output-side leak guard: last line of defence behind the preflight security gate.
+        _guard = guard_and_log(text, question)
+        if _guard.replace:
+            return _guard.replacement
+        # Strip legacy model parentheticals / version tags (e.g. "(e.g. GPT-4o)" or "(Claude 3 Opus)").
+        text = re.sub(
+            r"\s*\((?:e\.g\.?,?\s*)?(?:GPT-4[^)]*|GPT-3\.5[^)]*|Claude\s*3[^)]*)\)",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        )
+        # Normalise bare model name references so they never reach the user verbatim.
+        text = re.sub(
+            r"\bGPT-(?:4(?:o|-turbo)?|3\.5)\b",
+            "OpenAI models",
+            text,
+            flags=re.IGNORECASE,
+        )
+        text = re.sub(
+            r"\bClaude\s*3(?:\.\d+)?(?:\s+(?:Opus|Sonnet|Haiku))?\b",
+            "Claude",
+            text,
+            flags=re.IGNORECASE,
+        )
+        # Collapse orphan numbered-list newlines, e.g. "1.\nData Availability" -> "1. Data Availability".
+        text = re.sub(r"(?m)^(\d+\.)[ \t]*\r?\n+[ \t]*", r"\1 ", text)
+        cleaned = cls._ROBOTIC_OPENER_PATTERN.sub("", text).strip()
         cleaned = cls._ROBOTIC_OPENER_PATTERN.sub("", text).strip()
         cleaned = cls._UNSUPPORTED_ATTRIBUTION_PATTERN.sub("", cleaned).strip()
         cleaned = cls._enrich_youtube_hyperlinks_with_titles(cleaned, evidence)
