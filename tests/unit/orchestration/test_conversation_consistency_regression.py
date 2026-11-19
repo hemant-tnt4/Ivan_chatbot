@@ -124,7 +124,7 @@ async def test_10_conversations_nav_professional_background(db_session, mock_emb
         assert "hitachi" in user_msg.lower()
         assert "fis" in user_msg.lower()
         assert "quark" in user_msg.lower()
-        assert "chico" in user_msg.lower()
+        assert "chico" not in user_msg.lower()
         assert "adplist" in user_msg.lower()
         assert "the nav thethi show" in user_msg.lower()
         assert "maturity code" in user_msg.lower()
@@ -373,7 +373,7 @@ async def test_orchestrator_end_to_end_consistency_across_10_sessions(db_session
                 "He is a Digital Economist, Chief Maturity Architect, Strategic Architect, and founder of TNT4 Inc.\n\n"
                 "- **Education**: Master's degree in business economics.\n"
                 "- **Enterprise Roles**: Executive advisory and leadership roles with Hitachi, FIS, and Quark.\n"
-                "- **Teaching**: Educator at California State University, Chico and mentor with ADPList.\n"
+                "- **Teaching**: Mentor with ADPList.\n"
                 "- **Frameworks**: Creator of The MATURITY Code™ and SMAF 5×5."
             ),
             model="mock-model",

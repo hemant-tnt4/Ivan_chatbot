@@ -2686,7 +2686,7 @@ class Retriever:
             "Professional Background & Education:\n"
             "- Master's degree in business economics.\n"
             "- Executive advisory and leadership roles with global enterprises including Hitachi, FIS, and Quark.\n"
-            "- Educator at California State University, Chico and mentor with ADPList."
+            "- Mentor with ADPList."
         )
 
         return RetrievedEvidence(

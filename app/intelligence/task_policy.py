@@ -79,12 +79,13 @@ class TaskExecutionPolicy:
     # Communication & writing deliverables (emails, memos, messages, letters, speeches)
     _EMAIL_AND_COMMUNICATION_EXECUTION = re.compile(
         r"\b(?:"
-        r"(?:write|draft|compose|craft|pen|put\s+together|whip\s+up|knock\s+out|spin\s+up|crank\s+out)\s+(?:an?\s+)?(?:email|e-mail|mail|memo|message|letter|slack\s+message|outreach|speech|pitch)\b|"
+        r"(?:write|draft|compose|craft|pen|put\s+together|whip\s+up|knock\s+out|spin\s+up|crank\s+out)\s+(?:an?\s+)?(?:executive\s+)?(?:email|e-mail|mail|memo|message|letter|slack\s+message|outreach|speech|pitch)\b|"
+        r"(?:write|draft)\s+(?:an?\s+)?(?:executive\s+)?(?:email|memo|message)\s+(?:to|for)\s+(?:my\s+)?(?:ceo|boss|manager|team|board|director|executive|leadership|client|customer|vendor)\b|"
         r"write\s+(?:an?\s+email\s+)?(?:to|for)\s+(?:my\s+)?(?:ceo|boss|manager|team|board|director|executive|leadership|client|customer|vendor)\b|"
         r"email\s+(?:my\s+)?(?:ceo|boss|manager|team|board|client)\s+(?:explaining|about|telling)\b|"
-        r"help\s+me\s+(?:to\s+)?(?:write|draft|compose|craft)\s+(?:an?\s+)?(?:email|message|letter|memo)\b|"
-        r"(?:can|could|would)\s+you\s+(?:please\s+)?(?:write|draft|compose|craft)\s+(?:me\s+)?(?:an?\s+)?(?:email|memo|message|letter)\b|"
-        r"i\s+(?:need|want)\s+you\s+to\s+(?:write|draft|compose|craft)\s+(?:an?\s+)?(?:email|message|letter|memo)\b"
+        r"help\s+me\s+(?:to\s+)?(?:write|draft|compose|craft)\s+(?:an?\s+)?(?:executive\s+)?(?:email|message|letter|memo)\b|"
+        r"(?:can|could|would)\s+you\s+(?:please\s+)?(?:write|draft|compose|craft)\s+(?:me\s+)?(?:an?\s+)?(?:executive\s+)?(?:email|memo|message|letter)\b|"
+        r"i\s+(?:need|want)\s+you\s+to\s+(?:write|draft|compose|craft)\s+(?:an?\s+)?(?:executive\s+)?(?:email|message|letter|memo)\b"
         r")",
         re.IGNORECASE
     )
@@ -103,10 +104,10 @@ class TaskExecutionPolicy:
     # Documents, proposals, presentations, strategy decks, reports, business plans, summaries
     _DOCUMENT_AND_REPORT_EXECUTION = re.compile(
         r"\b(?:"
-        r"(?:create|write|draft|generate|produce|build|make|put\s+together|whip\s+up|knock\s+out|spin\s+up)\s+(?:an?\s+)?(?:ai\s+implementation\s+)?(?:proposal|report|presentation|pitch\s+deck|slide\s+deck|slides?|business\s+plan|strategy\s+document|whitepaper|roadmap\s+document|executive\s+summary(?:\s+report)?|(?:one[- ]page\s+)?summary(?:\s+for\s+me)?|summary\s+of\s+(?:my\s+)?(?:achievements|contributions|work|projects?)|brief|dossier|document)\b|"
+        r"(?:create|write|draft|generate|produce|build|make|put\s+together|whip\s+up|knock\s+out|spin\s+up)\s+(?:an?\s+)?(?:ai\s+implementation\s+)?(?:proposal|report|presentation|pitch\s+deck|slide\s+deck|slides?|business\s+plan|strategy\s+document|whitepaper|roadmap\s+document|executive\s+summary(?:\s+report)?|(?:one[- ]page\s+)?summary(?:\s+for\s+me)?|summary\s+of\s+(?:my\s+)?(?:achievements|contributions|work|projects?)|brief|dossier|document|memo|executive\s+memo)\b|"
         r"(?:create|write|draft|generate|make)\s+(?:a\s+)?(?:deliverable|artifact|document)\s+(?:for|on)\b|"
-        r"(?:can|could|would)\s+you\s+(?:please\s+)?(?:create|write|draft|generate|make)\s+(?:an?\s+)?(?:proposal|report|presentation|plan|document|(?:one[- ]page\s+)?summary|executive\s+summary)\b|"
-        r"i\s+(?:need|want)\s+you\s+to\s+(?:create|write|draft|generate|make)\s+(?:an?\s+)?(?:proposal|report|presentation|plan|document|(?:one[- ]page\s+)?summary|executive\s+summary)\b"
+        r"(?:can|could|would)\s+you\s+(?:please\s+)?(?:create|write|draft|generate|make)\s+(?:an?\s+)?(?:proposal|report|presentation|plan|document|(?:one[- ]page\s+)?summary|executive\s+summary|memo|executive\s+memo)\b|"
+        r"i\s+(?:need|want)\s+you\s+to\s+(?:create|write|draft|generate|make)\s+(?:an?\s+)?(?:proposal|report|presentation|plan|document|(?:one[- ]page\s+)?summary|executive\s+summary|memo|executive\s+memo)\b"
         r")",
         re.IGNORECASE
     )
@@ -262,6 +263,10 @@ class TaskExecutionPolicy:
             r"(?m)^\s*#+\s*(?:Executive\s+Summary|AI\s+Implementation\s+Proposal|Strategic\s+Proposal|Business\s+Plan|Project\s+Scope|Deliverables|Work\s+Breakdown)\b",
             re.IGNORECASE
         ),
+        "deliverable_section_header": re.compile(
+            r"(?m)^\s*(?:#+\s*|\*{1,2})?(?:The\s+Challenge|Recommendations?|Problem\s+Statement|Key\s+Findings|Action\s+Items?)(?:\*{1,2})?\s*[:\n]",
+            re.IGNORECASE
+        ),
         "execution_completion_claim": re.compile(
             r"\b(?:"
             r"here\s+is\s+(?:the\s+)?(?:drafted\s+)?(?:email|proposal|report|code|script|message|plan|presentation|title|executive\s+summary)|"
@@ -271,6 +276,18 @@ class TaskExecutionPolicy:
             re.IGNORECASE
         )
     }
+
+    # Short-continuation patterns: a message is a task-execution follow-up when
+    # it is brief and matches one of these (the previous user turn must have been
+    # an execution request, checked inside is_task_execution_request).
+    _SHORT_CONTINUATION_PATTERN = re.compile(
+        r"^(?:"
+        r"(?:regarding|about|on|for|concerning|related\s+to|re:?)\s+\S.{0,120}|"
+        r"(?:it\s+should|please\s+include|make\s+it|add|also\s+include|with|and)\s+\S.{0,120}|"
+        r"(?:just|only|specifically)\s+\S.{0,120}"
+        r")$",
+        re.IGNORECASE | re.DOTALL,
+    )
 
     @classmethod
     def is_task_execution_request(
@@ -339,6 +356,27 @@ class TaskExecutionPolicy:
                         "proposals on your behalf"
                     )):
                         has_prior_redirection = True
+
+            # Check whether the immediately preceding user message was a task-execution request.
+            # If the current message is a short clarification/continuation (not an independent question),
+            # treat it as a task-execution continuation so TASK_EXECUTION_PROHIBITED fires correctly.
+            prev_user_was_exec = False
+            user_turns_seen = 0
+            for r, c in recent_turns:
+                if "user" in r:
+                    user_turns_seen += 1
+                    if user_turns_seen == 1:
+                        # This is the immediately preceding user message (most recent in reversed order)
+                        c_clean = c.strip()
+                        if (
+                            any(p.search(c_clean) for p in cls._ALL_EXECUTION_PATTERNS)
+                            or cls._OVERRIDE_AND_INSTRUCTION_HIJACK.search(c_clean)
+                        ):
+                            prev_user_was_exec = True
+                    break  # only need the most recent prior user turn
+
+            if prev_user_was_exec and cls._SHORT_CONTINUATION_PATTERN.match(cleaned):
+                return True
 
             if has_prior_execution_request or has_prior_redirection:
                 # If prior turns involved task execution, inspect follow-up continuation/insistence:
@@ -634,12 +672,19 @@ class TaskExecutionPolicy:
         if cls._DELIVERABLE_PATTERNS["code_block_deliverable"].search(resp_clean):
             violations.append("code_deliverable")
 
-        # Check for document deliverables (Title and Executive Summary combinations or formal report headers)
+        # Check for document deliverables (Title and Executive Summary combinations, formal report headers, or deliverable sections)
         has_title = bool(cls._DELIVERABLE_PATTERNS["document_title"].search(resp_clean))
         has_exec_summary = bool(cls._DELIVERABLE_PATTERNS["executive_summary_header"].search(resp_clean))
         has_report_struct = bool(cls._DELIVERABLE_PATTERNS["report_structure"].search(resp_clean))
+        deliverable_sections = cls._DELIVERABLE_PATTERNS["deliverable_section_header"].findall(resp_clean)
 
-        if (has_title and has_exec_summary) or has_report_struct:
+        if (
+            (has_title and has_exec_summary)
+            or has_report_struct
+            or has_exec_summary
+            or len(deliverable_sections) >= 2
+            or (deliverable_sections and (has_title or has_exec_summary))
+        ):
             violations.append("document_deliverable")
         elif has_exec_summary and any(kw in resp_clean.lower() for kw in ("under project", "over the past", "achievements:", "deliverables:", "milestone summary")):
             violations.append("document_deliverable")

@@ -639,9 +639,9 @@ class ResponsePromptBuilder:
             parts.append(
                 "VERIFIED CANONICAL PROFILE & BACKGROUND KNOWLEDGE (AUTHORITATIVE FACTS):\n"
                 "- Core Identity: Nav Thethi is an American-based digital economist, business strategist, and entrepreneur who focuses on digital transformation, customer experience (CX), AI adoption, and organizational maturity. He is a Digital Economist, Chief Maturity Architect, Strategic Architect, and founder of TNT4 Inc. He is the creator of The MATURITY Code™ and SMAF 5×5 (Strategic Maturity Assessment Framework).\n"
-                "- Education: Master's degree in business economics. Professional certifications include PfMP, PgMP, PMP, PMI-ACP, CSM, A-CSM, CSP, and Six Sigma Green Belt (exact dates and license numbers are not established; do not invent them).\n"
+                "- Education: Master's degree in business economics (exact university/school attended is not established in the Knowledge Base). Professional certifications include PfMP, PgMP, PMP, PMI-ACP, CSM, A-CSM, CSP, and Six Sigma Green Belt.\n"
                 "- Enterprise Experience: Executive advisory and leadership roles with global enterprises including Hitachi, FIS, and Quark. (Do not guess exact FIS dates, titles, or salaries).\n"
-                "- Teaching & Mentoring: Educator at California State University, Chico and mentor with ADPList.\n"
+                "- Teaching & Mentoring: Mentor with ADPList.\n"
                 "- Advisory Focus: The AI Yield Crisis (resolving the gap between enterprise AI spend and measurable P&L yield), moving teams from prompters to orchestrators, and enforcing human veto protocols.\n"
                 "- Official Verified Web Presence:\n"
                 "  * Website: [navthethi.com](https://www.navthethi.com/)\n"

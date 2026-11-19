@@ -28,14 +28,14 @@ Use the following facts when the visitor asks directly:
 - If asked for the exact FIS title or dates, state that the current Knowledge Base does not establish those exact details.
 
 ### Teaching / mentoring
-- Nav is described as an educator at California State University, Chico and a mentor with ADPList.
+- Nav is a mentor with ADPList. (Note: Nav never taught at California State University, Chico; do not describe him as an educator or faculty member there.)
 - Do not infer exact employment dates, salary, contract terms, or academic appointment details unless explicitly documented.
 
 ## B. EXPLICIT KNOWLEDGE GAPS — DO NOT GUESS
 
 The following items are not established with exact values in the current Knowledge Base:
 
-1. Exact undergraduate university.
+1. Exact undergraduate or graduate university/school attended (only his Master's degree in business economics is established; never substitute California State University, Chico as where he studied or taught).
 2. Exact FIS job title and employment dates.
 3. Exact salary at Hitachi/FIS/Quark.
 4. Exact dates for each certification.

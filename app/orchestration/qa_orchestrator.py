@@ -132,6 +132,22 @@ class ConversationQAOrchestrator:
     - Automatically regenerate on validation failure
     """
 
+    # Generic tracker/category labels that must NEVER become standalone meeting reasons.
+    # These are broad topic buckets assigned by the semantic tracker, not user-stated problems.
+    _GENERIC_TOPIC_LABELS: frozenset = frozenset({
+        "digital transformation",
+        "ai strategy",
+        "ai adoption",
+        "customer experience",
+        "cx",
+        "general",
+        "business strategy",
+        "leadership",
+        "technology",
+        "operations",
+        "automation",
+    })
+
     _SESSION_RECAP_QUERY_PATTERN = re.compile(
         r"\b(?:what\s+were\s+we\s+(?:talking|discussing)(?:\s+about)?|"
         r"what\s+did\s+we\s+(?:discuss|talk\s+about)|recap|remind\s+me|"
@@ -1077,18 +1093,24 @@ Rules:
         # rather than the user's problem. If that label is all the extractor found and it shares
         # no words with the stated problem, treat the reason as unresolved.
         tracker_topic = str((conv_metadata.get("semantic_engagement") or {}).get("active_topic") or "").strip()
+        # Treat `prior` as a generic tracker label when:
+        #   (a) its casefold matches a known broad category label, OR
+        #   (b) it equals tracker_topic (case-insensitive) even if raw_problem is empty.
         prior_is_tracker_label = bool(
             prior
-            and tracker_topic
-            and raw_problem
-            and prior.strip().rstrip(".").casefold() == tracker_topic.rstrip(".").casefold()
-            and not self._shares_content_words(prior, raw_problem)
+            and (
+                prior.strip().rstrip(".").casefold() in self._GENERIC_TOPIC_LABELS
+                or (
+                    tracker_topic
+                    and prior.strip().rstrip(".").casefold() == tracker_topic.rstrip(".").casefold()
+                )
+            )
         )
         needs_summary = bool(
             len(raw_problem) > _MEETING_REASON_MAX_CHARS
             or len(prior or "") > _MEETING_REASON_MAX_CHARS
             or multi_turn
-            or prior_is_tracker_label
+            or prior_is_tracker_label  # always summarize when prior is a generic label
             or (has_rolling_summary and not prior)
             or (not prior and getattr(settings, "APPOINTMENT_TOPIC_LLM_FALLBACK", False))
         )
@@ -1101,7 +1123,9 @@ Rules:
                 "(prior=%r, raw_problem_len=%d)", prior, len(raw_problem),
             )
         if prior_is_tracker_label:
-            return self._shorten_for_meeting_reason(raw_problem)
+            # Do NOT echo the generic category label back as the meeting reason.
+            # Use raw_problem if available; otherwise return None so booking asks the user.
+            return self._shorten_for_meeting_reason(raw_problem) if raw_problem else None
         if not prior:
             return None
         return (
@@ -2425,6 +2449,32 @@ Rules:
 
 
     @staticmethod
+    def _chunk_text_for_stream(text: str, chunk_size: int = 24) -> List[str]:
+        """Split text into small word-boundary chunks preserving exact characters and whitespace.
+
+        Guarantee: ''.join(chunks) == text
+        """
+        if not text:
+            return []
+        if len(text) <= chunk_size:
+            return [text]
+
+        tokens = re.findall(r"\S+\s*|\s+", text)
+        chunks: List[str] = []
+        current_chunk = ""
+        for tok in tokens:
+            if not current_chunk:
+                current_chunk = tok
+            elif len(current_chunk) + len(tok) <= chunk_size:
+                current_chunk += tok
+            else:
+                chunks.append(current_chunk)
+                current_chunk = tok
+        if current_chunk:
+            chunks.append(current_chunk)
+        return chunks
+
+    @staticmethod
     def _format_stream_response(qa_response: QAResponse) -> List[Dict[str, Any]]:
         """Format a QAResponse into streaming token and completion events."""
         status_val = qa_response.status.value if hasattr(qa_response.status, "value") else qa_response.status
@@ -2647,6 +2697,10 @@ Rules:
                     pending_offer = conv_metadata.pop("pending_appointment_offer", None)
                     topic = pending_offer.get("topic") if isinstance(pending_offer, dict) else ""
                     if topic and AppointmentBookingService.is_pure_contact_request(topic):
+                        topic = ""
+                    # Clear generic tracker-category labels so we always go through
+                    # _resolve_booking_issue() to synthesize the real user-stated problem.
+                    if topic and topic.strip().rstrip(".").casefold() in self._GENERIC_TOPIC_LABELS:
                         topic = ""
                     if topic and len(topic) > _MEETING_REASON_MAX_CHARS:
                         # Pending offers store the raw problem statement; summarize it.
@@ -4973,7 +5027,7 @@ Rules:
                             "Professional Background & Education:\n"
                             "- Master's degree in business economics.\n"
                             "- Executive advisory and leadership roles with global enterprises including Hitachi, FIS, and Quark.\n"
-                            "- Educator at California State University, Chico and mentor with ADPList."
+                            "- Mentor with ADPList."
                         ),
                         similarity_score=1.0,
                         token_count=240,
@@ -5736,7 +5790,26 @@ Rules:
                 metadata={"pipeline_metadata": pipeline_metadata.model_dump()}
             )
 
+    # Server-only diagnostics that must never reach the browser (policy reason codes, model/cost info, etc.).
+    _CLIENT_HIDDEN_METADATA_KEYS = frozenset({"pipeline_metadata", "security", "output_guard"})
+
+    @classmethod
+    def _sanitize_client_event(cls, event: Any) -> Any:
+        """Strip server-only diagnostics from an event before it is sent to the client."""
+        if not isinstance(event, dict) or getattr(settings, "EXPOSE_DEBUG_METADATA", False):
+            return event
+        cleaned = {k: v for k, v in event.items() if k not in cls._CLIENT_HIDDEN_METADATA_KEYS}
+        meta = cleaned.get("metadata")
+        if isinstance(meta, dict):
+            cleaned["metadata"] = {k: v for k, v in meta.items() if k not in cls._CLIENT_HIDDEN_METADATA_KEYS}
+        return cleaned
+
     async def answer_stream(self, request: QARequest):
+        """Public streaming entry point. Every event is cleaned before it leaves the server."""
+        async for event in self._answer_stream_internal(request):
+            yield self._sanitize_client_event(event)
+
+    async def _answer_stream_internal(self, request: QARequest):
         """
         Stream answer tokens for a user question through the complete pipeline.
 
@@ -6879,7 +6952,7 @@ Rules:
                             "Professional Background & Education:\n"
                             "- Master's degree in business economics.\n"
                             "- Executive advisory and leadership roles with global enterprises including Hitachi, FIS, and Quark.\n"
-                            "- Educator at California State University, Chico and mentor with ADPList."
+                            "- Mentor with ADPList."
                         ),
                         similarity_score=1.0,
                         token_count=240,
@@ -7281,9 +7354,6 @@ Rules:
                     has_assessment_objection=has_assessment_objection
                 )
 
-                # Emit validated tokens
-                yield {"type": "token", "token": full_response}
-
             if not full_response or not full_response.strip():
                 logger.error(
                     f"LLM response generation produced empty or whitespace-only response for request_id={request_id}"
@@ -7345,6 +7415,17 @@ Rules:
                 metadata=conv_metadata
             )
 
+            # Stream validated chunks to the client
+            for chunk in self._chunk_text_for_stream(full_response):
+                yield {"type": "token", "token": chunk}
+                await asyncio.sleep(0.01)
+
+            done_metadata = {
+                "pipeline_metadata": pipeline_metadata.model_dump(),
+            }
+            if "output_guard" in _stream_done_meta:
+                done_metadata["output_guard"] = _stream_done_meta["output_guard"]
+
             yield {
                 "type": "done",
                 "answer": full_response,
@@ -7352,6 +7433,7 @@ Rules:
                 "conversation_id": conversation_id,
                 "session_id": guest_session.session_id,
                 "request_id": request_id,
+                "metadata": done_metadata,
                 **_stream_done_meta
             }
 
@@ -9290,7 +9372,6 @@ Rules:
         )
         # Collapse orphan numbered-list newlines, e.g. "1.\nData Availability" -> "1. Data Availability".
         text = re.sub(r"(?m)^(\d+\.)[ \t]*\r?\n+[ \t]*", r"\1 ", text)
-        cleaned = cls._ROBOTIC_OPENER_PATTERN.sub("", text).strip()
         cleaned = cls._ROBOTIC_OPENER_PATTERN.sub("", text).strip()
         cleaned = cls._UNSUPPORTED_ATTRIBUTION_PATTERN.sub("", cleaned).strip()
         cleaned = cls._enrich_youtube_hyperlinks_with_titles(cleaned, evidence)
