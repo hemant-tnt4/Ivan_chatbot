@@ -59,6 +59,12 @@ class Settings(BaseSettings):
     LLM_DEFAULT_TEMPERATURE: float = 0.7
     LLM_DEFAULT_MAX_TOKENS: Optional[int] = 400
 
+    # Ivan Availability Monitoring
+    IVAN_AVAILABILITY_ENABLED: bool = True
+    IVAN_HANDSHAKE_INTERVAL_SECONDS: int = Field(default=900, gt=0)
+    IVAN_HANDSHAKE_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0)
+    IVAN_CANARY_MAX_TOKENS: int = Field(default=1, ge=1)
+
     # Embedding Configuration
     EMBEDDING_MODEL: str = "text-embedding-3-small"
     EMBEDDING_DIMENSION: int = 1536

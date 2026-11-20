@@ -17,6 +17,38 @@ from app.llm.exceptions import (
 from app.core.config import settings
 from app.core.logging import logger
 from app.llm.pricing import calculate_llm_cost
+from app.services.availability import availability_manager
+
+
+async def _safe_mark_unavailable(reason_code: str) -> None:
+    """Safely record an OpenRouter failure without disrupting the caller."""
+    try:
+        await availability_manager.mark_unavailable(reason_code=reason_code)
+    except Exception:
+        logger.exception("Failed to update Ivan availability state; chat behavior preserved")
+
+
+def _fire_mark_unavailable(reason_code: str) -> None:
+    """Schedule an availability update from a synchronous context."""
+    try:
+        loop = asyncio.get_event_loop()
+        if loop.is_running():
+            loop.create_task(availability_manager.mark_unavailable(reason_code=reason_code))
+    except Exception:
+        pass
+
+
+def _classify_http_error_reason(status_code: int) -> str:
+    """Map an HTTP status code to a sanitized availability reason code."""
+    if status_code in (401, 403):
+        return "openrouter_authentication_error"
+    if status_code == 402:
+        return "openrouter_billing_error"
+    if status_code == 429:
+        return "openrouter_rate_limit"
+    if status_code >= 500:
+        return "openrouter_server_error"
+    return "openrouter_http_error"
 
 
 class OpenRouterProvider(LLMProvider):
@@ -109,9 +141,9 @@ class OpenRouterProvider(LLMProvider):
                     if response.status_code != 200:
                         error_body = await response.aread()
                         logger.error(
-                            f"OpenRouter streaming error ({response.status_code}): "
-                            f"{error_body.decode('utf-8', errors='ignore')}"
+                            f"OpenRouter streaming request failed with status {response.status_code}"
                         )
+                        await _safe_mark_unavailable("openrouter_stream_error")
                         fallback = await self.generate(request)
                         yield fallback.content
                         return
@@ -136,8 +168,9 @@ class OpenRouterProvider(LLMProvider):
 
             except Exception as e:
                 logger.warning(
-                    f"OpenRouter streaming failed ({e}), falling back to non-streaming generate"
+                    "OpenRouter streaming failed, falling back to non-streaming generate"
                 )
+                await _safe_mark_unavailable("openrouter_stream_error")
                 fallback = await self.generate(request)
                 yield fallback.content
 
@@ -165,18 +198,22 @@ class OpenRouterProvider(LLMProvider):
                 return self._parse_openrouter_response(data, request.request_id, request.model)
 
             except httpx.TimeoutException:
+                await _safe_mark_unavailable("openrouter_timeout")
                 raise LLMTimeoutError(
                     "OpenRouter request timed out",
                     details={"timeout": self.timeout}
                 )
             except httpx.HTTPStatusError as e:
+                await _safe_mark_unavailable(_classify_http_error_reason(e.response.status_code))
                 self._handle_http_error(e)
             except httpx.RequestError as e:
+                await _safe_mark_unavailable("openrouter_network_error")
                 raise LLMUnavailableError(
                     f"OpenRouter connection error: {str(e)}",
                     details={"error_type": type(e).__name__}
                 )
             except Exception as e:
+                await _safe_mark_unavailable("openrouter_invalid_response")
                 raise LLMProviderError(
                     f"Unexpected OpenRouter error: {str(e)}",
                     details={"error_type": type(e).__name__}
@@ -249,6 +286,7 @@ class OpenRouterProvider(LLMProvider):
             # Validate that visible assistant content is present
             if not content:
                 has_reasoning = bool(message.get("reasoning") or message.get("reasoning_content"))
+                _fire_mark_unavailable("openrouter_invalid_response")
                 raise LLMProviderError(
                     "OpenRouter response contained no visible content",
                     details={

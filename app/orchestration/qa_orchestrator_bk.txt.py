@@ -2664,28 +2664,14 @@ Rules:
                     booking_confirmation_context = dict(conv_metadata)
                     conv_metadata.pop("booking_confirmation_state", None)
                     pending_offer = conv_metadata.pop("pending_appointment_offer", None)
-                    topic = pending_offer.get("topic") if isinstance(pending_offer, dict) else ""
-                    if topic and AppointmentBookingService.is_pure_contact_request(topic):
-                        topic = ""
-                    if topic and len(topic) > _MEETING_REASON_MAX_CHARS:
-                        # Pending offers store the raw problem statement; summarize it.
-                        topic = (
-                            await self._resolve_booking_issue(conversation_context, conv_metadata, user_memory)
-                            or self._shorten_for_meeting_reason(topic)
-                            or ""
-                        )
-                    if not topic:
-                        extracted = AppointmentBookingService.extract_issue_from_user_message(request.question)
-                        if extracted and not AppointmentBookingService.is_pure_contact_request(extracted):
-                            topic = extracted
-                        elif is_topic_response:
-                            topic = request.question.strip().rstrip(".?!")
-                    if not topic:
-                        topic = await self._resolve_booking_issue(conversation_context, conv_metadata, user_memory) or ""
-                    if topic:
-                        topic = AppointmentBookingService.normalize_meeting_reason(topic) or topic
-                    if topic and AppointmentBookingService.is_pure_contact_request(topic):
-                        topic = ""
+                    topic = await self._resolve_booking_issue(
+                     conversation_context,
+                     conv_metadata,
+                     user_memory,
+                     current_message=request.question,
+                 ) or ""
+                if topic:
+                    conv_metadata["normalized_meeting_reason"] = topic
                     initial_details = self._build_initial_details(intent_result, user_memory, issue=topic)
 
                     booking_turn = await AppointmentBookingService(
@@ -3155,27 +3141,12 @@ Rules:
 
         implicit_match = None if (is_blocked_from_booking or not is_appointment_eligible) else AppointmentBookingService.IMPLICIT_TALK_NAV_PATTERN.search(request.question)
         if implicit_match:
-            topic = ""
-            if implicit_match.groups():
-                for g in implicit_match.groups():
-                    if g:
-                        topic = g.strip()
-                        break
-            if not topic:
-                extracted = AppointmentBookingService.extract_issue_from_user_message(request.question)
-                if not extracted and getattr(settings, "APPOINTMENT_TOPIC_LLM_FALLBACK", False):
-                    booking_svc = AppointmentBookingService(self.session)
-                    extracted = await booking_svc._extract_issue_with_llm_fallback(request.question)
-                if extracted and not AppointmentBookingService.is_pure_contact_request(extracted):
-                    topic = extracted
-            if topic and AppointmentBookingService.is_pure_contact_request(topic):
-                topic = ""
-            if not topic:
-                topic = await self._resolve_booking_issue(
-                    conversation_context, conv_metadata, user_memory
-                ) or ""
-            if topic and AppointmentBookingService.is_pure_contact_request(topic):
-                topic = ""
+            topic = await self._resolve_booking_issue(
+                conversation_context,
+                conv_metadata,
+                user_memory,
+                current_message=request.question,
+            ) or ""
             offer_text = await self._generate_booking_offer_response(
                 request=request,
                 conversation_context=conversation_context,
@@ -3211,12 +3182,12 @@ Rules:
             return qa_response
 
         if not is_blocked_from_booking and is_appointment_eligible and AppointmentBookingService.BOOKING_INTENT_PATTERN.search(request.question):
-            prior_problem = await self._resolve_booking_issue(
-                conversation_context, conv_metadata, user_memory
-            )
-            if prior_problem and AppointmentBookingService.is_pure_contact_request(prior_problem):
-                prior_problem = None
-            offer_topic = prior_problem or ""
+            offer_topic = await self._resolve_booking_issue(
+                conversation_context,
+                conv_metadata,
+                user_memory,
+                current_message=request.question,
+            ) or ""
 
             offer_text = await self._generate_booking_offer_response(
                 request=request,
@@ -3275,21 +3246,16 @@ Rules:
         info_query, booking_query = self._split_mixed_query(eff_q)
         mixed_initial_details = {}
 
-        # 1. Booking Reason: Extract only from booking_query or verified context.
-        extracted_issue = AppointmentBookingService.extract_issue_from_user_message(booking_query)
-        if extracted_issue and not AppointmentBookingService.is_pure_contact_request(extracted_issue):
-            mixed_initial_details["issue"] = (
-                AppointmentBookingService.normalize_meeting_reason(extracted_issue) or extracted_issue
-            )
+        # 1. Booking Reason: Resolve semantically from booking_query and verified context.
+        prior_topic = await self._resolve_booking_issue(
+            conversation_context,
+            conv_metadata,
+            user_memory,
+            current_message=booking_query or request.question,
+        )
+        if prior_topic:
+            mixed_initial_details["issue"] = prior_topic
         else:
-            prior_topic = await self._resolve_booking_issue(
-                conversation_context,
-                conv_metadata,
-                user_memory
-            )
-            if prior_topic and not AppointmentBookingService.is_pure_contact_request(prior_topic):
-                mixed_initial_details["issue"] = prior_topic
-            else:
                 guest_match = re.search(
                     r"\b(scott\s+brinker|bill\s+schmarzo|rhona(?:\s+bradshaw)?|antonio\s+nieto[- ]rodriguez|germain\s+st-denis)\b",
                     info_query,
@@ -3550,7 +3516,10 @@ Rules:
             else:
                 if is_explicit_consent or is_renewed_intent:
                     prior_problem = await self._resolve_booking_issue(
-                        conversation_context, conv_metadata, user_memory
+                        conversation_context,
+                        conv_metadata,
+                        user_memory,
+                        current_message=request.question,
                     )
                     actual_initial_details = self._build_initial_details(
                         intent_result,
@@ -3791,12 +3760,15 @@ Rules:
                     )
 
             conv_metadata = dict(conversation_context.metadata or {})
-            if not conv_metadata.get("normalized_meeting_reason"):
-                prior_topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory)
-                if not prior_topic and existing_booking and existing_booking.status != BookingStatus.CONFIRMED.value and existing_booking.issue:
-                    prior_topic = AppointmentBookingService.normalize_meeting_reason(existing_booking.issue)
-                if prior_topic and not AppointmentBookingService.is_factual_media_lookup(prior_topic):
-                    conv_metadata["normalized_meeting_reason"] = prior_topic
+            if (
+                not conv_metadata.get("normalized_meeting_reason")
+                and existing_booking
+                and existing_booking.status == BookingStatus.PENDING.value
+                and existing_booking.issue
+            ):
+                norm_issue = AppointmentBookingService.normalize_meeting_reason(existing_booking.issue)
+                if norm_issue:
+                    conv_metadata["normalized_meeting_reason"] = norm_issue
             is_early_objection = bool(self.lead_classifier.is_objection(request.question))
 
             # Guardrail: If user previously declined booking, cancel any lingering unconfirmed pending booking in DB
@@ -4332,10 +4304,15 @@ Rules:
                 self._reset_booking_state(conv_metadata, LeadIntentState.HIGH_INTENT)
                 if not initial_details.get("issue"):
                     prior_problem = await self._resolve_booking_issue(
-                        conversation_context, conv_metadata, user_memory
+                        conversation_context,
+                        conv_metadata,
+                        user_memory,
+                        current_message=request.question,
                     )
-                    if prior_problem and not AppointmentBookingService.is_pure_contact_request(prior_problem):
+                    if prior_problem:
                         initial_details["issue"] = prior_problem
+                    else:
+                        conv_metadata["normalized_meeting_reason"] = None
                 if initial_details.get("issue"):
                     initial_details["issue"] = (
                         AppointmentBookingService.normalize_meeting_reason(initial_details["issue"])
@@ -5854,12 +5831,15 @@ Rules:
                     )
 
             conv_metadata = dict(conversation_context.metadata or {})
-            if not conv_metadata.get("normalized_meeting_reason"):
-                prior_topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory)
-                if not prior_topic and existing_booking and existing_booking.status != BookingStatus.CONFIRMED.value and existing_booking.issue:
-                    prior_topic = AppointmentBookingService.normalize_meeting_reason(existing_booking.issue)
-                if prior_topic and not AppointmentBookingService.is_factual_media_lookup(prior_topic):
-                    conv_metadata["normalized_meeting_reason"] = prior_topic
+            if (
+                not conv_metadata.get("normalized_meeting_reason")
+                and existing_booking
+                and existing_booking.status == BookingStatus.PENDING.value
+                and existing_booking.issue
+            ):
+                norm_issue = AppointmentBookingService.normalize_meeting_reason(existing_booking.issue)
+                if norm_issue:
+                    conv_metadata["normalized_meeting_reason"] = norm_issue
             is_early_objection = bool(self.lead_classifier.is_objection(request.question))
 
             is_previously_declined = conv_metadata.get("lead_intent_state") == LeadIntentState.NOT_INTERESTED.value
@@ -6252,20 +6232,16 @@ Rules:
             if (is_explicit_consent or is_renewed_intent) and not is_early_objection:
                 self._reset_booking_state(conv_metadata, LeadIntentState.HIGH_INTENT)
                 if not initial_details.get("issue"):
-                    prior_prob = await self._resolve_booking_issue(conversation_context, conv_metadata, user_memory)
-                    if not prior_prob and getattr(settings, "APPOINTMENT_TOPIC_LLM_FALLBACK", False):
-                        if conversation_context and getattr(conversation_context, "recent_messages", None):
-                            booking_svc = AppointmentBookingService(self.session)
-                            for msg in reversed(conversation_context.recent_messages):
-                                role = getattr(msg, "role", None)
-                                role_val = getattr(role, "value", role)
-                                if role_val in (MessageRole.USER, "user", "User"):
-                                    cand_issue = await booking_svc._extract_issue_with_llm_fallback(getattr(msg, "content", ""))
-                                    if cand_issue and not AppointmentBookingService.is_pure_contact_request(cand_issue):
-                                        prior_prob = cand_issue
-                                        break
-                    if prior_prob and not AppointmentBookingService.is_pure_contact_request(prior_prob):
+                    prior_prob = await self._resolve_booking_issue(
+                        conversation_context,
+                        conv_metadata,
+                        user_memory,
+                        current_message=request.question,
+                    )
+                    if prior_prob:
                         initial_details["issue"] = prior_prob
+                    else:
+                        conv_metadata["normalized_meeting_reason"] = None
                 if initial_details.get("issue"):
                     initial_details["issue"] = (
                         AppointmentBookingService.normalize_meeting_reason(initial_details["issue"])

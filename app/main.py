@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from app.api.v1.appointments import router as appointments_router
 from app.api.v1.verification import router as verification_router
 from app.api.v1.dependencies import validate_auth_configuration
 from app.api.v1.health import router as health_router
+from app.api.v1.status import router as status_router
 from app.conversation_ai.router import router as ghl_router
 from app.admin.router import router as admin_router
 from app.core.config import settings
@@ -31,8 +33,41 @@ async def lifespan(app: FastAPI):
     logger.info(f"Starting {settings.PROJECT_NAME} in environment: {settings.ENVIRONMENT}")
     from app.db.init_db import initialize_database_and_seed
     await initialize_database_and_seed()
+
+    # Availability monitoring startup
+    _monitor_task = None
+    if settings.IVAN_AVAILABILITY_ENABLED:
+        from app.services.availability import availability_manager
+        try:
+            logger.info("Running initial Ivan availability handshake...")
+            await availability_manager.run_handshake()
+        except Exception:
+            logger.exception("Initial Ivan availability handshake failed; Ivan starts UNAVAILABLE")
+        try:
+            _monitor_task = asyncio.create_task(
+                availability_manager.run_periodic_monitor(),
+                name="ivan_availability_monitor"
+            )
+            logger.info("Ivan availability monitor started (interval=%ss)", settings.IVAN_HANDSHAKE_INTERVAL_SECONDS)
+        except Exception:
+            logger.exception("Failed to start Ivan availability monitor task")
+
     yield
+
+    # Availability monitoring shutdown
     logger.info("Shutting down application...")
+    if settings.IVAN_AVAILABILITY_ENABLED:
+        from app.services.availability import availability_manager
+        try:
+            await availability_manager.stop()
+        except Exception:
+            logger.exception("Error stopping availability manager")
+        if _monitor_task is not None and not _monitor_task.done():
+            _monitor_task.cancel()
+            try:
+                await _monitor_task
+            except (asyncio.CancelledError, Exception):
+                pass
 
 
 def create_app() -> FastAPI:
@@ -74,6 +109,7 @@ async def ai_engine_exception_handler(request: Request, exc: AIEngineException):
 
 # Include Routers
 app.include_router(health_router, prefix="/api/v1")
+app.include_router(status_router, prefix="/api/v1")
 app.include_router(chat_router, prefix="/api/v1")
 app.include_router(crawl_router, prefix="/api/v1")
 app.include_router(appointments_router, prefix="/api/v1")

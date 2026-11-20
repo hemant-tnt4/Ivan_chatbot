@@ -74,6 +74,7 @@ async def test_accepted_offer_parity_answer_and_stream(mock_doc_repo):
         conversation_id="test_conversation_id",
         contact_id="test_contact_id",
         user_id="test_user_id",
+        session_id="test_session_id",
         metadata={},
         recent_messages=[]
     )

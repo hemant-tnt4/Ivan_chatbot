@@ -1,6 +1,6 @@
 import pytest
 import asyncio
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 
 from app.llm.providers.openrouter import OpenRouterProvider
@@ -583,3 +583,141 @@ async def test_parse_openrouter_response_structured_content_blocks(provider, sam
     response = provider._parse_openrouter_response(response_data, "req-123", sample_request.model)
     assert response.content == "Part 1. Part 2."
 
+
+# ---------------------------------------------------------------------------
+# Availability Monitoring Hooks & Streaming Fallback Tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_streaming_error_marks_unavailable_and_runs_fallback_success(provider, sample_request):
+    """19, 20, 21, 22. Stream error marks unavailable, runs fallback, returns fallback answer, stays unavailable."""
+    from app.services.availability import availability_manager
+
+    # Start available
+    await availability_manager.complete_handshake_success()
+    assert (await availability_manager.get_public_status())["ivan_available"] is True
+
+    fallback_response = LLMResponse(content="Fallback answer from non-streaming", model="gpt-4")
+
+    # Mock client.stream to simulate HTTP 500 response
+    mock_resp = MagicMock()
+    mock_resp.status_code = 500
+    mock_resp.aread = AsyncMock(return_value=b'{"error": "Internal Server Error"}')
+
+    class MockStreamContext:
+        async def __aenter__(self):
+            return mock_resp
+        async def __aexit__(self, *args):
+            pass
+
+    with patch.object(httpx.AsyncClient, "stream", return_value=MockStreamContext()):
+        with patch.object(provider, "generate", new_callable=AsyncMock) as mock_gen:
+            mock_gen.return_value = fallback_response
+
+            chunks = []
+            async for token in provider.stream(sample_request):
+                chunks.append(token)
+
+            # Fallback answer was returned to current user
+            assert "".join(chunks) == "Fallback answer from non-streaming"
+            mock_gen.assert_called_once_with(sample_request)
+
+            # Ivan is UNAVAILABLE
+            assert (await availability_manager.get_public_status())["ivan_available"] is False
+            snap = await availability_manager.get_snapshot()
+            assert snap.reason_code == "openrouter_stream_error"
+
+
+@pytest.mark.asyncio
+async def test_streaming_error_followed_by_fallback_failure_leaves_unavailable(provider, sample_request):
+    """23. Stream error with failed fallback raises and leaves Ivan UNAVAILABLE."""
+    from app.services.availability import availability_manager
+
+    await availability_manager.complete_handshake_success()
+
+    mock_resp = MagicMock()
+    mock_resp.status_code = 502
+    mock_resp.aread = AsyncMock(return_value=b'Bad Gateway')
+
+    class MockStreamContext:
+        async def __aenter__(self):
+            return mock_resp
+        async def __aexit__(self, *args):
+            pass
+
+    with patch.object(httpx.AsyncClient, "stream", return_value=MockStreamContext()):
+        with patch.object(provider, "generate", new_callable=AsyncMock) as mock_gen:
+            mock_gen.side_effect = LLMUnavailableError("Fallback also failed")
+
+            with pytest.raises(LLMUnavailableError):
+                async for _ in provider.stream(sample_request):
+                    pass
+
+            assert (await availability_manager.get_public_status())["ivan_available"] is False
+
+
+@pytest.mark.asyncio
+async def test_generate_http_402_marks_unavailable_with_billing_error(provider, sample_request):
+    """7. HTTP 402 marks Ivan UNAVAILABLE with reason 'openrouter_billing_error'."""
+    from app.services.availability import availability_manager
+
+    await availability_manager.complete_handshake_success()
+
+    mock_response = MagicMock()
+    mock_response.status_code = 402
+    mock_response.text = '{"error": {"message": "Insufficient credits"}}'
+    http_error = httpx.HTTPStatusError("Payment Required", request=MagicMock(), response=mock_response)
+
+    with patch.object(httpx.AsyncClient, "post", side_effect=http_error):
+        with pytest.raises(LLMInvalidRequestError):
+            await provider.generate(sample_request)
+
+        assert (await availability_manager.get_public_status())["ivan_available"] is False
+        snap = await availability_manager.get_snapshot()
+        assert snap.reason_code == "openrouter_billing_error"
+
+
+@pytest.mark.asyncio
+async def test_availability_recording_failure_does_not_break_generate(provider, sample_request):
+    """39. If availability_manager.mark_unavailable raises, generate still behaves normally."""
+    from app.services.availability import availability_manager
+
+    mock_response = MagicMock()
+    mock_response.status_code = 503
+    mock_response.text = 'Service Unavailable'
+    http_error = httpx.HTTPStatusError("Service Unavailable", request=MagicMock(), response=mock_response)
+
+    with patch.object(httpx.AsyncClient, "post", side_effect=http_error):
+        with patch.object(availability_manager, "mark_unavailable", side_effect=RuntimeError("State lock broken")):
+            # Must raise the expected LLMUnavailableError without failing on availability tracking
+            with pytest.raises(LLMUnavailableError):
+                await provider.generate(sample_request)
+
+
+@pytest.mark.asyncio
+async def test_availability_recording_failure_does_not_break_stream_fallback(provider, sample_request):
+    """40. If availability_manager.mark_unavailable raises, stream fallback still executes."""
+    from app.services.availability import availability_manager
+
+    fallback_response = LLMResponse(content="Safe fallback content", model="gpt-4")
+    mock_resp = MagicMock()
+    mock_resp.status_code = 500
+    mock_resp.aread = AsyncMock(return_value=b"Server error")
+
+    class MockStreamContext:
+        async def __aenter__(self):
+            return mock_resp
+        async def __aexit__(self, *args):
+            pass
+
+    with patch.object(httpx.AsyncClient, "stream", return_value=MockStreamContext()):
+        with patch.object(provider, "generate", new_callable=AsyncMock) as mock_gen:
+            mock_gen.return_value = fallback_response
+            with patch.object(availability_manager, "mark_unavailable", side_effect=RuntimeError("Tracking down")):
+                chunks = []
+                async for token in provider.stream(sample_request):
+                    chunks.append(token)
+
+                assert "".join(chunks) == "Safe fallback content"
+                mock_gen.assert_called_once_with(sample_request)

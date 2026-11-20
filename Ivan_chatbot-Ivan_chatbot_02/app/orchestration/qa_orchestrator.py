@@ -1020,7 +1020,7 @@ class ConversationQAOrchestrator:
             conv_metadata = dict(conversation_context.metadata or {})
             if not conv_metadata.get("normalized_meeting_reason"):
                 prior_topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory)
-                if not prior_topic and existing_booking and existing_booking.status != BookingStatus.CONFIRMED.value and existing_booking.issue:
+                if not prior_topic and existing_booking and existing_booking.status == BookingStatus.PENDING.value and existing_booking.issue:
                     prior_topic = AppointmentBookingService.normalize_meeting_reason(existing_booking.issue)
                 if prior_topic:
                     conv_metadata["normalized_meeting_reason"] = prior_topic
@@ -3168,7 +3168,7 @@ class ConversationQAOrchestrator:
             conv_metadata = dict(conversation_context.metadata or {})
             if not conv_metadata.get("normalized_meeting_reason"):
                 prior_topic = self._extract_prior_problem_from_conversation(conversation_context, conv_metadata, user_memory)
-                if not prior_topic and existing_booking and existing_booking.status != BookingStatus.CONFIRMED.value and existing_booking.issue:
+                if not prior_topic and existing_booking and existing_booking.status == BookingStatus.PENDING.value and existing_booking.issue:
                     prior_topic = AppointmentBookingService.normalize_meeting_reason(existing_booking.issue)
                 if prior_topic:
                     conv_metadata["normalized_meeting_reason"] = prior_topic

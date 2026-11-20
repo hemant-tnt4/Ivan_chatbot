@@ -99,8 +99,8 @@ class TestLLMTopicFallbackPolicy:
             "can you share nav's linkedin profile please",
         ):
             assert await service._extract_issue_with_llm_fallback(message) is None, message
-        # Greeting/chit-chat is already handled by the deterministic layer.
-        assert await service._extract_issue_with_llm_fallback("Hi how are you") == "how are you"
+        # Greeting/chit-chat is rejected and never reaches the LLM.
+        assert await service._extract_issue_with_llm_fallback("Hi how are you") is None
         topic.extract_topic.assert_not_called()
 
 
@@ -214,3 +214,73 @@ async def test_handle_chat_turn_persists_llm_fallback_topic():
     assert metadata["missing_fields"] == ["name", "email", "company_name", "phone"]
     assert "name" in reply.lower()
     service.topic_normalizer.extract_topic.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_handle_chat_turn_respects_external_llm_issue_resolution():
+    conv_id = uuid.uuid4()
+    session = AsyncMock()
+    created_bookings = []
+
+    conversation = ConversationModel(
+        id=conv_id,
+        session_id="test-session",
+        owner_session_hash=hash_session_token("test-session"),
+        current_topic="stale topic from database",
+        conv_metadata={},
+    )
+
+    def fake_add(model):
+        if isinstance(model, AppointmentModel):
+            created_bookings.append(model)
+
+    session.add = MagicMock(side_effect=fake_add)
+
+    def execute(statement, *_args, **_kwargs):
+        entity = statement.column_descriptions[0].get("entity") if statement.column_descriptions else None
+        result = MagicMock()
+        if entity is ConversationModel:
+            result.scalar_one_or_none.return_value = conversation
+            result.scalars.return_value.first.return_value = conversation
+        elif entity is AppointmentModel:
+            result.scalar_one_or_none.return_value = None
+            result.scalars.return_value.first.return_value = None
+            result.scalars.return_value.all.return_value = []
+        else:
+            result.scalar_one_or_none.return_value = None
+            result.scalars.return_value.first.return_value = None
+            result.scalars.return_value.all.return_value = []
+        return result
+
+    def get(model, _key):
+        if model is ConversationModel:
+            return conversation
+        return None
+
+    session.execute.side_effect = execute
+    session.get.side_effect = get
+
+    service = AppointmentBookingService(
+        session,
+        topic_normalizer=_fake_normalizer("book an appoinment with nav"),
+    )
+    service._get_prior_issue_from_conversation = AsyncMock(return_value="stale prior issue")
+
+    reply, metadata = await service.handle_chat_turn(
+        conv_id,
+        None,
+        "book an appoinment with nav",
+        initial_details={},
+        force_booking_intent=True,
+        confirmation_context={"booking_issue_resolved_by_llm": True},
+    )
+
+    assert len(created_bookings) == 1
+    new_booking = created_bookings[0]
+    assert new_booking.issue is None
+    service._get_prior_issue_from_conversation.assert_not_called()
+    assert metadata["state"] == "collecting_details"
+    assert "issue" in metadata["missing_fields"]
+    assert metadata["missing_fields"][0] == "issue"
+    assert "reason for your meeting" in reply.lower()
+

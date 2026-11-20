@@ -1302,6 +1302,10 @@ class AppointmentBookingService:
         # of regexes; the LLM proposal fires only when the regex layer fails
         # and the cheap eligibility gate accepts the message. The result is
         # consumed at the same guarded capture point as before.
+        issue_resolved_externally = bool(
+            isinstance(confirmation_context, dict)
+            and confirmation_context.get("booking_issue_resolved_by_llm")
+        )
         prelock_issue = await self._extract_issue_with_llm_fallback(user_message)
         result = await self.session.execute(
             select(AppointmentModel)
@@ -1723,6 +1727,8 @@ class AppointmentBookingService:
                 )
                 if isinstance(mem_facts, dict):
                     for k in ("name", "email", "phone", "company", "company_name", "issue"):
+                        if k == "issue" and issue_resolved_externally:
+                            continue
                         if k in mem_facts and k not in combined_details:
                             if (
                                 k == "issue"
@@ -1760,6 +1766,8 @@ class AppointmentBookingService:
             )
             for past_appt in past_appts_res.scalars().all():
                 for k in ("name", "company_name", "phone", "issue"):
+                    if k == "issue" and issue_resolved_externally:
+                        continue
                     val = getattr(past_appt, k, None)
                     if val and not combined_details.get(k):
                         if k == "company_name" and not self.is_valid_company_name(val, issue=combined_details.get("issue")):
@@ -1776,8 +1784,9 @@ class AppointmentBookingService:
         issue_provided_in_turn = False
         if not combined_details.get("issue") and not booking.issue:
             current_issue = None
-            if asked_field in (None, "issue") or self.ISSUE_PATTERN.search(user_message):
-                current_issue = prelock_issue
+            if not (is_new_booking and issue_resolved_externally):
+                if asked_field in (None, "issue") or self.ISSUE_PATTERN.search(user_message):
+                    current_issue = prelock_issue
             if (
                 current_issue
                 and looks_like_plain_name
@@ -1793,7 +1802,7 @@ class AppointmentBookingService:
                 combined_details["issue"] = current_issue
                 issue_provided_in_turn = True
 
-            if not combined_details.get("issue"):
+            if not combined_details.get("issue") and not issue_resolved_externally:
                 if (
                     conversation
                     and isinstance(getattr(conversation, "current_topic", None), str)
@@ -1994,6 +2003,7 @@ class AppointmentBookingService:
                 user_message,
                 is_new_booking=is_new_booking,
                 asked_field=asked_field,
+                skip_issue_extraction=bool(is_new_booking and issue_resolved_externally),
             )
         except InvalidBookingRequest as exc:
             await self.session.commit()
@@ -3331,6 +3341,7 @@ class AppointmentBookingService:
         message: str,
         is_new_booking: bool = False,
         asked_field: Optional[str] = None,
+        skip_issue_extraction: bool = False,
     ) -> None:
         missing_before = self._missing_fields(booking)
         asked = lambda field: asked_field == field
@@ -3458,7 +3469,7 @@ class AppointmentBookingService:
                 if normalized_reason:
                     booking.issue = normalized_reason
 
-        if not booking.issue:
+        if not booking.issue and not skip_issue_extraction:
             issue_match = self.ISSUE_PATTERN.search(message)
             if issue_match:
                 extracted_issue = self.normalize_meeting_reason(issue_match.group(1).strip().rstrip(".,"))
