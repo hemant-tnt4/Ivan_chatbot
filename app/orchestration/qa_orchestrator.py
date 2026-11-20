@@ -5,7 +5,7 @@ import re
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from litellm import completion
 from sqlalchemy import select
@@ -1462,6 +1462,176 @@ Rules:
             return False
         return bool(cls._MIXED_BOOKING_PATTERN.search(question))
 
+    # --- Interim booking turn gate (flag: settings.BOOKING_TURN_GATE_ENABLED) -----------
+    _INTERROGATIVE_START = re.compile(
+        r"^\s*(?:what(?:'s|s'?)?|who|whom|whose|where|when|why|how|which)\b", re.IGNORECASE
+    )
+    _FLOW_CATEGORIES = frozenset({
+        BookingResponseCategory.PRIVACY_REFUSAL,
+        BookingResponseCategory.BOOKING_CANCELLATION,
+        BookingResponseCategory.SKIP_REQUEST,
+        BookingResponseCategory.CLARIFICATION_REQUEST,
+    })
+
+    @staticmethod
+    def _booking_gate_enabled() -> bool:
+        return bool(getattr(settings, "BOOKING_TURN_GATE_ENABLED", False))
+
+    def _looks_like_question(self, text: str) -> bool:
+        q = (text or "").strip()
+        return bool(
+            "?" in q
+            or self._INTERROGATIVE_START.search(q)
+            or AppointmentBookingService.INQUIRY_QUESTION_PATTERN.search(q)
+            or AppointmentBookingService.FIELD_QUERY_ISSUE_PATTERN.search(q)
+            or AppointmentBookingService.FIELD_QUERY_NAME_PATTERN.search(q)
+            or AppointmentBookingService.FIELD_QUERY_EMAIL_PATTERN.search(q)
+            or AppointmentBookingService.FIELD_QUERY_PHONE_PATTERN.search(q)
+            or AppointmentBookingService.FIELD_QUERY_COMPANY_PATTERN.search(q)
+            or self._is_informational_query(q)
+            or AppointmentBookingService.is_factual_media_lookup(q)
+        )
+
+    def _should_defer_booking_turn_to_pipeline(
+        self,
+        question: str,
+        intent_result: Optional[IntentResult],
+        booking_resp_cat: Optional[BookingResponseCategory],
+        active_booking: Optional[AppointmentModel] = None,
+    ) -> bool:
+        """True when an active booking should NOT claim this turn."""
+        if not self._booking_gate_enabled():
+            return False
+
+        intent_type = getattr(intent_result, "intent_type", None)
+
+        def _decide(defer: bool, reason: str) -> bool:
+            intent_val = getattr(intent_type, "value", None)
+            cat_val = getattr(booking_resp_cat, "value", None)
+            logger.info(
+                "booking_turn_gate defer=%s reason=%s intent=%s category=%s",
+                defer,
+                reason,
+                intent_val,
+                cat_val,
+                extra={"booking_turn_gate": {
+                    "defer": defer,
+                    "reason": reason,
+                    "intent": intent_val,
+                    "category": cat_val,
+                }},
+            )
+            return defer
+
+        if (question or "").strip() == "__booking_inactivity_timeout__":
+            return _decide(False, "inactivity_timeout")
+        if booking_resp_cat in self._FLOW_CATEGORIES:
+            return _decide(False, "flow_category")
+        if (
+            AppointmentBookingService.BOOKING_INTENT_PATTERN.search(question or "")
+            or AppointmentBookingService.is_resume_booking_request(question)
+            or AppointmentBookingService.is_availability_confirmation_message(question)
+        ):
+            return _decide(False, "explicit_booking_control")
+        if self._looks_like_question(question):
+            return _decide(True, "looks_like_question")
+        if intent_type in (
+            IntentType.INFORMATIONAL,
+            IntentType.COMPANY,
+            IntentType.PERSONA,
+            IntentType.FRAMEWORK,
+        ):
+            return _decide(True, "knowledge_intent")
+        # Positive match to stay: while collecting details, a message that carries no value for
+        # the pending field must not get a canned retry; the normal pipeline answers it instead.
+        if active_booking is not None and str(getattr(active_booking, "state", "")).upper() in (
+            "BOOKING_REQUESTED", "COLLECTING_DETAILS"
+        ):
+            _missing = AppointmentBookingService._missing_fields(active_booking)
+            if _missing and not AppointmentBookingService.message_fits_booking_field(question, _missing[0]):
+                return _decide(True, "not_a_field_value")
+        if booking_resp_cat == BookingResponseCategory.PROVIDED_DETAIL:
+            return _decide(False, "provided_detail")
+        if (
+            intent_type != IntentType.APPOINTMENT_BOOKING
+            and bool(getattr(intent_result, "requires_knowledge", False))
+        ):
+            return _decide(True, "requires_knowledge")
+        return _decide(False, "default_stay_in_booking")
+
+    # --- Deferred-turn booking directive --------------------------------------------------
+    @staticmethod
+    def _norm_for_compare(text: str) -> str:
+        return re.sub(r"[^a-z0-9 ]+", "", re.sub(r"\s+", " ", (text or "").lower())).strip()
+
+    def _is_bare_field_prompt(self, reply: str) -> bool:
+        """True when the reply is only one of the booking service's canned field prompts."""
+        r = self._norm_for_compare(reply)
+        if not r:
+            return False
+        return any(
+            r == self._norm_for_compare(q)
+            for q in AppointmentBookingService.FIELD_QUESTIONS.values()
+        )
+
+    _FIELD_NICE = {
+        "issue": "the reason for the meeting",
+        "name": "your full name",
+        "email": "your email address",
+        "company_name": "your company name",
+        "phone": "your mobile number",
+    }
+
+    def _deterministic_deferred_fallback(self, question: str, active_booking: AppointmentModel) -> str:
+        """Last-resort reply for a deferred turn when the LLM only produced a canned field prompt.
+
+        Built from booking facts, never a bare field request and never 'I didn't catch a name'.
+        """
+        missing = AppointmentBookingService._missing_fields(active_booking)
+        reason = (getattr(active_booking, "issue", None) or "").strip().rstrip(".")
+        asks_reason = bool(re.search(
+            r"\b(?:reason|purpose|topic|subject|agenda|about|regarding|why)\b", question or "", re.IGNORECASE
+        ))
+        if reason and asks_reason:
+            head = f'The reason on file for your meeting is "{reason}".'
+        elif reason:
+            head = (
+                f'I wasn\'t sure how to read that as a booking detail. For reference, the meeting reason on file is "{reason}".'
+            )
+        else:
+            head = "I wasn't sure how to read that as a booking detail."
+        if missing:
+            nxt = self._FIELD_NICE.get(missing[0], missing[0])
+            return f"{head} Whenever you're ready, please share {nxt}, or ask me anything else first."
+        return head
+
+    def _build_deferred_booking_directive(self, active_booking: AppointmentModel) -> str:
+        """Context for a turn the booking gate handed to the normal pipeline.
+
+        The generator otherwise only sees yes/no 'captured' flags, so it cannot answer
+        questions about the booking and falls back to the intake script.
+        """
+        missing = AppointmentBookingService._missing_fields(active_booking)
+        reason = (getattr(active_booking, "issue", None) or "").strip() or "not provided yet"
+        next_prompt = AppointmentBookingService.FIELD_QUESTIONS.get(missing[0]) if missing else None
+        lines = [
+            "BOOKING CONTEXT (the user is partway through booking a meeting with Nav):",
+            f"- Meeting reason on file: {reason}",
+            f"- Details still needed: {', '.join(missing) if missing else 'none'}",
+            "",
+            "The user's latest message does not look like a value for the pending detail. It may be a question, "
+            "a comment, or an answer in an unexpected form.",
+            "- If it seems to be an attempt to give the detail, say what you understood and politely ask them to restate it.",
+            "- Answer it directly and completely first. If it is about the booking itself "
+            "(the reason on file, what has been collected, why a detail is needed), answer from the facts above.",
+            "- Never reply with only a request for a detail.",
+            "- Do not repeat a request you already made in your previous message.",
+            "- After answering, you may add one short, natural sentence inviting them to continue"
+            + (f" (the next detail is: {next_prompt})" if next_prompt else "") + ".",
+            "- Do not show availability, ask for a verification code, or confirm an appointment now.",
+        ]
+        return "\n".join(lines)
+
     @classmethod
     def _split_mixed_query(cls, question: str) -> Tuple[str, str]:
         """
@@ -2552,6 +2722,10 @@ Rules:
                 has_inquiry = bool(
                     AppointmentBookingService.INQUIRY_QUESTION_PATTERN.search(request.question)
                     or "?" in request.question
+                    or (
+                        self._booking_gate_enabled()
+                        and self._INTERROGATIVE_START.search(request.question or "")
+                    )
                 )
                 curr_field = (
                     AppointmentBookingService._missing_fields(existing_booking)[0]
@@ -3706,7 +3880,54 @@ Rules:
             },
         )
 
+    _PIPELINE_ERROR_TEXT = (
+        "I apologize, but I encountered an error processing your question. "
+        "Please try again."
+    )
+
     async def answer(self, request: QARequest) -> QAResponse:
+        """Non-streaming entry point.
+
+        With settings.UNIFIED_ANSWER_PATH on, runs the single streaming pipeline and
+        collects its result, so fixes only ever live in one place. With it off, the
+        legacy duplicate pipeline runs (kept until parity is proven; then delete it).
+        """
+        if getattr(settings, "UNIFIED_ANSWER_PATH", False):
+            return await self._answer_unified(request)
+        return await self._answer_legacy(request)
+
+    async def _answer_unified(self, request: QARequest) -> QAResponse:
+        done: Optional[Dict[str, Any]] = None
+        error: Optional[Dict[str, Any]] = None
+        async for event in self._answer_stream_internal(request, paced=False):
+            etype = event.get("type")
+            if etype == "done":
+                done = event
+            elif etype == "error":
+                error = event  # a `done` can still follow (empty-LLM fallback)
+        if done is not None:
+            return QAResponse(
+                answer=done["answer"],
+                status=QAStatus(done["status"]),
+                conversation_id=done.get("conversation_id"),
+                session_id=done.get("session_id"),
+                request_id=done.get("request_id"),
+                metadata=done.get("metadata") or {},
+            )
+        if error is not None and error.get("code") == "conversation_access":
+            # TODO(confirm): ConversationAccessError constructor lives in
+            # app/conversation/guest_sessions.py (not provided).
+            raise ConversationAccessError(error.get("session_id") or "")
+        return QAResponse(
+            answer=self._PIPELINE_ERROR_TEXT,
+            status=QAStatus.PIPELINE_ERROR,
+            request_id=request.request_id,
+            conversation_id=request.conversation_id,
+            session_id=None,
+            metadata={},
+        )
+
+    async def _answer_legacy(self, request: QARequest) -> QAResponse:
         """
         Answer a user question through the complete pipeline.
 
@@ -3740,11 +3961,15 @@ Rules:
                 session_id_was_supplied=request.session_id is not None
             )
             conversation_id = conversation_context.conversation_id
-            security_response = await self._security_preflight_response(
-                request, conversation_context, guest_session, pipeline_metadata, request_id
-            )
-            if security_response is not None:
-                return security_response
+            if (
+                not self.CHAT_OTP_PATTERN.fullmatch(request.question or "")
+                and (request.question or "").strip() != "__booking_inactivity_timeout__"
+            ):
+                security_response = await self._security_preflight_response(
+                    request, conversation_context, guest_session, pipeline_metadata, request_id
+                )
+                if security_response is not None:
+                    return security_response
             chat_otp_response = await self._handle_chat_email_otp(
                 request, conversation_context, guest_session, pipeline_metadata
             )
@@ -3910,8 +4135,20 @@ Rules:
                     or bool(AppointmentBookingService.is_resume_booking_request(request.question))
                 )
             )
+            is_llm_explicit_booking = bool(
+                intent_result is not None
+                and getattr(intent_result, "booking_commitment", "none") == "explicit_request"
+                and not is_assessment_access
+                and not is_early_objection
+                and not is_current_declination_or_cancel
+                and not (
+                    self._is_informational_query(request.question)
+                    and not self._is_mixed_booking_query(request.question)
+                )
+            )
             is_explicit_consent = (
-                self._is_booking_consent(request.question, _recent_assistant_texts, is_assessment_access)
+                is_llm_explicit_booking
+                or self._is_booking_consent(request.question, _recent_assistant_texts, is_assessment_access)
                 or is_renewed_intent
             )
 
@@ -4120,8 +4357,16 @@ Rules:
                             )
                             return qa_response
 
+            deferred_booking_turn = bool(
+                active_booking is not None
+                and not is_early_objection
+                and self._should_defer_booking_turn_to_pipeline(
+                    request.question, intent_result, _booking_resp_cat, active_booking
+                )
+            )
+
             # If currently in BOOKING_INTAKE:
-            if active_booking is not None and not is_early_objection:
+            if active_booking is not None and not is_early_objection and not deferred_booking_turn:
                 booking_turn = await AppointmentBookingService(
                     self.session
                 ).handle_chat_turn(
@@ -4304,7 +4549,7 @@ Rules:
 
             # If user shifts mind to cancel, asks cancellation status, asks for contact info, or asks about requirements:
             # If user shifts mind to cancel, asks cancellation status, asks for contact info, or asks about requirements:
-            if not is_explicit_consent and not is_assessment_access and not (self._is_informational_query(request.question) and not self._is_mixed_booking_query(request.question)) and (
+            if not deferred_booking_turn and not is_explicit_consent and not is_assessment_access and not (self._is_informational_query(request.question) and not self._is_mixed_booking_query(request.question)) and (
                 AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question)
                 or _booking_resp_cat in (
                     BookingResponseCategory.PRIVACY_REFUSAL,
@@ -4679,7 +4924,7 @@ Rules:
             conversation_context.metadata = conv_metadata
 
             # If Intent Analysis identified APPOINTMENT_BOOKING (e.g. contextual / indirect request), trigger confirmation or booking service
-            if (apt_resp := await self._route_appointment_intent(
+            if not deferred_booking_turn and (apt_resp := await self._route_appointment_intent(
                 request, conversation_context, guest_session, conv_metadata, pipeline_metadata, request_id,
                 intent_result=intent_result, user_memory=user_memory, initial_details=initial_details,
                 active_booking=active_booking, existing_booking=existing_booking,
@@ -5805,7 +6050,7 @@ Rules:
         async for event in self._answer_stream_internal(request):
             yield self._sanitize_client_event(event)
 
-    async def _answer_stream_internal(self, request: QARequest):
+    async def _answer_stream_internal(self, request: QARequest, *, paced: bool = True):
         """
         Stream answer tokens for a user question through the complete pipeline.
 
@@ -5836,13 +6081,17 @@ Rules:
                 session_id_was_supplied=request.session_id is not None
             )
             conversation_id = conversation_context.conversation_id
-            security_response = await self._security_preflight_response(
-                request, conversation_context, guest_session, pipeline_metadata, request_id
-            )
-            if security_response is not None:
-                for event in self._format_stream_response(security_response):
-                    yield event
-                return
+            if (
+                not self.CHAT_OTP_PATTERN.fullmatch(request.question or "")
+                and (request.question or "").strip() != "__booking_inactivity_timeout__"
+            ):
+                security_response = await self._security_preflight_response(
+                    request, conversation_context, guest_session, pipeline_metadata, request_id
+                )
+                if security_response is not None:
+                    for event in self._format_stream_response(security_response):
+                        yield event
+                    return
             chat_otp_response = await self._handle_chat_email_otp(
                 request, conversation_context, guest_session, pipeline_metadata
             )
@@ -6017,8 +6266,20 @@ Rules:
                     or bool(AppointmentBookingService.is_resume_booking_request(request.question))
                 )
             )
+            is_llm_explicit_booking = bool(
+                intent_result is not None
+                and getattr(intent_result, "booking_commitment", "none") == "explicit_request"
+                and not is_assessment_access
+                and not is_early_objection
+                and not is_current_declination_or_cancel
+                and not (
+                    self._is_informational_query(request.question)
+                    and not self._is_mixed_booking_query(request.question)
+                )
+            )
             is_explicit_consent = (
-                self._is_booking_consent(request.question, _recent_assistant_texts, is_assessment_access)
+                is_llm_explicit_booking
+                or self._is_booking_consent(request.question, _recent_assistant_texts, is_assessment_access)
                 or is_renewed_intent
             )
 
@@ -6164,8 +6425,16 @@ Rules:
                             }
                             return
 
+            deferred_booking_turn = bool(
+                active_booking is not None
+                and not is_early_objection
+                and self._should_defer_booking_turn_to_pipeline(
+                    request.question, intent_result, _stream_booking_resp_cat, active_booking
+                )
+            )
+
             # If currently in BOOKING_INTAKE:
-            if active_booking is not None and not is_early_objection:
+            if active_booking is not None and not is_early_objection and not deferred_booking_turn:
                 booking_turn = await AppointmentBookingService(
                     self.session
                 ).handle_chat_turn(
@@ -6296,7 +6565,7 @@ Rules:
                         return
 
             # If user shifts mind to cancel, asks cancellation status, asks for contact info, or asks about requirements:
-            if not is_explicit_consent and not is_assessment_access and not (self._is_informational_query(request.question) and not self._is_mixed_booking_query(request.question)) and (
+            if not deferred_booking_turn and not is_explicit_consent and not is_assessment_access and not (self._is_informational_query(request.question) and not self._is_mixed_booking_query(request.question)) and (
                 AppointmentBookingService.PRIVACY_REFUSAL_PATTERN.search(request.question)
                 or _stream_booking_resp_cat in (
                     BookingResponseCategory.PRIVACY_REFUSAL,
@@ -6621,7 +6890,7 @@ Rules:
             pipeline_metadata.objection_active = is_objection
             conversation_context.metadata = conv_metadata
 
-            if (apt_resp := await self._route_appointment_intent(
+            if not deferred_booking_turn and (apt_resp := await self._route_appointment_intent(
                 request, conversation_context, guest_session, conv_metadata, pipeline_metadata, request_id,
                 intent_result=intent_result, user_memory=user_memory, initial_details=initial_details,
                 active_booking=active_booking, existing_booking=existing_booking,
@@ -6806,7 +7075,7 @@ Rules:
                 )
             else:
                 retrieval_result = await self._retrieve(
-                    request.question,
+                    effective_question,
                     routing_decision,
                     intent_result=intent_result,
                     conversation_context=conversation_context
@@ -7164,6 +7433,11 @@ Rules:
                 }
                 return
 
+            booking_turn_directive = (
+                self._build_deferred_booking_directive(active_booking)
+                if (active_booking is not None and deferred_booking_turn)
+                else None
+            )
             generation_request = ResponseGenerationRequest(
                 current_user_message=request.question,
                 conversation_context=conversation_context,
@@ -7171,7 +7445,8 @@ Rules:
                 intent_result=intent_result,
                 routing_decision=routing_decision,
                 retrieved_evidence=assembled_context.retrieved_evidence,
-                external_state=external_state
+                external_state=external_state,
+                validation_feedback=booking_turn_directive
             )
 
             # Generate candidate response first to validate before emitting any tokens to the user
@@ -7185,9 +7460,38 @@ Rules:
                     assembled_context.retrieved_evidence,
                     conversation_context,
                     external_state=external_state,
-                    user_memory=user_memory
+                    user_memory=user_memory,
+                    validation_feedback=booking_turn_directive
                 )
                 full_response = gen_res.response if gen_res else ""
+                if booking_turn_directive and self._is_bare_field_prompt(full_response):
+                    logger.warning(
+                        "booking_bare_field_prompt_on_deferred_turn",
+                        extra={"booking_turn_gate": {"regenerate": True}},
+                    )
+                    retry_res = await self._generate_response(
+                        request.question,
+                        intent_result,
+                        routing_decision,
+                        assembled_context.retrieved_evidence,
+                        conversation_context,
+                        external_state=external_state,
+                        user_memory=user_memory,
+                        validation_feedback=(
+                            booking_turn_directive
+                            + "\nYour previous draft only asked for a detail. "
+                            "Answer the user's question first."
+                        ),
+                    )
+                    if retry_res and retry_res.response and not self._is_bare_field_prompt(retry_res.response):
+                        gen_res = retry_res
+                        full_response = retry_res.response
+                    else:
+                        logger.warning(
+                            "booking_bare_field_prompt_after_retry using_deterministic_fallback",
+                            extra={"booking_turn_gate": {"fallback": True}},
+                        )
+                        full_response = self._deterministic_deferred_fallback(request.question, active_booking)
             except Exception as e:
                 logger.warning(f"Response generation error in answer_stream ({e})")
                 full_response = ""
@@ -7419,11 +7723,22 @@ Rules:
             # Stream validated chunks to the client
             for chunk in self._chunk_text_for_stream(full_response):
                 yield {"type": "token", "token": chunk}
-                await asyncio.sleep(0.01)
+                if paced:
+                    await asyncio.sleep(0.01)
 
             done_metadata = {
                 "pipeline_metadata": pipeline_metadata.model_dump(),
             }
+            if (
+                active_booking
+                and active_booking.status != BookingStatus.CANCELLED.value
+                and not is_objection
+            ):
+                done_metadata["appointment_booking"] = {
+                    "state": "collecting_details",
+                    "paused_for_question": True,
+                    "missing_fields": AppointmentBookingService._missing_fields(active_booking),
+                }
             if "output_guard" in _stream_done_meta:
                 done_metadata["output_guard"] = _stream_done_meta["output_guard"]
 
@@ -7441,6 +7756,7 @@ Rules:
         except ConversationAccessError as e:
             yield {
                 "type": "error",
+                "code": "conversation_access",
                 "message": "Conversation not accessible",
                 "session_id": e.session_id
             }
@@ -7448,6 +7764,7 @@ Rules:
             logger.exception(f"QA Orchestrator streaming error for request_id={request_id}: {e}")
             yield {
                 "type": "error",
+                "code": "pipeline_error",
                 "message": "An error occurred while processing your question"
             }
 

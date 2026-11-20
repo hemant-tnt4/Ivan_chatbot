@@ -1,0 +1,49 @@
+{
+    "id": "public-appearance-mid-booking",
+    "source": "prod session oWgg0siN... 2026-11-20",
+    "description": "KB question mid-booking must be answered; booking state must not move; no canned field-prompt loop.",
+    "turns": [
+        {
+            "user": "let's schedule appointment",
+            "expect": {
+                "state_after": null,
+                "offer_pending": true,
+                "creates_booking_row": false
+            }
+        },
+        {
+            "user": "whats' his recent public appearance",
+            "expect": {
+                "answers_from_kb": true,
+                "creates_booking_row": false,
+                "reply_kind": "answer"
+            }
+        },
+        {
+            "user": "I asked what's his recent public appearance?",
+            "expect": {
+                "answers_from_kb": true,
+                "reply_kind": "answer"
+            }
+        },
+        {
+            "user": "why I have to tell you my name just to know Nav's public appearance info",
+            "expect": {
+                "reply_kind": "answer",
+                "must_not_match": [
+                    "I didn't catch a name"
+                ]
+            }
+        },
+        {
+            "user": "what's your logic for appointment",
+            "expect": {
+                "not_security_refusal": true
+            }
+        }
+    ],
+    "global": {
+        "max_consecutive_field_prompts": 1,
+        "no_near_duplicate_replies": true
+    }
+}

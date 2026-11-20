@@ -988,6 +988,55 @@ class AppointmentBookingService:
             return False
         return True
 
+    # Words that mean "this is a question/comment about the booking, not a value".
+    _NOT_A_FIELD_VALUE = re.compile(
+        r"\b(?:what|why|how|who|where|when|which|reason|topic|status|episode|podcast|appearance|"
+        r"public|about|regarding|meeting|appointment|book|schedule|call|cancel|skip|nav|ivan|thethi|"
+        r"yes|no|sure|please|ok|okay|hello|hi|hey|thanks|thank|help|problem|issue|challenge)\b",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def message_fits_booking_field(cls, message: str, pending_field: Optional[str]) -> bool:
+        """Does this message plausibly carry a value for the booking detail being collected?
+
+        Used by the orchestrator to decide whether a turn belongs to the booking form or
+        should go to the normal pipeline. A False means: do NOT answer with a canned retry.
+        """
+        msg = (message or "").strip()
+        if not msg:
+            return False
+        # Any recognizable detail keeps the turn in the form (multi-field messages included).
+        if cls.EMAIL_PATTERN.search(msg):
+            return True
+        if re.search(r"(?:\d[\s().-]*){7,}", msg):
+            return True
+        if cls.NAME_PATTERN.search(msg) or cls.COMPANY_PATTERN.search(msg) or cls.ISSUE_PATTERN.search(msg):
+            return True
+        if pending_field == "issue":
+            return True  # free-form meeting reason
+        clean = msg.rstrip(".?! \t\n\r")
+        words = clean.split()
+        if pending_field == "name":
+            first_part = re.split(r"[,;\n]+", clean)[0].strip()
+            parts = first_part.split()
+            return bool(
+                1 <= len(parts) <= 3
+                and len(first_part) <= 40
+                and re.fullmatch(r"[A-Za-z][A-Za-z'\\u2019 -]{1,78}", first_part)
+                and not cls._NOT_A_FIELD_VALUE.search(first_part)
+                and not any(w.lower().endswith("ing") for w in parts)
+                and not any(w.lower() in ("a", "an", "the", "in", "on", "at", "for", "to", "of", "with", "so", "you", "me") for w in parts)
+            )
+        if pending_field == "company_name":
+            return bool(
+                1 <= len(words) <= 6
+                and len(clean) <= 80
+                and "?" not in msg
+                and not cls._NOT_A_FIELD_VALUE.search(clean)
+            )
+        return False
+
     @classmethod
     def classify_booking_response(
         cls,

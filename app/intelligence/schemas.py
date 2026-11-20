@@ -105,6 +105,7 @@ class IntentResult(BaseModel):
     ]] = None
     context_sensitivity: Optional[Literal["ordinary", "sensitive", "uncertain"]] = None
     nav_concern: Optional[NavConcernClassification] = None
+    booking_commitment: Literal["explicit_request", "implicit_interest", "none"] = "none"
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 class IntentAnalysisInput(BaseModel):

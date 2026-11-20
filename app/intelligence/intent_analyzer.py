@@ -308,11 +308,8 @@ class IntentAnalyzer:
     )
     _EXPLICIT_BOOKING_PATTERN = re.compile(
         r"\b(?:"
-        r"book\s+(?:an?\s+)?appointment|schedule\s+(?:an?\s+)?appointment|"
-        r"book\s+(?:a\s+)?meeting|schedule\s+(?:a\s+)?meeting|"
-        r"set\s+up\s+(?:an?\s+)?appointment|set\s+up\s+(?:a\s+)?meeting|"
-        r"book\s+(?:a\s+)?consultation|schedule\s+(?:a\s+)?consultation|"
-        r"arrange\s+(?:that\s+|a\s+)?(?:meeting|appointment|call|time)|"
+        r"(?:book|schedule|set\s+up)\s+(?:(?:me|us)\s+)?(?:an?\s+)?(?:appointment|meeting|consultation|call)|"
+        r"arrange\s+(?:(?:me|us)\s+)?(?:that\s+|an?\s+)?(?:meeting|appointment|call|time)|"
         r"(?:want\s+to|like\s+to|ready\s+to|can\s+i|could\s+i|need\s+to|let's|lets)\s+(?:connect|speak|talk)\s+with\s+(?:the\s+)?(?:nav|him)|"
         r"^\s*(?:please\s+)?(?:connect|speak|talk)\s+with\s+(?:the\s+)?(?:nav|him)\b|"
         r"book\s+now|schedule\s+now|"
@@ -604,12 +601,20 @@ class IntentAnalyzer:
             )
 
         if self._EXPLICIT_BOOKING_PATTERN.search(input_data.current_message):
+            has_schedule_verb = bool(
+                re.search(
+                    r"\b(?:book|schedule|set\s+up|arrange)\b",
+                    input_data.current_message,
+                    re.IGNORECASE,
+                )
+            )
             return IntentResult(
                 intent_type=IntentType.APPOINTMENT_BOOKING,
                 query=input_data.current_message,
                 confidence=1.0,
                 requires_knowledge=False,
                 requires_conversation_context=False,
+                booking_commitment="explicit_request" if has_schedule_verb else "implicit_interest",
                 metadata={"classification": "explicit_booking"}
             )
 
@@ -1258,6 +1263,8 @@ class IntentAnalyzer:
 
             if data.get("assessment_relevance") not in {"strong", "potential", "none"}:
                 data["assessment_relevance"] = "none"
+            if data.get("booking_commitment") not in {"explicit_request", "implicit_interest", "none"}:
+                data["booking_commitment"] = "none"
             reason = data.get("assessment_relevance_reason")
             data["assessment_relevance_reason"] = str(reason)[:240] if reason else None
 

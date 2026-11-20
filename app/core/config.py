@@ -136,6 +136,8 @@ class Settings(BaseSettings):
     # regexes miss the phrasing. Regex vetoes (objections, contact-info,
     # assessment, informational) still take precedence over this signal.
     APPOINTMENT_ROUTING_LLM_FALLBACK: bool = True
+    UNIFIED_ANSWER_PATH: bool = False
+    BOOKING_TURN_GATE_ENABLED: bool = False
 
     # Atomic slot reservations (double-booking protection). A reservation is
     # created the moment a user selects a slot and is held while email

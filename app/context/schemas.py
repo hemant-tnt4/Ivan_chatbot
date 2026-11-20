@@ -91,3 +91,15 @@ class PromptResult(BaseModel):
     messages: List[LLMMessage]
     total_tokens: int
     metadata: AssemblyMetadata
+
+class LLMToolCall(BaseModel):
+    id: str
+    name: str
+    arguments: Dict[str, Any] = Field(default_factory=dict)
+class LLMMessage(BaseModel):
+    role: MessageRole
+    content: Optional[str] = None
+    tool_calls: List[LLMToolCall] = Field(default_factory=list)
+    tool_call_id: Optional[str] = None
+    name: Optional[str] = None
+    metadata: Dict[str, Any] = Field(default_factory=dict)
