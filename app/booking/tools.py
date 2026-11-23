@@ -55,7 +55,9 @@ class _EmptyInput(BaseModel):
 
 _TOOL_SPECS: dict[Tool, tuple[str, type[BaseModel]]] = {
     Tool.START_BOOKING: (
-        "Start a new appointment booking with Nav ONLY when the user explicitly asks or agrees to book.",
+        "Start a new appointment booking with Nav when the user asks to book, schedule, connect directly with, "
+        "speak with, meet, or invite Nav (or agrees to an appointment offer). "
+        "Pass 'issue' when a concrete discussion topic or business problem is known from the message or prior context.",
         _StartBookingInput,
     ),
     Tool.DECLINE_OFFER: (
@@ -128,12 +130,14 @@ class BookingToolExecutor:
         session_id: str,
         contact_id: Optional[str] = None,
         offer_pending: bool = False,
+        fallback_issue: Optional[str] = None,
     ):
         self.session = session
         self.conversation_id = conversation_id
         self.session_id = session_id
         self.contact_id = contact_id
         self.offer_pending = offer_pending
+        self.fallback_issue = fallback_issue
         self.service = AppointmentBookingService(session)
         self.executed_results: list[dict[str, Any]] = []
         self.fields_saved_count: int = 0
@@ -318,6 +322,8 @@ class BookingToolExecutor:
         args = _StartBookingInput.model_validate(raw_args)
         target_state = next_state(BookingState.BOOKING_REQUESTED, Event.START)
         norm_issue = self._normalize_issue_safe(args.issue)
+        if not norm_issue and self.fallback_issue:
+            norm_issue = self._normalize_issue_safe(self.fallback_issue)
 
         new_booking = AppointmentModel(
             id=uuid.uuid4(),
