@@ -205,9 +205,7 @@ class OpenRouterProvider(LLMProvider):
                     details={"timeout": self.timeout}
                 )
             except httpx.HTTPStatusError as e:
-                status_code = e.response.status_code
-                if status_code in (401, 402, 403, 429) or status_code >= 500:
-                    await _safe_mark_unavailable(_classify_http_error_reason(status_code))
+                await _safe_mark_unavailable(_classify_http_error_reason(e.response.status_code))
                 self._handle_http_error(e)
             except httpx.RequestError as e:
                 await _safe_mark_unavailable(
