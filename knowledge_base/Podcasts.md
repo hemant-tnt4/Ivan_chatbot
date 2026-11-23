@@ -4869,7 +4869,7 @@ This report is based solely on the provided transcript and video metadata, and n
 **Host:** Nav Thethi  
 **Guest:** Dr. Sam Khoze  
 **Channel:** Cracking the Maturity Code with Nav Thethi  
-**Episode number :** =32
+**Episode number :** 32
 **Upload Date:** November 17, 2026  
 
 ## Participants
