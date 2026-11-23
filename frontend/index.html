@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ivan - AI Conversation Engine</title>
+    <link rel="stylesheet" href="/static/styles.css?v=20261012">
+</head>
+<body>
+    <div class="chat-container">
+        <div class="chat-header">
+            <div class="header-content">
+                <h1>Ivan</h1>
+                <span class="demo-badge">DEMO — TESTING ONLY</span>
+            </div>
+            <button class="new-conversation-btn" id="newConversationBtn">New Conversation</button>
+        </div>
+
+        <div class="chat-messages" id="chatMessages">
+            <div class="message assistant">
+                <div class="message-content">
+                    <p>I'm Ivan... Nav's Digi twin. What problem are you solving today? I'll work it with you so you can move faster.</p>
+                </div>
+            </div>
+        </div>
+
+        <div class="chat-input-container">
+            <div class="input-wrapper">
+                <textarea
+                    id="messageInput"
+                    placeholder="Type your message..."
+                    rows="1"
+                ></textarea>
+                <button id="sendBtn" class="send-btn">Send</button>
+            </div>
+            <div class="loading-indicator" id="loadingIndicator" style="display: none;">
+                <span></span>
+                <span></span>
+                <span></span>
+            </div>
+        </div>
+
+        <div class="error-message" id="errorMessage" style="display: none;"></div>
+    </div>
+
+    <script src="/static/chat.js?v=20261012"></script>
+</body>
+</html>
