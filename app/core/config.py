@@ -64,12 +64,6 @@ class Settings(BaseSettings):
     IVAN_HANDSHAKE_INTERVAL_SECONDS: int = Field(default=900, gt=0)
     IVAN_HANDSHAKE_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0)
     IVAN_CANARY_MAX_TOKENS: int = Field(default=1, ge=1)
-
-    # Ivan Availability Monitoring
-    IVAN_AVAILABILITY_ENABLED: bool = True
-    IVAN_HANDSHAKE_INTERVAL_SECONDS: int = Field(default=900, gt=0)
-    IVAN_HANDSHAKE_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0)
-    IVAN_CANARY_MAX_TOKENS: int = Field(default=1, ge=1)
     IVAN_RECOVERY_INTERVALS: List[Union[int, float]] = Field(default=[5, 10, 20, 40, 60])
     IVAN_MAINTENANCE_INTERVAL_SECONDS: int = Field(default=900, gt=0)
 

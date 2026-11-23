@@ -18,6 +18,39 @@ from app.llm.exceptions import (
 from app.core.config import settings
 from app.core.logging import logger
 from app.llm.pricing import calculate_llm_cost
+from app.services.availability import availability_manager
+
+
+async def _safe_mark_unavailable(reason_code: str) -> None:
+    """Safely record an OpenRouter failure without disrupting the caller."""
+    try:
+        await availability_manager.mark_unavailable(reason_code=reason_code)
+    except Exception:
+        logger.exception("Failed to update Ivan availability state; chat behavior preserved")
+
+
+def _fire_mark_unavailable(reason_code: str) -> None:
+    """Schedule an availability update from a synchronous context."""
+    try:
+        loop = asyncio.get_event_loop()
+        if loop.is_running():
+            loop.create_task(availability_manager.mark_unavailable(reason_code=reason_code))
+    except Exception:
+        pass
+
+
+def _classify_http_error_reason(status_code: int) -> str:
+    """Map an HTTP status code to a sanitized availability reason code."""
+    if status_code in (401, 403):
+        return "openrouter_authentication_error"
+    if status_code == 402:
+        return "openrouter_billing_error"
+    if status_code == 429:
+        return "openrouter_rate_limit"
+    if status_code >= 500:
+        return "openrouter_server_error"
+    return "openrouter_http_error"
+
 
 class OpenRouterProvider(LLMProvider):
     """OpenRouter LLM provider adapter."""
