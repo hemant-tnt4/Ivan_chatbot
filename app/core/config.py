@@ -1,4 +1,4 @@
-from typing import List, Literal, Optional
+from typing import List, Literal, Optional, Union
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -64,6 +64,39 @@ class Settings(BaseSettings):
     IVAN_HANDSHAKE_INTERVAL_SECONDS: int = Field(default=900, gt=0)
     IVAN_HANDSHAKE_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0)
     IVAN_CANARY_MAX_TOKENS: int = Field(default=1, ge=1)
+
+    # Ivan Availability Monitoring
+    IVAN_AVAILABILITY_ENABLED: bool = True
+    IVAN_HANDSHAKE_INTERVAL_SECONDS: int = Field(default=900, gt=0)
+    IVAN_HANDSHAKE_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0)
+    IVAN_CANARY_MAX_TOKENS: int = Field(default=1, ge=1)
+    IVAN_RECOVERY_INTERVALS: List[Union[int, float]] = Field(default=[5, 10, 20, 40, 60])
+    IVAN_MAINTENANCE_INTERVAL_SECONDS: int = Field(default=900, gt=0)
+
+    @field_validator("IVAN_RECOVERY_INTERVALS", mode="before")
+    @classmethod
+    def validate_recovery_intervals(cls, v):
+        if isinstance(v, str):
+            v = v.strip()
+            if v.startswith("[") and v.endswith("]"):
+                import json
+                try:
+                    v = json.loads(v)
+                except Exception:
+                    v = [x.strip() for x in v[1:-1].split(",") if x.strip()]
+            else:
+                v = [x.strip() for x in v.split(",") if x.strip()]
+        if isinstance(v, (list, tuple)):
+            parsed = []
+            for x in v:
+                fx = float(x)
+                if fx <= 0:
+                    raise ValueError("IVAN_RECOVERY_INTERVALS entries must be greater than 0")
+                parsed.append(int(fx) if fx.is_integer() else fx)
+            if not parsed:
+                raise ValueError("IVAN_RECOVERY_INTERVALS must not be empty")
+            return parsed
+        return v
 
     # Embedding Configuration
     EMBEDDING_MODEL: str = "text-embedding-3-small"
