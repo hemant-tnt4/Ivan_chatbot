@@ -305,7 +305,11 @@ class EmailOTPService:
         row.verified_at = now
         row.otp_hash = ""
         row.otp_salt = ""
-        booking.state = BookingState.COLLECTING_DETAILS.value
+        booking.state = (
+            BookingState.SLOT_SELECTED.value
+            if booking.start_time is not None
+            else BookingState.COLLECTING_DETAILS.value
+        )
         await self.session.commit()
 
     async def status(self, session_id: str, raw_email: str) -> bool:

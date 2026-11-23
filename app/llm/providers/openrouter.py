@@ -2,8 +2,9 @@ import asyncio
 import json
 import re
 import httpx
-from typing import Optional
+from typing import Any, Dict, Optional
 
+from app.context.schemas import LLMMessage, LLMToolCall
 from app.llm.provider import LLMProvider
 from app.llm.schemas import LLMRequest, LLMResponse, LLMUsage
 from app.llm.exceptions import (
@@ -204,49 +205,236 @@ class OpenRouterProvider(LLMProvider):
                     details={"timeout": self.timeout}
                 )
             except httpx.HTTPStatusError as e:
-                await _safe_mark_unavailable(_classify_http_error_reason(e.response.status_code))
+                status_code = e.response.status_code
+                if status_code in (401, 402, 403, 429) or status_code >= 500:
+                    await _safe_mark_unavailable(_classify_http_error_reason(status_code))
                 self._handle_http_error(e)
             except httpx.RequestError as e:
-                await _safe_mark_unavailable("openrouter_network_error")
+                await _safe_mark_unavailable(
+                    "openrouter_network_error"
+                )
                 raise LLMUnavailableError(
                     f"OpenRouter connection error: {str(e)}",
-                    details={"error_type": type(e).__name__}
+                    details={"error_type": type(e).__name__},
+                ) from e
+
+            except LLMProviderError:
+                await _safe_mark_unavailable(
+                    "openrouter_invalid_response"
                 )
+                raise
+
             except Exception as e:
-                await _safe_mark_unavailable("openrouter_invalid_response")
+                await _safe_mark_unavailable(
+                    "openrouter_invalid_response"
+                )
                 raise LLMProviderError(
                     f"Unexpected OpenRouter error: {str(e)}",
-                    details={"error_type": type(e).__name__}
-                )
+                    details={"error_type": type(e).__name__},
+                ) from e
+    def _serialize_message(
+            self,
+            message: LLMMessage,
+        ) -> Dict[str, Any]:
+            """
+            Convert a provider-independent message to OpenRouter format.
 
-    def _build_openrouter_payload(self, request: LLMRequest) -> dict:
-        """Convert generic request to OpenRouter format."""
-        messages = [
-            {
-                "role": msg.role.value,
-                "content": msg.content
+            Supports:
+            - ordinary system, user, and assistant messages
+            - assistant tool-call messages
+            - tool-result messages
+            """
+
+            serialized: Dict[str, Any] = {
+                "role": message.role.value,
             }
-            for msg in request.messages
-        ]
 
-        payload = {
+            if message.role.value == "assistant" and message.tool_calls:
+                serialized["content"] = message.content
+
+                serialized["tool_calls"] = [
+                    {
+                        "id": tool_call.id,
+                        "type": "function",
+                        "function": {
+                            "name": tool_call.name,
+                            "arguments": json.dumps(
+                                tool_call.arguments,
+                                ensure_ascii=False,
+                                separators=(",", ":"),
+                            ),
+                        },
+                    }
+                    for tool_call in message.tool_calls
+                ]
+
+                return serialized
+
+            if message.role.value == "tool":
+                if not message.tool_call_id:
+                    raise LLMInvalidRequestError(
+                        "Tool-result message is missing tool_call_id"
+                    )
+
+                serialized["tool_call_id"] = message.tool_call_id
+                serialized["content"] = message.content or ""
+
+                if message.name:
+                    serialized["name"] = message.name
+
+                return serialized
+
+            serialized["content"] = message.content or ""
+
+            if message.name:
+                serialized["name"] = message.name
+
+            return serialized
+
+    def _build_openrouter_payload(
+        self,
+        request: LLMRequest,
+    ) -> Dict[str, Any]:
+        """Convert a provider-independent request to OpenRouter format."""
+
+        payload: Dict[str, Any] = {
             "model": request.model,
-            "messages": messages,
-            "temperature": request.temperature
+            "messages": [
+                self._serialize_message(message)
+                for message in request.messages
+            ],
+            "temperature": request.temperature,
         }
 
-        if request.max_tokens:
+        if request.max_tokens is not None:
             payload["max_tokens"] = request.max_tokens
+
         if request.top_p is not None:
             payload["top_p"] = request.top_p
+
         if request.frequency_penalty is not None:
             payload["frequency_penalty"] = request.frequency_penalty
+
         if request.presence_penalty is not None:
             payload["presence_penalty"] = request.presence_penalty
+
         if request.seed is not None:
             payload["seed"] = request.seed
 
+        if request.tools:
+            payload["tools"] = request.tools
+            payload["parallel_tool_calls"] = (
+                request.parallel_tool_calls
+            )
+
+            if request.tool_choice is not None:
+                payload["tool_choice"] = request.tool_choice
+
         return payload
+    
+    def _parse_tool_calls(
+        self,
+        message: Dict[str, Any],
+    ) -> list[LLMToolCall]:
+        """
+        Parse OpenRouter function tool calls.
+
+        Malformed calls fail closed and are never passed to the booking
+        executor.
+        """
+
+        raw_tool_calls = message.get("tool_calls")
+
+        if raw_tool_calls is None:
+            return []
+
+        if not isinstance(raw_tool_calls, list):
+            raise LLMProviderError(
+                "OpenRouter response contained invalid tool_calls"
+            )
+
+        parsed_tool_calls: list[LLMToolCall] = []
+
+        for raw_tool_call in raw_tool_calls:
+            if not isinstance(raw_tool_call, dict):
+                raise LLMProviderError(
+                    "OpenRouter response contained an invalid tool call"
+                )
+
+            tool_call_id = raw_tool_call.get("id")
+            tool_type = raw_tool_call.get("type", "function")
+            function = raw_tool_call.get("function")
+
+            if (
+                not isinstance(tool_call_id, str)
+                or not tool_call_id.strip()
+            ):
+                raise LLMProviderError(
+                    "OpenRouter tool call is missing an id"
+                )
+
+            if tool_type != "function":
+                raise LLMProviderError(
+                    "OpenRouter returned an unsupported tool-call type"
+                )
+
+            if not isinstance(function, dict):
+                raise LLMProviderError(
+                    "OpenRouter tool call is missing function data"
+                )
+
+            tool_name = function.get("name")
+            raw_arguments = function.get("arguments")
+
+            if not isinstance(tool_name, str) or not tool_name.strip():
+                raise LLMProviderError(
+                    "OpenRouter tool call is missing a function name"
+                )
+
+            if raw_arguments is None or (isinstance(raw_arguments, str) and not raw_arguments.strip()):
+                arguments = {}
+            elif isinstance(raw_arguments, str):
+                try:
+                    arguments = json.loads(raw_arguments)
+                except json.JSONDecodeError as exc:
+                    raise LLMProviderError(
+                        (
+                            "OpenRouter tool call contained invalid "
+                            "JSON arguments"
+                        ),
+                        details={
+                            "tool_name": tool_name,
+                            "error_type": type(exc).__name__,
+                        },
+                    ) from exc
+
+            elif isinstance(raw_arguments, dict):
+                arguments = raw_arguments
+
+            else:
+                raise LLMProviderError(
+                    (
+                        "OpenRouter tool-call arguments had an "
+                        "invalid type"
+                    ),
+                    details={"tool_name": tool_name},
+                )
+
+            if not isinstance(arguments, dict):
+                raise LLMProviderError(
+                    "OpenRouter tool-call arguments must be an object",
+                    details={"tool_name": tool_name},
+                )
+
+            parsed_tool_calls.append(
+                LLMToolCall(
+                    id=tool_call_id.strip(),
+                    name=tool_name.strip(),
+                    arguments=arguments,
+                )
+            )
+
+        return parsed_tool_calls
 
     def _parse_openrouter_response(self, data: dict, request_id: Optional[str] = None, model: Optional[str] = None) -> LLMResponse:
         """Parse OpenRouter response to generic format."""
@@ -283,16 +471,27 @@ class OpenRouterProvider(LLMProvider):
             content = content.strip()
             finish_reason = choice.get("finish_reason", "unknown")
 
-            # Validate that visible assistant content is present
-            if not content:
-                has_reasoning = bool(message.get("reasoning") or message.get("reasoning_content"))
+            tool_calls = self._parse_tool_calls(message)
+
+            # Empty visible content is valid when the response contains valid,
+            # structured tool calls.
+            if not content and not tool_calls:
+                has_reasoning = bool(
+                    message.get("reasoning")
+                    or message.get("reasoning_content")
+                )
+
                 _fire_mark_unavailable("openrouter_invalid_response")
+
                 raise LLMProviderError(
-                    "OpenRouter response contained no visible content",
+                    (
+                        "OpenRouter response contained no visible content "
+                        "or tool calls"
+                    ),
                     details={
                         "finish_reason": finish_reason,
-                        "has_reasoning": has_reasoning
-                    }
+                        "has_reasoning": has_reasoning,
+                    },
                 )
 
             # Normalize finish reason
@@ -383,9 +582,10 @@ class OpenRouterProvider(LLMProvider):
                 content=content,
                 model=data.get("model", model or "unknown"),
                 finish_reason=normalized_finish,
+                tool_calls=tool_calls,
                 usage=usage,
                 provider_metadata=provider_metadata,
-                request_id=request_id
+                request_id=request_id,
             )
 
         except LLMProviderError:
@@ -399,6 +599,17 @@ class OpenRouterProvider(LLMProvider):
     def _handle_http_error(self, error: httpx.HTTPStatusError):
         """Classify HTTP errors into appropriate exceptions."""
         status_code = error.response.status_code
+
+        if status_code >= 400:
+            err_msg = None
+            try:
+                err_payload = error.response.json()
+                if isinstance(err_payload, dict):
+                    err_obj = err_payload.get("error")
+                    err_msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
+            except Exception:
+                err_msg = error.response.text[:300]
+            logger.error("OpenRouter HTTP %s: %s", status_code, (err_msg or "")[:300])
 
         if status_code == 401:
             raise LLMAuthenticationError(

@@ -4672,7 +4672,7 @@ There appears to be a minor inconsistency in the transcript where the guest is r
 
 **Direct Watch URL:** https://www.youtube.com/watch?v=B68lSxKSR8o
 
-# Podcast Episode Report: "Who Owns the Customer? What Metrics Matter? Future of the C-Suite | W3"
+# Webinar Report: "Who Owns the Customer? What Metrics Matter? Future of the C-Suite | W3"
 
 ## Participants
 
@@ -4780,6 +4780,148 @@ Webinar Link: https://www.youtube.com/watch?v=B68lSxKSR8o
 ## Conclusion
 
 This episode offers a rich discussion on the intersection of technology, leadership, and customer experience in the post-AI era. The panelists provide actionable insights into building scalable, customer-centric infrastructures while emphasizing the critical role of leadership in driving alignment and accountability. The conversation underscores the importance of starting with outcomes, minimizing tech bloat, and fostering cross-functional collaboration to avoid transformation theater.
+
+
+# After the AI Acts: Who Is Still Responsible? Future of the C-Suite | W4
+
+**Channel:** Cracking the Maturity Code with Nav Thethi
+
+**Upload date:** 20261118
+
+# Podcast Episode Report
+
+## Host and Guests
+
+### Host
+- **Nav Thethi**
+  - **Role**: Chief Maturity Architect | Host | Auditor of the Strategic Maturity
+  - **Discussion Role**: Facilitates the conversation and poses questions to the panel regarding AI governance and responsibility.
+
+### Guests
+1. **Natasha Pardasani**
+   - **Role**: Head of Compliance & Assurance, Taaleem Holdings
+   - **Career Background**: Not explicitly detailed in the transcript.
+   - **Notable Achievements**: Not specified in the transcript.
+   - **Areas of Expertise**: Risk, compliance, internal controls, and assurance.
+   - **Main Ideas Discussed**: 
+     - The importance of identifying patterns in compliance and risk management.
+     - The challenge of attributing compliance success or failure to profit and loss statements.
+   - **Relevance to the Episode**: Provides insights on how compliance functions in the background and its impact on organizational growth and risk management.
+
+2. **Lori Crooks**
+   - **Role**: Founder & CEO, Cadra
+   - **Career Background**: Not explicitly detailed in the transcript.
+   - **Notable Achievements**: Not specified in the transcript.
+   - **Areas of Expertise**: Cybersecurity compliance and risk evaluation.
+   - **Main Ideas Discussed**: 
+     - Responsibility for AI decisions lies with the organization deploying the tool.
+     - The need for a framework for AI governance to determine what can be automated versus what requires human oversight.
+   - **Relevance to the Episode**: Discusses the governance of AI tools and the importance of accountability within organizations.
+
+3. **Ralph Vasami**
+   - **Role**: Senior Partner, CharterOak
+   - **Career Background**: Not explicitly detailed in the transcript.
+   - **Notable Achievements**: Not specified in the transcript.
+   - **Areas of Expertise**: Strategic execution and organizational alignment.
+   - **Main Ideas Discussed**: 
+     - The necessity of having board-level oversight for technology use.
+     - The gap between strategy and execution within organizations, particularly regarding AI initiatives.
+   - **Relevance to the Episode**: Addresses the strategic implications of AI governance and the importance of aligning organizational capabilities with strategic goals.
+
+## Episode Summary
+
+### Central Themes
+- **AI Governance and Responsibility**: The episode explores the complexities of accountability when AI tools make decisions, emphasizing the need for clear governance frameworks.
+- **Compliance and Risk Management**: Discussion on how compliance functions often go unnoticed until issues arise, highlighting the importance of proactive risk management.
+- **Strategic Alignment**: The necessity for organizations to align their strategies with operational capabilities to effectively implement AI initiatives.
+
+### Key Takeaways
+- Organizations deploying AI tools must designate clear ownership and accountability for the decisions made by these tools.
+- A governance framework is essential to determine which processes can be automated and which require human oversight.
+- Compliance is often viewed as a cost center, making it difficult to attribute its value to profit and loss statements.
+- There is a significant gap between strategic goals set by boards and the capabilities of the executive teams to execute those strategies effectively.
+
+## Supported Facts vs. Inferences
+
+### Supported Facts
+- The episode discusses the roles of AI in decision-making and the implications for compliance and risk management.
+- Natasha Pardasani emphasizes the need for identifying patterns in compliance to anticipate potential issues.
+- Lori Crooks states that organizations should have a named owner for AI tools to ensure accountability.
+- Ralph Vasami highlights the importance of board oversight in technology use.
+
+### Inferences
+- The discussion implies that without proper governance, organizations may face significant risks when using AI tools.
+- It is inferred that the lack of alignment between strategy and execution can lead to failures in AI initiatives.
+
+This report is based solely on the provided transcript and video metadata, and no external verification of the guests' backgrounds or achievements has been conducted.
+
+
+# The AI Honeymoon Is Over: How CFOs Audit Real AI Yield vs. Hype | Sam Khoze | CEO | E32
+
+**Channel:** Cracking the Maturity Code with Nav Thethi
+
+**Upload date:** 20261117
+
+# Podcast Episode Report
+
+## Episode Overview
+**Title:** The AI Honeymoon Is Over: How CFOs Audit Real AI Yield vs. Hype  
+**Host:** Nav Thethi  
+**Guest:** Dr. Sam Khoze  
+**Channel:** Cracking the Maturity Code with Nav Thethi  
+**Episode number :** =32
+**Upload Date:** November 17, 2026  
+
+## Participants
+
+### Host
+- **Name:** Nav Thethi
+- **Role:** Host of the podcast "Cracking the Maturity Code"
+- **Background:** Not specified in the transcript.
+- **Notable Achievements:** Not specified in the transcript.
+- **Areas of Expertise:** Not specified in the transcript.
+
+### Guest
+- **Full Name:** Dr. Sam Khoze
+- **Professional Role:** CEO of CrowdGen AI
+- **Career Background:** Robotics pioneer with over 20 years of experience in AI and robotics, including work with humanoid robots and Hollywood AI.
+- **Notable Achievements:** Not specified in the transcript.
+- **Areas of Expertise:** AI technology, robotics, data ownership, organizational sovereignty, local AI models.
+- **Main Ideas Discussed:**
+  - The importance of auditing AI investments to distinguish between genuine innovation and API wrappers.
+  - Risks associated with using public cloud AI models, particularly regarding proprietary data exposure.
+  - Advantages of compact local AI models over larger frontier models.
+  - The inevitability of rising cloud AI subscription costs and the need for short vendor commitments.
+  - Governance rules necessary for delegating tasks to AI agents.
+- **Relevance to the Episode:** Dr. Khoze provides insights into the challenges and strategies for CFOs in managing AI investments and ensuring organizational control over proprietary data.
+
+## Central Themes and Key Takeaways
+1. **AI Investment Audit:** CFOs should critically assess AI vendors to determine if they offer proprietary technology or merely act as API wrappers. This is crucial for ensuring long-term value from AI investments.
+   
+2. **Data Security Risks:** Using public cloud AI models can expose proprietary data, likening it to giving away a company's secret recipe. Organizations must be cautious about the information they share with these models.
+
+3. **Local vs. Frontier Models:** Compact local AI models can provide similar or superior performance to larger models while keeping sensitive data in-house and reducing costs.
+
+4. **Vendor Lock-In Concerns:** Organizations should avoid long-term contracts with AI vendors due to the rapid evolution of AI technology. Short commitments allow for flexibility and adaptability.
+
+5. **Governance of AI Agents:** Establishing strict governance rules is essential before delegating tasks to AI agents to prevent misuse and ensure accountability.
+
+6. **AI Pilot Failures:** A significant reason for the failure of AI initiatives is the lack of human domain expertise in the implementation process.
+
+## Supported Facts vs. Inferences
+- **Supported Facts:**
+  - Gartner projects $2.7 trillion in global AI spending by 2026.
+  - McKinsey reports that only 6% of firms see major EBIT gains from AI investments.
+  - Dr. Khoze emphasizes the risks of using public cloud AI models for proprietary data.
+
+- **Inferences:**
+  - The discussion implies that the current AI investment landscape is fraught with risks due to a lack of understanding and planning among organizations.
+  - It is inferred that the future of AI may lean towards more localized and specialized models as organizations seek to protect their data and reduce costs.
+
+## Conclusion
+This episode provides valuable insights into the complexities of AI investments, emphasizing the need for careful auditing, data protection, and governance. Dr. Sam Khoze's expertise in AI and robotics offers a critical perspective on navigating the evolving landscape of artificial intelligence in enterprises.
+
+
 
 # The Real Reason Customers Leave Your Brand | Zack Hamilton | E29
 

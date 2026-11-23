@@ -1,8 +1,10 @@
-import inspect
 """Response generator for Phase 8."""
 
-from typing import Optional
+import inspect
+import json
 
+from typing import Optional
+from app.context.schemas import LLMMessage, MessageRole
 from app.llm.gateway import LLMGateway
 from app.llm.schemas import LLMResponse
 from app.response.prompt_loader import PromptLoader
@@ -68,6 +70,9 @@ class ResponseGenerator:
         For factual/persona/company/framework/credibility/metrics queries, uses low temperature (0.1)
         and deterministic seed (42) to guarantee consistent responses across conversations.
         """
+        if isinstance(request.metadata, dict) and request.metadata.get("booking_action_mode"):
+            return 0.0, 42
+
         if request.temperature is not None:
             return request.temperature, (request.seed if request.seed is not None else 42)
 
@@ -158,8 +163,77 @@ class ResponseGenerator:
             gen_kwargs["temperature"] = eff_temperature
             gen_kwargs["seed"] = eff_seed
 
-        llm_response: LLMResponse = await self.llm_gateway.generate(**gen_kwargs)
+        tool_results_log: list[dict] = []
+        active_messages = list(messages)
+        if request.tools:
+            gen_kwargs["tools"] = request.tools
+            gen_kwargs["tool_choice"] = "auto"
+            gen_kwargs["parallel_tool_calls"] = False
 
+        total_prompt_tokens = 0
+        total_completion_tokens = 0
+        total_tokens = 0
+        total_cost = 0.0
+
+        for _round in range(4):
+            gen_kwargs["messages"] = active_messages
+            llm_response: LLMResponse = await self.llm_gateway.generate(**gen_kwargs)
+
+            total_prompt_tokens += llm_response.usage.prompt_tokens or 0
+            total_completion_tokens += llm_response.usage.completion_tokens or 0
+            total_tokens += llm_response.usage.total_tokens or 0
+            total_cost += float(llm_response.usage.cost_usd or 0.0)
+
+            if not llm_response.tool_calls or request.tool_executor is None:
+                break
+
+            active_messages.append(
+                LLMMessage(
+                    role=MessageRole.ASSISTANT,
+                    content=llm_response.content or None,
+                    tool_calls=llm_response.tool_calls,
+                )
+            )
+            stop_after_tool = False
+            for tc in llm_response.tool_calls:
+                tool_res = await request.tool_executor.execute(tc.name, tc.arguments)
+                dumped = tool_res.model_dump(mode="json")
+                tool_results_log.append({"tool": tc.name, **dumped})
+                active_messages.append(
+                    LLMMessage(
+                        role=MessageRole.TOOL,
+                        tool_call_id=tc.id,
+                        name=tc.name,
+                        content=json.dumps(dumped, ensure_ascii=False),
+                    )
+                )
+                if (
+                    (dumped.get("ok") and dumped.get("state") == "SLOTS_SHOWN" and (dumped.get("data") or {}).get("slots"))
+                    or (dumped.get("ok") and dumped.get("state") == "EMAIL_VERIFICATION_PENDING" and (dumped.get("data") or {}).get("otp_sent"))
+                    or (dumped.get("ok") and dumped.get("state") == "CANCELLED" and tc.name in ("cancel", "decline_offer"))
+                ):
+                    stop_after_tool = True
+            if stop_after_tool:
+                break
+            # Refresh state-gated tools after state transitions (e.g. start_booking -> save_details)
+            if hasattr(request.tool_executor, "get_allowed_tool_schemas"):
+                next_tools = await request.tool_executor.get_allowed_tool_schemas()
+                if next_tools:
+                    gen_kwargs["tools"] = next_tools
+                    gen_kwargs["tool_choice"] = "auto"
+                else:
+                    gen_kwargs.pop("tools", None)
+                    gen_kwargs.pop("tool_choice", None)
+        else:
+            # Final text-only turn if max tool rounds hit
+            gen_kwargs.pop("tools", None)
+            gen_kwargs.pop("tool_choice", None)
+            gen_kwargs["messages"] = active_messages
+            llm_response = await self.llm_gateway.generate(**gen_kwargs)
+            total_prompt_tokens += llm_response.usage.prompt_tokens or 0
+            total_completion_tokens += llm_response.usage.completion_tokens or 0
+            total_tokens += llm_response.usage.total_tokens or 0
+            total_cost += float(llm_response.usage.cost_usd or 0.0)
         if llm_response.finish_reason == "length":
             logger.warning(
                 f"Response generation reached token limit for request_id={request.request_id}: "
@@ -168,24 +242,30 @@ class ResponseGenerator:
 
         # Normalize into ResponseGenerationResult
         result = ResponseGenerationResult(
-            response=llm_response.content,
+            response=llm_response.content or "",
             model=llm_response.model,
             finish_reason=llm_response.finish_reason,
-            prompt_tokens=llm_response.usage.prompt_tokens,
-            completion_tokens=llm_response.usage.completion_tokens,
-            total_tokens=llm_response.usage.total_tokens,
+            prompt_tokens=total_prompt_tokens,
+            completion_tokens=total_completion_tokens,
+            total_tokens=total_tokens,
             reasoning_tokens=llm_response.usage.reasoning_tokens,
             visible_tokens=llm_response.usage.visible_tokens,
             cached_tokens=llm_response.usage.cached_tokens,
-            cost_usd=llm_response.usage.cost_usd,
-            request_id=request.request_id or llm_response.request_id,  # Prioritize request's request_id
+            cost_usd=round(total_cost, 6) if total_cost else llm_response.usage.cost_usd,
+            request_id=request.request_id or llm_response.request_id,
+            tool_results=tool_results_log,
             metadata={
                 "intent_type": request.intent_result.intent_type.value if request.intent_result else None,
-                "routing_confidence": request.routing_decision.confidence if request.routing_decision else None,
+                "routing_confidence": (
+                    request.routing_decision.get("confidence")
+                    if isinstance(request.routing_decision, dict)
+                    else getattr(request.routing_decision, "confidence", None)
+                ),
                 "evidence_count": len(request.retrieved_evidence),
                 "has_booking_state": request.external_state.booking is not None if request.external_state else False,
                 "has_assessment_state": request.external_state.assessment is not None if request.external_state else False,
                 "is_truncated": (llm_response.finish_reason == "length"),
+                "tool_calls_executed": len(tool_results_log),
             }
         )
 

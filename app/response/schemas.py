@@ -99,6 +99,8 @@ class ResponseGenerationRequest(BaseModel):
     temperature: Optional[float] = None
     seed: Optional[int] = None
     request_id: Optional[str] = None
+    tools: Optional[List[Dict[str, Any]]] = None
+    tool_executor: Optional[Any] = Field(default=None, exclude=True)
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -119,6 +121,7 @@ class ResponseGenerationResult(BaseModel):
     cached_tokens: Optional[int] = None
     cost_usd: Optional[float] = None
     request_id: Optional[str] = None
+    tool_results: List[Dict[str, Any]] = Field(default_factory=list)
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
     @property

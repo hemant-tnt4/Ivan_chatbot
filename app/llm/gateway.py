@@ -1,4 +1,4 @@
-from typing import Optional, List
+from typing import Any, Optional, List
 
 from app.llm.provider import LLMProvider
 from app.llm.schemas import LLMRequest, LLMResponse
@@ -42,7 +42,10 @@ class LLMGateway:
         frequency_penalty: Optional[float] = None,
         presence_penalty: Optional[float] = None,
         seed: Optional[int] = None,
-        request_id: Optional[str] = None
+        request_id: Optional[str] = None,
+        tools: Optional[List[dict]] = None,
+        tool_choice: Optional[Any] = None,
+        parallel_tool_calls: bool = False,
     ) -> LLMResponse:
         """
         Generate LLM response through the configured provider.
@@ -62,17 +65,23 @@ class LLMGateway:
         """
         # Build request with defaults
         effective_max_tokens = max_tokens if max_tokens is not None else self.default_max_tokens
-        request = LLMRequest(
-            messages=messages,
-            model=model or self.default_model,
-            temperature=temperature if temperature is not None else self.default_temperature,
-            max_tokens=effective_max_tokens,
-            top_p=top_p,
-            frequency_penalty=frequency_penalty,
-            presence_penalty=presence_penalty,
-            seed=seed,
-            request_id=request_id
-        )
+        req_kwargs: dict[str, Any] = {
+            "messages": messages,
+            "model": model or self.default_model,
+            "temperature": temperature if temperature is not None else self.default_temperature,
+            "max_tokens": effective_max_tokens,
+            "top_p": top_p,
+            "frequency_penalty": frequency_penalty,
+            "presence_penalty": presence_penalty,
+            "seed": seed,
+            "request_id": request_id,
+        }
+        if tools:
+            req_kwargs["tools"] = tools
+            req_kwargs["parallel_tool_calls"] = parallel_tool_calls
+            if tool_choice is not None:
+                req_kwargs["tool_choice"] = tool_choice
+        request = LLMRequest(**req_kwargs)
 
         logger.info(
             f"LLM request: model={request.model}, "

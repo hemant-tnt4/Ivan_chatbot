@@ -186,7 +186,7 @@ class AppointmentBookingService:
     )
     IMPLICIT_TALK_NAV_PATTERN = re.compile(
         r"\b(?:"
-        r"(?:want\s+to|like\s+to|would\s+like\s+to|hope\s+to|wish\s+to|can\s+i|could\s+i|need\s+to|have\s+to|how\s+can\s+i|how\s+do\s+i)\s+"
+        r"(?:want(?:\s+to)?|like\s+to|would\s+like\s+to|hope\s+to|wish\s+to|can\s+i|could\s+i|need(?:\s+to)?|have\s+to|how\s+can\s+i|how\s+do\s+i)\s+"
         r"(?:discuss\s+(?:.+?\s+)?with\s+(?:the\s+)?(?:nav|him)|"
         r"speak\s+(?:directly\s+)?(?:with|to)\s+(?:the\s+)?(?:nav|him)|"
         r"communicate\s+(?:directly\s+)?(?:with|to)\s+(?:the\s+)?(?:nav|him)|"
@@ -198,7 +198,10 @@ class AppointmentBookingService:
         r"phone\s+(?:the\s+)?(?:nav|him)|"
         r"reach\s+(?:out\s+to\s+)?(?:the\s+)?(?:nav|him)|"
         r"contact\s+(?:the\s+)?(?:nav|him)|"
+        r"invite\s+(?:the\s+)?(?:nav|him)\b|"
+        r"have\s+(?:the\s+)?(?:nav|him)\s+(?:on|as\s+(?:a|an|our)|at|for)\b|"
         r"get\s+in\s+touch\s+with\s+(?:the\s+)?(?:nav|him))|"
+        r"(?:please\s+)?invite\s+(?:the\s+)?(?:nav|him)\b|"
         r"(?:want|would\s+like|need|wish)\s+(?:the\s+)?(?:nav|him)\s+to\s+(?:personally\s+|directly\s+)?(?:review|advise|guide|evaluate|look\s+at|assess)(?:\s+(?:our|the|my))?|"
         r"(?:can|could)\s+(?:the\s+)?(?:nav|him)\s+(?:personally\s+|directly\s+)?(?:advise|review|guide|evaluate|help)(?:\s+(?:our|the|my|us))?|"
         r"(?:want|would\s+like|need)\s+(?:the\s+)?(?:nav(?:'s)?|his)\s+(?:direct\s+|personal\s+)?(?:guidance|advisory|advice|involvement|review)|"
@@ -933,15 +936,38 @@ class AppointmentBookingService:
         display = cls._topic_display(clean)
         return f" regarding {display}"
 
+    _GENERIC_BOOKING_PLACEHOLDER_PATTERN = re.compile(
+        r"^(?:"
+        r"(?:general\s+)?(?:inquiry|enquiry|discussion|meeting|call|appointment|consultation|chat|sync|invitation|invite|booking|scheduling|connection|connect)"
+        r"(?:\s+(?:with|for|to)\s+(?:the\s+)?(?:nav(?:\s+thethi)?|him))?|"
+        r"(?:calling|phoning|connecting|talking|speaking|meeting|chatting|reaching(?:\s+out)?|contacting|inviting|booking|scheduling|getting\s+in\s+touch)"
+        r"(?:\s+(?:with|to|out\s+to))?\s+(?:the\s+)?(?:nav(?:\s+thethi)?|him)|"
+        r"(?:want(?:ing)?|would\s+like|looking)\s+to\s+(?:connect|meet|talk|speak|call|chat|invite)\s+(?:with\s+|to\s+)?(?:the\s+)?(?:nav(?:\s+thethi)?|him)"
+        r")[.?!,\s]*$",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def is_generic_booking_placeholder(cls, text: Optional[str]) -> bool:
+        """Return True if text is a generic placeholder rather than a real meeting topic."""
+        if not text or not isinstance(text, str):
+            return False
+        clean = " ".join(text.strip().split())
+        if not clean:
+            return False
+        return bool(cls._GENERIC_BOOKING_PLACEHOLDER_PATTERN.fullmatch(clean))
+
     @classmethod
     def is_pure_contact_request(cls, message: str) -> bool:
-        """Check if message is simply a request to contact/call/meet/book with Nav without a substantive topic."""
+        """Check if message is simply a request to contact/call/meet/book/invite Nav without a substantive topic."""
         if not message or not isinstance(message, str):
             return False
         msg_clean = message.strip()
+        if cls.is_generic_booking_placeholder(msg_clean):
+            return True
         is_contact = (
             bool(re.search(
-                r"\b(?:call|phone|connect|talk|speak|meet|chat|reach|contact|get\s+in\s+touch)\s+(?:with\s+|to\s+|out\s+to\s+)?(?:the\s+)?(?:nav|him)\b",
+                r"\b(?:call|phone|connect|connecting|talk|talking|speak|speaking|meet|meeting|chat|chatting|reach|reaching|contact|contacting|invite|inviting|get\s+in\s+touch)\s+(?:with\s+|to\s+|out\s+to\s+)?(?:the\s+)?(?:nav|him)\b",
                 msg_clean,
                 re.IGNORECASE
             ))
@@ -967,7 +993,9 @@ class AppointmentBookingService:
 
         has_discuss_topic = bool(re.search(r"\bdiscuss\s+([A-Za-z0-9\s_-]+?)\s+with\s+(?:the\s+)?(?:nav|him)\b", msg_clean, re.IGNORECASE))
         has_substantive_topic = bool(re.search(
-            r"\b(?:about|regarding|discussing|to\s+discuss)\s+([^.!?]+)",
+            r"\b(?:about|regarding|discussing|to\s+discuss|"
+            r"to\s+(?:speak|present|join|attend|appear|keynote|my|our|a|an)|"
+            r"for\s+(?:a|an|my|our)|as\s+(?:a|an|our)|on\s+(?:my|our|a|an))\s+([^.!?]+)",
             msg_clean,
             re.IGNORECASE
         )) or has_discuss_topic
@@ -2309,7 +2337,10 @@ class AppointmentBookingService:
         )
 
     async def continue_after_verification(
-        self, booking_id: uuid.UUID, conversation_id: uuid.UUID
+        self,
+        booking_id: uuid.UUID,
+        conversation_id: uuid.UUID,
+        session_id: Optional[str] = None,
     ) -> tuple[str, dict]:
         """Resume intake or finalize booking for the verified appointment."""
         result = await self.session.execute(
@@ -2329,13 +2360,13 @@ class AppointmentBookingService:
             conversation = await self.session.get(ConversationModel, conversation_id)
             conv_meta = dict(conversation.conv_metadata or {}) if conversation else {}
             # Rule 22: Until phone OTP is implemented, do not ask phone preference question.
-            session_id = conversation.session_id if conversation else None
+            effective_session_id = session_id or (conversation.session_id if conversation else None)
             operating_tz = await self._get_operating_timezone()
             try:
                 booked = await self.book_selected_slot(
                     booking.id,
                     conversation_id,
-                    session_id,
+                    effective_session_id,
                     booking.start_time,
                     booking.timezone or operating_tz,
                 )
@@ -4183,7 +4214,11 @@ class AppointmentBookingService:
 
         # Rule 25: Meeting invitation reason and summary
         issue_reason = booking.issue or "Podcast Guest Appearance"
-        if not booking.issue or re.search(r"\b(?:podcast|guest|show|appearance)\b", booking.issue, re.IGNORECASE):
+        if not booking.issue or re.search(
+            r"\b(?:podcast|guest\s+appearance|podcast\s+guest|be\s+(?:a\s+)?guest|nav(?:'s)?\s+show)\b",
+            booking.issue,
+            re.IGNORECASE,
+        ):
             issue_reason = "Podcast Guest Appearance"
             summary = "Podcast Guest Appearance"
         else:
