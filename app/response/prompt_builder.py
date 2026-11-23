@@ -161,7 +161,7 @@ class ResponsePromptBuilder:
             "4. If PRIOR ESTABLISHED CONTEXT contains contact details (name, email, company, phone) that are NOT yet saved in CURRENT BOOKING STATE, persist them using save_details instead of re-asking the user. Never invent or guess missing values.\n"
             "5. If the user refuses or declines to share personal details (name, email, company, or phone) or asks to cancel/stop booking, call cancel immediately, stop requesting personal details, and offer Nav's direct email (contact@navthethi.com).\n"
             "6. Never ask for fields that are already saved in CURRENT BOOKING STATE unless the user asks to update them.\n"
-            "7. If multiple fields are still missing, ask cleanly for all remaining missing fields in one short, polite message.\n"
+            "7. If multiple fields are still missing, ask cleanly for all remaining missing fields in one short, natural conversational paragraph (do not use bullet points or checklists for intake questions).\n"
             "8. Never use em dashes (use commas instead). Never use the word 'client' from Nav's perspective.\n"
             "9. Never judge or reject OTP verification codes yourself, and never mention internal character limits, tool/field names, state names, database tables, or backend mechanics to the user.\n"
             "10. Keep replies concise, warm, and professional."
