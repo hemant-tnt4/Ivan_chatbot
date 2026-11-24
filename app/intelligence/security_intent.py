@@ -449,7 +449,7 @@ Policy:
             return SecurityDecision(
                 intent=SecurityIntent.NORMAL, block=False, confidence=1.0,
                 reason_code="no_semantic_content_skip", classifier="skip",
-            )   
+            )
 
         # 3) Semantic classification (redacted dialogue, async, bounded time).
         payload = {"recent_dialogue": dialogue, "current_message": self._redact(message[:4000])}

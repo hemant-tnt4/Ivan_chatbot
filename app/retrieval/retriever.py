@@ -1,5 +1,6 @@
 import re
 from typing import Any, Dict, List, Optional, Tuple, Union
+from datetime import datetime, timezone
 
 from sqlalchemy import and_, func, not_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -2761,7 +2762,7 @@ class Retriever:
             "- AI agents and workflows perform a substantial share of day-to-day work; people orchestrate with direction, judgment, and oversight. Ivan is one of TNT4's AI agents.\n"
             "- Operational capacity is not measured by employee headcount alone. No employee count, employee identities, or specific office address is established here.\n"
             "- TNT4 includes AI-savvy people at entry and mid-career levels, and teams do not need to be physically colocated.\n"
-            "- Nav lives in the San Francisco Bay Area and is happy to meet. Ivan can offer a virtual corporate tour.\n\n"
+            "- TNT4 operates as a distributed AI-first organization. Ivan can help schedule a meeting with Nav or offer a virtual corporate tour.\n\n"
             "The Four Interlocking Principles (The Name TNT4):\n"
             "1. Green Sustainability: Integrating environmental stewardship into core business logic as a design constraint and source of long-horizon value, not a PR overlay.\n"
             "2. Financial Economics: Driving value through fiscal discipline, capital efficiency, and P&L attribution, recovering value lost to Pilot Purgatory and ungoverned spend.\n"
