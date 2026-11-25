@@ -103,6 +103,14 @@ class Settings(BaseSettings):
     # Lowered from 0.29 to 0.25 to catch published content watch links (similarity ~0.28) and relevant episode chunks
     RETRIEVAL_MIN_SIMILARITY_SCORE: float = Field(default=0.25, ge=0.0, le=1.0)
 
+    # Hybrid Search (PostgreSQL pgvector + tsvector FTS + Reciprocal Rank Fusion)
+    HYBRID_SEARCH_ENABLED: bool = False
+    HYBRID_RRF_K: int = Field(default=60, ge=1, le=200)
+    HYBRID_VECTOR_WEIGHT: float = Field(default=1.0, ge=0.0, le=5.0)
+    HYBRID_LEXICAL_WEIGHT: float = Field(default=1.0, ge=0.0, le=5.0)
+    HYBRID_CANDIDATE_POOL_MULTIPLIER: int = Field(default=4, ge=1, le=10)
+    HYBRID_MIN_CANDIDATES: int = Field(default=20, ge=5, le=100)
+
     # Assessment API Configuration
     ASSESSMENT_API_BASE_URL: str = "http://localhost:5000/dm-assessment/v1"
     ASSESSMENT_API_SECRET: SecretStr = SecretStr("")

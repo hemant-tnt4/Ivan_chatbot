@@ -1,0 +1,83 @@
+{
+  "generated_at": "2026-11-25T12:26:15.600080+00:00",
+  "mode": "baseline",
+  "hybrid_search_enabled": false,
+  "rrf_k": 60,
+  "vector_weight": 1.0,
+  "lexical_weight": 1.0,
+  "top_k": 5,
+  "min_score": 0.25,
+  "judge_model": "openai/gpt-4o-mini",
+  "generation_model": null,
+  "ragas_api": "v0.4_collections",
+  "total_samples": 3,
+  "summary": {
+    "context_recall": 1.0,
+    "context_precision": 0.8236,
+    "faithfulness": null,
+    "keyword_hit_at_5": 1.0,
+    "avg_retrieval_ms": 2228.4667
+  },
+  "samples": [
+    {
+      "id": "mc_01",
+      "category": "maturity_code",
+      "query": "What are the eight operating principles of The MATURITY Code?",
+      "reference": "The MATURITY Code has eight operating principles: Measure, Align, Translate, Upskill, Refine, Integrate, Track, and Yield.",
+      "retrieved_docs": [
+        "Maturity Code & AI Strategy Governance.md",
+        "Maturity Code & AI Strategy Governance.md",
+        "Maturity Code & AI Strategy Governance.md",
+        "Maturity Code & AI Strategy Governance.md",
+        "Maturity Code & AI Strategy Governance.md"
+      ],
+      "retrieval_ms": 2899.8,
+      "keyword_hit_at_5": 1.0,
+      "vector_candidates": 10,
+      "lexical_candidates": 0,
+      "context_recall": 1.0,
+      "context_precision": 0.8333,
+      "faithfulness": null
+    },
+    {
+      "id": "mc_02",
+      "category": "maturity_code",
+      "query": "What is the FEAR factor in The MATURITY Code?",
+      "reference": "The FEAR factor stands for FOMO, Education Gap, Alignment Gap, and Roadmap Void.",
+      "retrieved_docs": [
+        "Maturity Code & AI Strategy Governance.md",
+        "Maturity Code & AI Strategy Governance.md",
+        "Maturity Code & AI Strategy Governance.md",
+        "Maturity Code & AI Strategy Governance.md",
+        "Maturity Code & AI Strategy Governance.md"
+      ],
+      "retrieval_ms": 1868.0,
+      "keyword_hit_at_5": 1.0,
+      "vector_candidates": 10,
+      "lexical_candidates": 0,
+      "context_recall": 1.0,
+      "context_precision": 0.8333,
+      "faithfulness": null
+    },
+    {
+      "id": "mc_03",
+      "category": "maturity_code",
+      "query": "How does Nav Thethi explain the AI Yield Crisis?",
+      "reference": "The AI Yield Crisis is a $383 billion structural gap where enterprises deploy AI capital at scale but fail to convert spend into measurable P&L yield, leaving organizations AI-rich but maturity-poor.",
+      "retrieved_docs": [
+        "Maturity Code & AI Strategy Governance.md",
+        "Maturity Code & AI Strategy Governance.md",
+        "Maturity Code & AI Strategy Governance.md",
+        "Maturity Code & AI Strategy Governance.md",
+        "Maturity Code & AI Strategy Governance.md"
+      ],
+      "retrieval_ms": 1917.6,
+      "keyword_hit_at_5": 1.0,
+      "vector_candidates": 10,
+      "lexical_candidates": 0,
+      "context_recall": 1.0,
+      "context_precision": 0.8042,
+      "faithfulness": null
+    }
+  ]
+}

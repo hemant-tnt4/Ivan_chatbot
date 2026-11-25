@@ -1,0 +1,427 @@
+[
+  {
+    "id": "mc_01",
+    "category": "maturity_code",
+    "query": "What are the eight operating principles of The MATURITY Code?",
+    "reference": "The MATURITY Code has eight operating principles: Measure, Align, Translate, Upskill, Refine, Integrate, Track, and Yield.",
+    "expected_kb": [
+      "Governance Framework"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "Measure",
+      "Align",
+      "Translate",
+      "Upskill",
+      "Refine",
+      "Integrate",
+      "Track",
+      "Yield"
+    ]
+  },
+  {
+    "id": "mc_02",
+    "category": "maturity_code",
+    "query": "What is the FEAR factor in The MATURITY Code?",
+    "reference": "The FEAR factor stands for FOMO, Education Gap, Alignment Gap, and Roadmap Void.",
+    "expected_kb": [
+      "Governance Framework"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "FOMO",
+      "Education Gap",
+      "Alignment Gap",
+      "Roadmap Void"
+    ]
+  },
+  {
+    "id": "mc_03",
+    "category": "maturity_code",
+    "query": "How does Nav Thethi explain the AI Yield Crisis?",
+    "reference": "The AI Yield Crisis is a $383 billion structural gap where enterprises deploy AI capital at scale but fail to convert spend into measurable P&L yield, leaving organizations AI-rich but maturity-poor.",
+    "expected_kb": [
+      "Governance Framework"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "AI Yield Crisis",
+      "383",
+      "P&L"
+    ]
+  },
+  {
+    "id": "mc_04",
+    "category": "maturity_code",
+    "query": "What does moving from Prompters to Orchestrators mean?",
+    "reference": "Moving from Prompters to Orchestrators means upskilling teams away from passive isolated chatbot prompting toward active orchestration of interconnected human-AI workflows and systems.",
+    "expected_kb": [
+      "Governance Framework"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "Prompters",
+      "Orchestrators"
+    ]
+  },
+  {
+    "id": "mc_05",
+    "category": "maturity_code",
+    "query": "What is Nav's stance on False Precision in assessments?",
+    "reference": "Nav strictly designs against False Precision because false precision is worse than a declared gap; assessments must rely on evidence-grounded baseline audits rather than invented scores.",
+    "expected_kb": [
+      "Governance Framework"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "False Precision",
+      "declared gap"
+    ]
+  },
+  {
+    "id": "mc_06",
+    "category": "maturity_code",
+    "query": "How do Nav's frameworks address Pilot Purgatory?",
+    "reference": "Pilot Purgatory is an industry trap where enterprises stall in isolated experiments without P&L yield; The MATURITY Code and SMAF 5x5 are designed to help organizations exit Pilot Purgatory and scale enterprise yield.",
+    "expected_kb": [
+      "Governance Framework"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "Pilot Purgatory",
+      "yield"
+    ]
+  },
+  {
+    "id": "gov_01",
+    "category": "ai_governance",
+    "query": "What is the Veto Protocol in AI governance?",
+    "reference": "The Veto Protocol defines boundaries between what can be delegated to AI agents and what requires human ownership, enforcing Human-in-the-Loop (HITL) and Human-on-the-Loop (HOTL) oversight where humans retain non-negotiable veto power over high-stakes decisions.",
+    "expected_kb": [
+      "Governance Framework"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "Veto Protocol",
+      "HITL",
+      "HOTL"
+    ]
+  },
+  {
+    "id": "gov_02",
+    "category": "ai_governance",
+    "query": "What does model-agnostic sovereignty mean in Nav's AI transformation approach?",
+    "reference": "Model-agnostic sovereignty means maintaining architectural independence and avoiding proprietary vendor lock-in by retaining enterprise sovereignty over models, data, orchestration logic, and domain knowledge.",
+    "expected_kb": [
+      "Governance Framework"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "model-agnostic",
+      "lock-in"
+    ]
+  },
+  {
+    "id": "gov_03",
+    "category": "ai_governance",
+    "query": "Why do enterprise AI transformation projects fail according to Nav?",
+    "reference": "Enterprise AI transformations fail when treated as isolated IT tool procurement rather than operating-model and governance reform, due to lack of executive alignment, automating broken processes, and missing human oversight.",
+    "expected_kb": [
+      "Governance Framework"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "operating",
+      "broken processes",
+      "governance"
+    ]
+  },
+  {
+    "id": "gov_04",
+    "category": "ai_governance",
+    "query": "What is Transformation Theater?",
+    "reference": "Transformation Theater is an industry concept referring to superficial digital or AI initiatives and vanity projects that generate visible activity and hype without measurable business impact or P&L yield.",
+    "expected_kb": [
+      "Governance Framework"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "Transformation Theater",
+      "activity",
+      "yield"
+    ]
+  },
+  {
+    "id": "smaf_01",
+    "category": "smaf",
+    "query": "What are the five capability pillars of the Strategic Maturity Assessment Framework (SMAF)?",
+    "reference": "The five SMAF capability pillars are Technology & Infrastructure, Data & Analytics, Customer Experience, Talent & Culture, and Leadership & Strategy.",
+    "expected_kb": [
+      "SMAF Framework"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "Technology & Infrastructure",
+      "Data & Analytics",
+      "Customer Experience",
+      "Talent & Culture",
+      "Leadership & Strategy"
+    ]
+  },
+  {
+    "id": "smaf_02",
+    "category": "smaf",
+    "query": "What are the five maturity stages and score ranges in SMAF 5x5?",
+    "reference": "The five maturity stages are Awareness (0-20), Experimentation (21-40), Integration (41-60), Optimization (61-80), and Transformation (81-100).",
+    "expected_kb": [
+      "SMAF Framework"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "Awareness",
+      "Experimentation",
+      "Integration",
+      "Optimization",
+      "Transformation"
+    ]
+  },
+  {
+    "id": "smaf_03",
+    "category": "smaf",
+    "query": "Where can I complete the Strategic Maturity Assessment and view a sample report?",
+    "reference": "The Strategic Maturity Assessment is available at https://nav.ac/dma7t and the sample report is available at https://nav.ac/dmars.",
+    "expected_kb": [
+      "SMAF Framework"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "nav.ac/dma7t",
+      "nav.ac/dmars"
+    ]
+  },
+  {
+    "id": "smaf_04",
+    "category": "smaf",
+    "query": "What three core metrics are included in the Strategic Maturity Assessment report?",
+    "reference": "The three core metrics are Overall Strategic Maturity Score (0-100), Pillar-Wise Scores (1-5 scale across the five pillars), and Veto Readiness Score for AI governance and human oversight.",
+    "expected_kb": [
+      "SMAF Framework"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "Overall Strategic Maturity Score",
+      "Pillar-Wise",
+      "Veto Readiness"
+    ]
+  },
+  {
+    "id": "persona_01",
+    "category": "nav_persona",
+    "query": "Who is Nav Thethi and what is his professional background?",
+    "reference": "Nav Thethi is an American-based digital economist, business strategist, and entrepreneur, founder of TNT4 Inc., creator of The MATURITY Code and SMAF 5x5, with a Master's degree in business economics, enterprise leadership roles at Hitachi, FIS, and Quark, and mentorship with ADPList.",
+    "expected_kb": [
+      "Nav Persona"
+    ],
+    "scope": "persona",
+    "expected_keywords": [
+      "TNT4",
+      "Hitachi",
+      "FIS",
+      "Quark"
+    ]
+  },
+  {
+    "id": "persona_02",
+    "category": "nav_persona",
+    "query": "What testimonials or endorsements have industry leaders given about Nav Thethi?",
+    "reference": "Verified executive endorsements include Donavan Neale-May (CEO of CMO Council), Bill Schmarzo (CTO of Dell, CIO of Hitachi), Olga Mack (CEO of TermScout), Tabitha Dunn (CCO of Hitachi, Chair of CXPA), and Jeffrey Hayzlett (Founder of C-suite Network, CMO of Kodak).",
+    "expected_kb": [
+      "Nav Persona"
+    ],
+    "scope": "persona",
+    "expected_keywords": [
+      "Bill Schmarzo",
+      "Tabitha Dunn",
+      "Jeffrey Hayzlett"
+    ]
+  },
+  {
+    "id": "persona_03",
+    "category": "nav_persona",
+    "query": "What are Nav Thethi's official YouTube channels?",
+    "reference": "Nav operates two official YouTube channels: The Nav Thethi Show (https://www.youtube.com/@TheNavThethiShow) for podcast interviews, and Maturity Code (https://www.youtube.com/@MaturityCode/) for webinars and Cracking the Maturity Code (CTMC).",
+    "expected_kb": [
+      "Nav Persona",
+      "Podcasts",
+      "Media"
+    ],
+    "scope": "all",
+    "expected_keywords": [
+      "@TheNavThethiShow",
+      "@MaturityCode"
+    ]
+  },
+  {
+    "id": "persona_04",
+    "category": "nav_persona",
+    "query": "When is Nav Thethi NOT the right fit for an organization?",
+    "reference": "Nav is not the right fit for organizations seeking routine technical staff augmentation, a yes-man for vanity AI projects, quick-fix tool rollouts without strategic yield, or teams unwilling to enforce human accountability and governance.",
+    "expected_kb": [
+      "Nav Persona"
+    ],
+    "scope": "persona",
+    "expected_keywords": [
+      "staff augmentation",
+      "vanity"
+    ]
+  },
+  {
+    "id": "tnt4_01",
+    "category": "company",
+    "query": "What is TNT4 Inc. and what are the four interlocking principles behind its name?",
+    "reference": "TNT4 is an executive education and strategic architecture house founded by Nav Thethi based in San Francisco / San Mateo, California. Its four interlocking principles are Green Sustainability, Financial Economics, Operational Excellence, and Customer Experience (CX).",
+    "expected_kb": [
+      "Company"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "Green Sustainability",
+      "Financial Economics",
+      "Operational Excellence",
+      "Customer Experience"
+    ]
+  },
+  {
+    "id": "tnt4_02",
+    "category": "company",
+    "query": "How does TNT4's AI-first operating model work?",
+    "reference": "At TNT4, AI agents and workflows perform a substantial share of day-to-day work while people orchestrate with direction, judgment, and oversight; teams operate in a distributed model and do not need to be physically colocated.",
+    "expected_kb": [
+      "Company"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "AI agents",
+      "orchestrate",
+      "distributed"
+    ]
+  },
+  {
+    "id": "tnt4_03",
+    "category": "company",
+    "query": "Who developed SMAF 5x5, Nav Thethi or TNT4?",
+    "reference": "Nav Thethi developed the Strategic Maturity Assessment Framework (SMAF) 5x5; TNT4 is associated with its organizational delivery role rather than being credited as its creator.",
+    "expected_kb": [
+      "Company",
+      "SMAF Framework"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "Nav Thethi",
+      "delivery"
+    ]
+  },
+  {
+    "id": "pod_01",
+    "category": "podcasts",
+    "query": "Tell me about Bill Schmarzo's appearance on Nav's show.",
+    "reference": "Bill Schmarzo, known as the Dean of Big Data (CTO of Dell, CIO of Hitachi), appeared as a guest on Cracking the Maturity Code / Nav's show discussing data economics and human-centered business outcomes.",
+    "expected_kb": [
+      "Podcasts"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "Bill Schmarzo"
+    ]
+  },
+  {
+    "id": "pod_02",
+    "category": "podcasts",
+    "query": "Compare Scott Brinker and Scott Berg from Nav's podcasts.",
+    "reference": "Scott Brinker and Scott Berg are two distinct guests featured on Nav's shows: Scott Brinker appeared on Cracking the Maturity Code / State of Strategic Maturity (MarTech / The Architect), whereas Scott Berg appeared on The Nav Thethi Show.",
+    "expected_kb": [
+      "Podcasts"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "Scott Brinker",
+      "Scott Berg"
+    ]
+  },
+  {
+    "id": "pod_03",
+    "category": "podcasts",
+    "query": "Who was the guest on Episode 27 of The Nav Thethi Show?",
+    "reference": "Episode 27 of The Nav Thethi Show should be matched strictly by episode number 27 on The Nav Thethi Show without conflating it with Cracking the Maturity Code.",
+    "expected_kb": [
+      "Podcasts"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "27",
+      "Nav Thethi Show"
+    ]
+  },
+  {
+    "id": "pod_04",
+    "category": "podcasts",
+    "query": "Did Olga V. Mack appear on The Nav Thethi Show?",
+    "reference": "Olga V. Mack (CEO of TermScout) was featured as a guest on The Nav Thethi Show discussing technology, legal/business alignment, and AI.",
+    "expected_kb": [
+      "Podcasts"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "Olga",
+      "Mack"
+    ]
+  },
+  {
+    "id": "web_01",
+    "category": "webinars",
+    "query": "Who were the panelists and what is the recording link for Webinar 1 State of Strategic Maturity?",
+    "reference": "Webinar 1 (State of Strategic Maturity, June 22, 2026) was hosted by Nav Thethi with panelists Antonio Nieto-Rodriguez, Scott Brinker, and Bill Schmarzo, with recording URL https://www.youtube.com/watch?v=Q1NoprQy21A.",
+    "expected_kb": [
+      "Podcasts",
+      "Media"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "Q1NoprQy21A",
+      "Antonio Nieto-Rodriguez",
+      "Scott Brinker",
+      "Bill Schmarzo"
+    ]
+  },
+  {
+    "id": "web_02",
+    "category": "webinars",
+    "query": "What is the recording link and panelist list for Webinar 3 Who Owns the Customer?",
+    "reference": "Webinar 3 (Who Owns the Customer) featured panelists Rohit Prabhakar, Tricia Benn, Jaslyin Qiyu, and Nav Thethi, with recording URL https://www.youtube.com/watch?v=B68lSxKSR8o.",
+    "expected_kb": [
+      "Podcasts",
+      "Media"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "B68lSxKSR8o",
+      "Rohit Prabhakar",
+      "Tricia Benn",
+      "Jaslyin Qiyu"
+    ]
+  },
+  {
+    "id": "web_03",
+    "category": "webinars",
+    "query": "What is the recording link for Webinar 2 Trust in Marketing?",
+    "reference": "Webinar 2 (Trust in Marketing / Integration Mandate) has the verified YouTube recording URL https://www.youtube.com/watch?v=DYcQNcwqw2Q.",
+    "expected_kb": [
+      "Podcasts",
+      "Media"
+    ],
+    "scope": "shared",
+    "expected_keywords": [
+      "DYcQNcwqw2Q"
+    ]
+  }
+]

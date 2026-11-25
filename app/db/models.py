@@ -19,6 +19,7 @@ except ImportError:
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Computed,
     Date,
     DateTime,
     ForeignKey,
@@ -30,7 +31,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import ExcludeConstraint, JSONB, UUID
+from sqlalchemy.dialects.postgresql import ExcludeConstraint, JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from app.core.config import settings
@@ -84,6 +85,15 @@ class DocumentChunkModel(Base):
     persona_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
     chunk_metadata: Mapped[Dict[str, Any]] = mapped_column("metadata", JSONB, default=dict)
     embedding: Mapped[Optional[List[float]]] = mapped_column(Vector(settings.EMBEDDING_DIMENSION), nullable=True)
+    search_vector: Mapped[Optional[Any]] = mapped_column(
+        TSVECTOR,
+        Computed(
+            "setweight(to_tsvector('english', coalesce(heading_path, '') || ' ' || coalesce(section, '') || ' ' || coalesce(subsection, '')), 'A') || "
+            "setweight(to_tsvector('english', coalesce(content, '')), 'B')",
+            persisted=True,
+        ),
+        nullable=True,
+    )
     is_excluded: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, server_default=text("false"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -99,6 +109,7 @@ class DocumentChunkModel(Base):
         Index("idx_document_chunks_heading_path", "heading_path"),
         Index("idx_document_chunks_is_excluded", "is_excluded"),
         Index("idx_document_chunks_metadata", "metadata", postgresql_using="gin"),
+        Index("idx_document_chunks_search_vector", "search_vector", postgresql_using="gin"),
         Index(
             "idx_document_chunks_embedding_hnsw",
             "embedding",
