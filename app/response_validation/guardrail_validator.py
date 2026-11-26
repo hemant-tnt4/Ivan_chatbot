@@ -137,6 +137,7 @@ class GuardrailValidator(BaseValidator):
         r"\bclosed\s+the\s+appointment\s+booking\s+request\b",
         r"\b(?:content\s+from\s+)?\[?evidence\s+\d+(?:\s*(?:and|&|,)\s*(?:evidence\s+)?\d+)*\]?\b",
         r"\b\[evidence\s+\d+\]\b",
+        r"\bevidence\s+\[\s*\d+\s*\](?:\s*(?:and|&|,)\s*\[\s*\d+\s*\])*",  # Evidence [N] and [M] — number-bracketed form
     ]
 
     def __init__(self):

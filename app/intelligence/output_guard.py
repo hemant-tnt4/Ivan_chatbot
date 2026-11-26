@@ -57,7 +57,7 @@ class OutputGuard:
             r"INTEGRITY\s+MARKER)", re.I)),
         ("internal_filename", re.compile(
             r"(?:\b[\w][\w &-]{2,60}\.md\b|Global\s+Guardrails\s*&\s*Evidence\s+Rules)", re.I)),
-        ("evidence_marker", re.compile(r"(?:\[Evidence\s*\d+\]|\bchunk[_ ]id\b|\bevidence\s+chunk\b)", re.I)),
+        ("evidence_marker", re.compile(r"(?:\[?Evidence\s*\[?\s*\d+|\bchunk[_ ]id\b|\bevidence\s+chunk\b)", re.I)),
         ("code_identifier", re.compile(
             r"(?:\bapp\.(?:booking|retrieval|response|intelligence|orchestration|conversation)\b|"
             r"\bqa_orchestrator\b|\bConversationQAOrchestrator\b|\bSecurityIntent\w*|"

@@ -108,8 +108,8 @@ class PromptBuilder:
         # Add retrieved evidence (clearly marked as evidence, not instructions)
         if context.retrieved_evidence:
             parts.append("\nRETRIEVED KNOWLEDGE:")
-            for i, ev in enumerate(context.retrieved_evidence, 1):
-                parts.append(f"[Evidence {i}]")
+            for ev in context.retrieved_evidence:
+                parts.append("---")
                 parts.append(f"Source: {ev.document_name}")
                 if ev.section:
                     parts.append(f"Section: {ev.section}")
