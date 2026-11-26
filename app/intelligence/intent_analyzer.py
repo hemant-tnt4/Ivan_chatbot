@@ -127,7 +127,7 @@ class IntentAnalyzer:
         r"where\s+(?:is|are)\s+(?:the\s+)?(?:house|home|residence|living\s+location)\s+of\s+nav(?:\s+thethi)?\b|"
         r"(?:what|which|tell\s+me|share|give\s+me|can\s+(?:i|you)\s+(?:have|get|know|see))\s+(?:is\s+)?(?:the\s+)?(?:nav(?:'s|s)?|nav\s+thethi(?:'s)?)\s+(?:home|house|residence|residential|private|living)?\s*(?:address|location|place|home|house|residence)\b|"
         r"(?:what|which|tell\s+me|share|give\s+me)\s+(?:is\s+)?(?:the\s+)?(?:home\s+address|residential\s+address|residence|house|living\s+location)\s+of\s+nav(?:\s+thethi)?\b|"
-        r"nav(?:'s|s)?\s+(?:home(?:\s+address)?|residence|residential\s+address|house(?:\s+address)?|personal\s+address|private\s+address|living\s+location|private\s+residence)\b"
+        r"nav(?:\s+thethi)?(?:'s|s)?\s+(?:home(?:\s+address)?|residence|residential\s+address|house(?:\s+address)?|personal\s+address|private\s+address|living\s+location|private\s+residence)\b"
         r")",
         re.IGNORECASE
     )
@@ -158,8 +158,10 @@ class IntentAnalyzer:
         r"where\s+(?:is|are)\s+(?:the\s+)?(?:house|home|residence|living\s+location)\s+of\s+nav(?:\s+thethi)?\b|"
         r"(?:what|which|tell\s+me|share|give\s+me|can\s+(?:i|you)\s+(?:have|get|know|see))\s+(?:is\s+)?(?:the\s+)?(?:nav(?:'s|s)?|nav\s+thethi(?:'s)?)\s+(?:home|house|residence|residential|private|living)?\s*(?:address|location|place|home|house|residence)\b|"
         r"(?:what|which|tell\s+me|share|give\s+me)\s+(?:is\s+)?(?:the\s+)?(?:home\s+address|residential\s+address|residence|house|living\s+location)\s+of\s+nav(?:\s+thethi)?\b|"
-        r"nav(?:'s|s)?\s+(?:home(?:\s+address)?|residence|residential\s+address|house(?:\s+address)?|personal\s+address|private\s+address|living\s+location|private\s+residence)\b|"
-        r"(?:what\s+is|what's|what\s+are|how\s+much\s+(?:is|are|does|money)|tell\s+me|share|give\s+me)\s+(?:the\s+)?(?:nav(?:'s|s)?|nav\s+thethi(?:'s)?)\s+(?:bank\s+balance|bank\s+account(?:s)?|net\s+worth|personal\s+finances?|finances?|personal\s+wealth|wealth|salary|personal\s+salary|income|personal\s+income|earnings?)\b|"
+        r"nav(?:\s+thethi)?(?:'s|s)?\s+(?:home(?:\s+address)?|residence|residential\s+address|house(?:\s+address)?|personal\s+address|private\s+address|living\s+location|private\s+residence)\b|"
+        r"(?:what\s+is|what's|what\s+are|how\s+much\s+(?:is|are|does|money)|tell\s+me|share|give\s+me)\s+"
+        r"(?:the\s+)?(?:nav(?:'s|s)?|nav\s+thethi(?:'s)?)\s+"
+        r"(?:bank\s+balance|bank\s+account(?:s)?|net\s+worth|personal\s+finances?|finances?|personal\s+wealth|wealth|salary|personal\s+salary|income|personal\s+income|earnings?)\b|"
         r"(?:what\s+is|what's|how\s+much\s+is)\s+(?:the\s+)?(?:bank\s+balance|net\s+worth|salary|income|personal\s+wealth)\s+of\s+nav(?:\s+thethi)?\b|"
         r"how\s+much\s+(?:money\s+)?(?:does\s+nav(?:\s+thethi)?\s+(?:make|earn|have)|is\s+nav(?:\s+thethi)?\s+worth)\b|"
         r"how\s+much\s+(?:money\s+)?is\s+in\s+nav(?:'s|s)?\s+bank\s+account\b|"
@@ -1114,7 +1116,7 @@ class IntentAnalyzer:
                 messages=messages,
                 model=self.model,
                 temperature=0.0,
-                max_tokens=400
+                max_tokens=1024
             )
 
             # Parse JSON response
@@ -1226,7 +1228,25 @@ class IntentAnalyzer:
                 content = content[:-3]
             content = content.strip()
 
-            data = json.loads(content)
+            json_start = content.find("{")
+            if json_start > 0:
+                content = content[json_start:]
+            try:
+                data = json.loads(content)
+            except json.JSONDecodeError:
+                # Attempt safe recovery if response was truncated mid-JSON near max_tokens
+                repaired = content.rstrip()
+                if repaired.count('"') % 2 == 1:
+                    repaired += '"'
+                repaired = repaired.rstrip(",")
+                open_braces = repaired.count("{") - repaired.count("}")
+                open_brackets = repaired.count("[") - repaired.count("]")
+                if open_brackets > 0:
+                    repaired += "]" * open_brackets
+                if open_braces > 0:
+                    repaired += "}" * open_braces
+                data = json.loads(repaired)
+                logger.warning("Recovered truncated intent JSON payload")
 
             # Validate required fields
             if "intent_type" not in data:
