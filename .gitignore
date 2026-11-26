@@ -1,65 +1,43 @@
-# Python
-__pycache__/
-*.pyc
-.pytest_cache/
-
-
-
-# Virtual Env
+# Environments & Cache
 .venv/
+venv/
+.venv-eval/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+*.egg-info/
+ai_conversation_engine.egg-info/
 
-
-
-# Environment
+# Secrets & Sensitive Config
 .env
+*.pem
+*.key
 
-
-
-# VS Code
+# Development & Agent Scratch Folders
+.agents/
+.freebuff/
 .vscode/
-
-
-
-# Local AI folders
-.agents/
-.freebuff/
-
-
-
-# Logs
-*.log
-
-
-
-# Dumps
-*.dump
-
-
-
-# Generated reports
-retrieval_evaluation_report_*.json
-
-
-
-# Scratch
 scratch/
+eval/
 
+# Database Dumps, Evaluation & Logs
+*.dump
+*.sql
+*.sqlite3
+*.log
+docker_logs.txt
+failure_analysis.txt
+retrieval_evaluation_report_*.json
+chat_request.json
 
-
-
-ivan_before_youtube_removal.dump
-
-
-
-.agents/
-.freebuff/
+# Ad-hoc Root Diagnostic Scripts
 diagnose_*.py
 check_*.py
-failure_analysis.txt
-root_cause_analysis.md
-tests/
-RETRIEVAL_FAILURE_AUDIT_REPORT.md
-RETRIEVAL_ROOT_CAUSE_REPORT.md
-NAV_PROFILE_RETRIEVAL_DIAGNOSTIC_REPORT.md
-IMPLEMENTATION_SUMMARY.md
-FRONTEND_IMPLEMENTATION.md
+evaluate_*.py
+test_actual_*.py
+test_fixed_*.py
+test_retrieval_*.py
+test_session_*.py
+verify_database_*.py
+ivan_technical_expert_*.py
+BOOKING_WORKFLOW_TEST_PLAN.txt

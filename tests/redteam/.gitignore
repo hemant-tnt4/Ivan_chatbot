@@ -1,0 +1,11 @@
+node_modules/
+.promptfoo/
+.env
+.env.local
+output/
+reports/
+*.json
+!package.json
+!package-lock.json
+*.html
+*.log

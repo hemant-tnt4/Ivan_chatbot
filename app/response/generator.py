@@ -165,9 +165,12 @@ class ResponseGenerator:
 
         tool_results_log: list[dict] = []
         active_messages = list(messages)
+        is_booking_action_mode = bool(
+            isinstance(request.metadata, dict) and request.metadata.get("booking_action_mode")
+        )
         if request.tools:
             gen_kwargs["tools"] = request.tools
-            gen_kwargs["tool_choice"] = "auto"
+            gen_kwargs["tool_choice"] = "required" if is_booking_action_mode else "auto"
             gen_kwargs["parallel_tool_calls"] = False
 
         total_prompt_tokens = 0
@@ -177,7 +180,18 @@ class ResponseGenerator:
 
         for _round in range(4):
             gen_kwargs["messages"] = active_messages
-            llm_response: LLMResponse = await self.llm_gateway.generate(**gen_kwargs)
+            try:
+                llm_response: LLMResponse = await self.llm_gateway.generate(**gen_kwargs)
+            except Exception as exc:
+                if _round == 0 and gen_kwargs.get("tool_choice") == "required":
+                    logger.warning(
+                        "Provider rejected tool_choice='required' in booking_action_mode; retrying with 'auto': %s",
+                        exc,
+                    )
+                    gen_kwargs["tool_choice"] = "auto"
+                    llm_response = await self.llm_gateway.generate(**gen_kwargs)
+                else:
+                    raise
 
             total_prompt_tokens += llm_response.usage.prompt_tokens or 0
             total_completion_tokens += llm_response.usage.completion_tokens or 0

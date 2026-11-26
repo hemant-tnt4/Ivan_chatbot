@@ -1,10 +1,13 @@
 import re
 from typing import Any, Dict, List, Optional, Tuple, Union
+from datetime import datetime, timezone
 
 from sqlalchemy import and_, func, not_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.config import settings
+from app.core.logging import logger
 from app.db.models import DocumentChunkModel, DocumentModel
 from app.intelligence.schemas import NavConcernCategory
 from app.retrieval.embeddings import BaseEmbeddingService
@@ -71,6 +74,7 @@ class Retriever:
         self.session = session
         self.embedding_service = embedding_service
         self.youtube_service = youtube_service or YouTubePodcastService()
+        self._last_hybrid_stats: Dict[str, Any] = {}
 
     async def retrieve(self, query: RetrievalQuery) -> RetrievalResult:
         """
@@ -106,7 +110,11 @@ class Retriever:
             "knowledge_base_fallback_used": False,
             "knowledge_base_fallback_reason": None,
             "minimum_similarity_score": query.min_score,
-            "reranked": query.rerank
+            "reranked": query.rerank or bool(self._last_hybrid_stats.get("hybrid_search_enabled")),
+            "hybrid_search_enabled": bool(self._last_hybrid_stats.get("hybrid_search_enabled", False)),
+            "vector_candidates": int(self._last_hybrid_stats.get("vector_candidates", 0)),
+            "lexical_candidates": int(self._last_hybrid_stats.get("lexical_candidates", 0)),
+            "rrf_k": self._last_hybrid_stats.get("rrf_k"),
         }
 
         for e in evidence:
@@ -238,16 +246,56 @@ class Retriever:
         if failure_concepts_ev and not any(e.chunk_id == failure_concepts_ev.chunk_id for e in authoritative):
             authoritative.append(failure_concepts_ev)
 
-        # 6. Standard semantic vector search
-        stmt = self._build_search_query(query, query_embedding)
-        result = await self.session.execute(stmt)
-        chunks = result.scalars().all()
+        # 6. Semantic vector search or Hybrid Search (pgvector + PostgreSQL FTS + RRF)
+        hybrid_enabled = bool(getattr(settings, "HYBRID_SEARCH_ENABLED", False))
+        pool_mult = int(getattr(settings, "HYBRID_CANDIDATE_POOL_MULTIPLIER", 4))
+        min_pool = int(getattr(settings, "HYBRID_MIN_CANDIDATES", 20))
+        candidate_limit = max(query.top_k * pool_mult, min_pool) if hybrid_enabled else max(query.top_k * 2, 10)
 
-        vector_evidence = self._chunks_to_evidence(chunks, query_embedding)
-        if query.rerank and len(vector_evidence) > 1:
-            vector_evidence = self._rerank(vector_evidence, RerankerStrategy.RECIPROCAL_RANK_FUSION)
-        if query.min_score is not None:
-            vector_evidence = [e for e in vector_evidence if e.similarity_score >= query.min_score]
+        vector_candidates = await self._search_vector(query, query_embedding, candidate_limit=candidate_limit)
+        lexical_candidates: List[RetrievedEvidence] = []
+
+        if hybrid_enabled:
+            lexical_candidates = await self._search_lexical(query, query_embedding, candidate_limit=candidate_limit)
+            rrf_k = int(getattr(settings, "HYBRID_RRF_K", 60))
+            v_weight = float(getattr(settings, "HYBRID_VECTOR_WEIGHT", 1.0))
+            l_weight = float(getattr(settings, "HYBRID_LEXICAL_WEIGHT", 1.0))
+            self._last_hybrid_stats = {
+                "hybrid_search_enabled": True,
+                "vector_candidates": len(vector_candidates),
+                "lexical_candidates": len(lexical_candidates),
+                "rrf_k": rrf_k,
+            }
+            vector_evidence = self._fuse_rrf(
+                vector_candidates,
+                lexical_candidates,
+                k=rrf_k,
+                vector_weight=v_weight,
+                lexical_weight=l_weight,
+            )
+            if query.min_score is not None:
+                # Keep chunks meeting vector similarity floor OR strong lexical hits (rescues exact acronyms/episodes/names)
+                vector_evidence = [
+                    e for e in vector_evidence
+                    if e.similarity_score >= query.min_score
+                    or (
+                        e.metadata.get("lexical_rank") is not None
+                        and int(e.metadata["lexical_rank"]) <= max(query.top_k, 5)
+                        and float(e.metadata.get("lexical_score") or 0.0) > 0.0
+                    )
+                ]
+        else:
+            self._last_hybrid_stats = {
+                "hybrid_search_enabled": False,
+                "vector_candidates": len(vector_candidates),
+                "lexical_candidates": 0,
+                "rrf_k": None,
+            }
+            vector_evidence = vector_candidates
+            if query.rerank and len(vector_evidence) > 1:
+                vector_evidence = self._rerank(vector_evidence, RerankerStrategy.RECIPROCAL_RANK_FUSION)
+            if query.min_score is not None:
+                vector_evidence = [e for e in vector_evidence if e.similarity_score >= query.min_score]
 
         # Category isolation: exclude unrelated media recognitions, press releases, or opposite categories
         import re
@@ -2761,7 +2809,7 @@ class Retriever:
             "- AI agents and workflows perform a substantial share of day-to-day work; people orchestrate with direction, judgment, and oversight. Ivan is one of TNT4's AI agents.\n"
             "- Operational capacity is not measured by employee headcount alone. No employee count, employee identities, or specific office address is established here.\n"
             "- TNT4 includes AI-savvy people at entry and mid-career levels, and teams do not need to be physically colocated.\n"
-            "- Nav lives in the San Francisco Bay Area and is happy to meet. Ivan can offer a virtual corporate tour.\n\n"
+            "- TNT4 operates as a distributed AI-first organization. Ivan can help schedule a meeting with Nav or offer a virtual corporate tour.\n\n"
             "The Four Interlocking Principles (The Name TNT4):\n"
             "1. Green Sustainability: Integrating environmental stewardship into core business logic as a design constraint and source of long-horizon value, not a PR overlay.\n"
             "2. Financial Economics: Driving value through fiscal discipline, capital efficiency, and P&L attribution, recovering value lost to Pilot Purgatory and ungoverned spend.\n"
@@ -3021,11 +3069,11 @@ class Retriever:
             metadata=dict(chunk.chunk_metadata) if chunk.chunk_metadata else {}
         )
 
-    def _build_search_query(self, query: RetrievalQuery, query_embedding: List[float]):
-        """Build SQLAlchemy query with metadata filters and vector similarity."""
-        stmt = select(DocumentChunkModel).options(selectinload(DocumentChunkModel.document))
+    def _apply_common_filters(self, stmt, query: RetrievalQuery):
+        """Apply shared exclusion, scope, knowledge_base, and source_type SQL filters."""
+        # Always honor Admin Panel chunk exclusions across vector and lexical search
+        stmt = stmt.where(DocumentChunkModel.is_excluded.is_(False))
 
-        # Build scope filters
         scope_conditions = []
         if query.scope.include_global:
             scope_conditions.append(
@@ -3052,7 +3100,6 @@ class Retriever:
         if scope_conditions:
             stmt = stmt.where(or_(*scope_conditions))
         else:
-            # If no scopes selected, return empty result
             stmt = stmt.where(DocumentChunkModel.id.is_(None))
 
         if query.knowledge_base_filters is not None:
@@ -3066,19 +3113,134 @@ class Retriever:
             else:
                 stmt = stmt.where(DocumentChunkModel.id.is_(None))
 
-        # Apply source_type filters if provided
         if query.source_type_filters:
             stmt = stmt.where(DocumentChunkModel.source_type.in_(query.source_type_filters))
 
-        # Order by cosine distance (similarity search)
-        stmt = stmt.order_by(
-            DocumentChunkModel.embedding.cosine_distance(query_embedding)
-        )
-
-        # Limit for performance (we'll apply top_k in Python)
-        stmt = stmt.limit(query.top_k * 2)  # Fetch more for reranking
-
         return stmt
+
+    def _build_search_query(
+        self,
+        query: RetrievalQuery,
+        query_embedding: List[float],
+        limit: Optional[int] = None,
+    ):
+        """Build SQLAlchemy query with metadata filters and pgvector cosine similarity."""
+        stmt = select(DocumentChunkModel).options(selectinload(DocumentChunkModel.document))
+        stmt = self._apply_common_filters(stmt, query)
+        stmt = stmt.where(DocumentChunkModel.embedding.isnot(None))
+        stmt = stmt.order_by(DocumentChunkModel.embedding.cosine_distance(query_embedding))
+        stmt = stmt.limit(limit if limit is not None else (query.top_k * 2))
+        return stmt
+
+    async def _search_vector(
+        self,
+        query: RetrievalQuery,
+        query_embedding: List[float],
+        candidate_limit: int,
+    ) -> List[RetrievedEvidence]:
+        """Execute pgvector semantic similarity search."""
+        stmt = self._build_search_query(query, query_embedding, limit=candidate_limit)
+        result = await self.session.execute(stmt)
+        chunks = result.scalars().all()
+        evidence = self._chunks_to_evidence(chunks, query_embedding)
+        for rank, ev in enumerate(evidence, start=1):
+            ev.metadata["vector_rank"] = rank
+            ev.metadata["vector_score"] = round(float(ev.similarity_score), 6)
+        return evidence
+
+    async def _search_lexical(
+        self,
+        query: RetrievalQuery,
+        query_embedding: List[float],
+        candidate_limit: int,
+    ) -> List[RetrievedEvidence]:
+        """Execute PostgreSQL native Full-Text Search (tsvector + GIN + ts_rank_cd).
+
+        Isolated behind this method so a future upgrade to native Postgres BM25
+        (pg_search / pg_textsearch) only replaces this method body.
+        Uses OR-relaxed lexemes for recall alongside websearch AND boost for exact phrase/multi-term precision.
+        """
+        q_text = (query.query_text or "").strip()
+        if not q_text:
+            return []
+
+        or_tsquery = text(
+            "nullif(replace(plainto_tsquery('english', CAST(:fts_query AS text))::text, ' & ', ' | '), '')::tsquery"
+        )
+        and_tsquery = func.websearch_to_tsquery("english", q_text)
+        lexical_rank_expr = (
+            func.coalesce(func.ts_rank_cd(DocumentChunkModel.search_vector, and_tsquery, 32), 0.0) * 2.0
+            + func.coalesce(func.ts_rank_cd(DocumentChunkModel.search_vector, or_tsquery, 32), 0.0)
+        ).label("lexical_rank")
+
+        stmt = select(DocumentChunkModel, lexical_rank_expr).options(selectinload(DocumentChunkModel.document))
+        stmt = self._apply_common_filters(stmt, query)
+        stmt = stmt.where(
+            DocumentChunkModel.search_vector.isnot(None),
+            DocumentChunkModel.search_vector.op("@@")(or_tsquery),
+        )
+        stmt = stmt.order_by(lexical_rank_expr.desc()).limit(candidate_limit)
+
+        try:
+            async with self.session.begin_nested():
+                result = await self.session.execute(stmt, {"fts_query": q_text})
+                rows = result.all()
+        except Exception as exc:
+            logger.warning(
+                "PostgreSQL lexical search unavailable (did you apply add_hybrid_search_fts.sql?); "
+                "falling back to vector-only retrieval: %s",
+                exc,
+            )
+            return []
+
+        chunks = [row[0] for row in rows]
+        lex_scores = [float(row[1] or 0.0) for row in rows]
+        evidence = self._chunks_to_evidence(chunks, query_embedding)
+        for rank, (ev, lex_score) in enumerate(zip(evidence, lex_scores), start=1):
+            ev.metadata["lexical_rank"] = rank
+            ev.metadata["lexical_score"] = round(lex_score, 6)
+        return evidence
+
+    def _fuse_rrf(
+        self,
+        vector_evidence: List[RetrievedEvidence],
+        lexical_evidence: List[RetrievedEvidence],
+        k: int = 60,
+        vector_weight: float = 1.0,
+        lexical_weight: float = 1.0,
+    ) -> List[RetrievedEvidence]:
+        """Fuse vector and lexical ranked lists using weighted Reciprocal Rank Fusion (RRF)."""
+        if not lexical_evidence:
+            return vector_evidence
+        if not vector_evidence:
+            return lexical_evidence
+
+        merged: Dict[str, RetrievedEvidence] = {}
+        rrf_scores: Dict[str, float] = {}
+
+        for rank, ev in enumerate(vector_evidence, start=1):
+            cid = ev.chunk_id
+            merged[cid] = ev
+            rrf_scores[cid] = rrf_scores.get(cid, 0.0) + (vector_weight / (k + rank))
+
+        for rank, ev in enumerate(lexical_evidence, start=1):
+            cid = ev.chunk_id
+            if cid in merged:
+                merged[cid].metadata["lexical_rank"] = ev.metadata.get("lexical_rank", rank)
+                merged[cid].metadata["lexical_score"] = ev.metadata.get("lexical_score", 0.0)
+            else:
+                merged[cid] = ev
+            rrf_scores[cid] = rrf_scores.get(cid, 0.0) + (lexical_weight / (k + rank))
+
+        for cid, ev in merged.items():
+            ev.metadata["rrf_score"] = round(rrf_scores[cid], 6)
+            ev.metadata["retrieval_method"] = "hybrid_rrf"
+
+        return sorted(
+            merged.values(),
+            key=lambda item: (rrf_scores[item.chunk_id], item.similarity_score),
+            reverse=True,
+        )
 
     def _chunks_to_evidence(self, chunks: List[DocumentChunkModel], query_embedding: List[float]) -> List[RetrievedEvidence]:
         """Convert database chunks to RetrievedEvidence objects with similarity scores."""
@@ -3086,8 +3248,8 @@ class Retriever:
         for chunk in chunks:
             if not hasattr(chunk, "embedding"):
                 continue
-            # Calculate cosine similarity (1 - cosine_distance)
-            if chunk.embedding:
+            # Calculate cosine similarity (handles list or numpy array embeddings safely)
+            if chunk.embedding is not None and len(chunk.embedding) > 0:
                 similarity_score = self._cosine_similarity(query_embedding, chunk.embedding)
             else:
                 similarity_score = 0.0
@@ -3105,7 +3267,7 @@ class Retriever:
                 persona_id=chunk.persona_id,
                 token_count=chunk.token_count,
                 similarity_score=similarity_score,
-                metadata=chunk.chunk_metadata
+                metadata=dict(chunk.chunk_metadata) if chunk.chunk_metadata else {}
             ))
 
         return evidence
@@ -3131,14 +3293,24 @@ class Retriever:
             return self._rerank_normalize(evidence)
         return evidence
 
-    def _rerank_rrf(self, evidence: List[RetrievedEvidence], k: int = 60) -> List[RetrievedEvidence]:
-        """
-        Reciprocal Rank Fusion (RRF) reranking.
-
-        For now, this is a placeholder. In a full implementation,
-        RRF would combine scores from multiple retrieval signals.
-        """
-        # Placeholder: maintain current order
+    def _rerank_rrf(
+        self,
+        evidence: List[RetrievedEvidence],
+        k: int = 60,
+        secondary_evidence: Optional[List[RetrievedEvidence]] = None,
+    ) -> List[RetrievedEvidence]:
+        """Reciprocal Rank Fusion (RRF) reranking across one or two ranked evidence lists."""
+        if secondary_evidence is not None:
+            return self._fuse_rrf(evidence, secondary_evidence, k=k)
+        # Single-list RRF fallback: sort by precomputed rrf_score if present, else compute rank score
+        if any("rrf_score" in (e.metadata or {}) for e in evidence):
+            return sorted(
+                evidence,
+                key=lambda e: (float((e.metadata or {}).get("rrf_score", 0.0)), e.similarity_score),
+                reverse=True,
+            )
+        for rank, ev in enumerate(evidence, start=1):
+            ev.metadata["rrf_score"] = round(1.0 / (k + rank), 6)
         return evidence
 
     def _rerank_normalize(self, evidence: List[RetrievedEvidence]) -> List[RetrievedEvidence]:

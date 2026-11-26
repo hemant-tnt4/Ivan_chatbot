@@ -1,4 +1,4 @@
-from typing import List, Literal, Optional
+from typing import List, Literal, Optional, Union
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -64,6 +64,33 @@ class Settings(BaseSettings):
     IVAN_HANDSHAKE_INTERVAL_SECONDS: int = Field(default=900, gt=0)
     IVAN_HANDSHAKE_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0)
     IVAN_CANARY_MAX_TOKENS: int = Field(default=1, ge=1)
+    IVAN_RECOVERY_INTERVALS: List[Union[int, float]] = Field(default=[5, 10, 20, 40, 60])
+    IVAN_MAINTENANCE_INTERVAL_SECONDS: int = Field(default=900, gt=0)
+
+    @field_validator("IVAN_RECOVERY_INTERVALS", mode="before")
+    @classmethod
+    def validate_recovery_intervals(cls, v):
+        if isinstance(v, str):
+            v = v.strip()
+            if v.startswith("[") and v.endswith("]"):
+                import json
+                try:
+                    v = json.loads(v)
+                except Exception:
+                    v = [x.strip() for x in v[1:-1].split(",") if x.strip()]
+            else:
+                v = [x.strip() for x in v.split(",") if x.strip()]
+        if isinstance(v, (list, tuple)):
+            parsed = []
+            for x in v:
+                fx = float(x)
+                if fx <= 0:
+                    raise ValueError("IVAN_RECOVERY_INTERVALS entries must be greater than 0")
+                parsed.append(int(fx) if fx.is_integer() else fx)
+            if not parsed:
+                raise ValueError("IVAN_RECOVERY_INTERVALS must not be empty")
+            return parsed
+        return v
 
     # Embedding Configuration
     EMBEDDING_MODEL: str = "text-embedding-3-small"
@@ -75,6 +102,14 @@ class Settings(BaseSettings):
     # Retrieval relevance floor; calibrate against a representative query set.
     # Lowered from 0.29 to 0.25 to catch published content watch links (similarity ~0.28) and relevant episode chunks
     RETRIEVAL_MIN_SIMILARITY_SCORE: float = Field(default=0.25, ge=0.0, le=1.0)
+
+    # Hybrid Search (PostgreSQL pgvector + tsvector FTS + Reciprocal Rank Fusion)
+    HYBRID_SEARCH_ENABLED: bool = False
+    HYBRID_RRF_K: int = Field(default=60, ge=1, le=200)
+    HYBRID_VECTOR_WEIGHT: float = Field(default=1.0, ge=0.0, le=5.0)
+    HYBRID_LEXICAL_WEIGHT: float = Field(default=1.0, ge=0.0, le=5.0)
+    HYBRID_CANDIDATE_POOL_MULTIPLIER: int = Field(default=4, ge=1, le=10)
+    HYBRID_MIN_CANDIDATES: int = Field(default=20, ge=5, le=100)
 
     # Assessment API Configuration
     ASSESSMENT_API_BASE_URL: str = "http://localhost:5000/dm-assessment/v1"
