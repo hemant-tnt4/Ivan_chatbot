@@ -1,7 +1,7 @@
 """Session-scoped long-term user facts, separate from conversation transcripts."""
 
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,15 +11,14 @@ from app.db.models import UserMemoryModel
 
 _NAME_PATTERN = re.compile(
     r"\b(?:my name is|call me|i am|i'm)\s+"
-    r"([A-Z][A-Za-z'’-]*(?:\s+[A-Z][A-Za-z'’-]*){0,2})",
+    r"([A-Z][A-Za-z'’-]*?(?:\s+[A-Z][A-Za-z'’-]*){0,2})",
     re.IGNORECASE
 )
 _COMPANY_PATTERN = re.compile(
     r"\b(?:i work at|i work for|my company is|our company is|i represent)\s+"
     r"([A-Za-z0-9][A-Za-z0-9&'’.-]*(?:\s+[A-Za-z0-9][A-Za-z0-9&'’.-]*){0,5})"
     r"|\b(?:(?:CTO|CEO|COO|CIO|CFO|CMO|founder|co-founder|director|head|vp|manager|lead)\s+(?:at|of|for))\s+"
-    r"([A-Za-z0-9][A-Za-z0-9&'’.-]*(?:\s+[A-Za-z0-9][A-Za-z0-9&'’.-]*){0,5})"
-    r"|\b([A-Za-z0-9][A-Za-z0-9&'’-]*(?:\s+[A-Za-z0-9][A-Za-z0-9&'’-]*){0,3}\s+(?:Pvt\s+Ltd|Ltd|Inc|LLC|Corp|Corporation))\b",
+    r"([A-Za-z0-9][A-Za-z0-9&'’.-]*(?:\s+[A-Za-z0-9][A-Za-z0-9&'’.-]*){0,5})",
     re.IGNORECASE
 )
 _EMAIL_PATTERN = re.compile(
@@ -71,6 +70,122 @@ _INVALID_NAME_WORDS = re.compile(
     re.IGNORECASE
 )
 
+_DISALLOWED_SELF_NAMES = frozenset({
+    "ivan", "nav", "nav thethi", "thethi", "unknown", "none", "null", "n/a",
+})
+_DISALLOWED_SELF_COMPANIES = frozenset({
+    "tnt4", "tnt4 inc", "tnt4 inc.", "tnt4 incorporated", "nav thethi", "unknown", "none", "null", "n/a",
+})
+_HOST_ORG_EMAIL_DOMAIN_RE = re.compile(
+    r"^(?:[a-z0-9-]+\.)*(?:tnt4|navthethi)\.[a-z]{2,}$|^nav\.ac$",
+    re.IGNORECASE,
+)
+
+
+def is_host_org_email(email: Optional[str]) -> bool:
+    """Return True if an email belongs to the host organization (TNT4 / Nav Thethi)."""
+    if not isinstance(email, str) or "@" not in email:
+        return False
+    domain = email.rsplit("@", 1)[-1].strip().lower()
+    return bool(_HOST_ORG_EMAIL_DOMAIN_RE.match(domain))
+
+
+def is_host_org_company(company: Optional[str]) -> bool:
+    """Return True if a company string refers to the host organization (TNT4 / Nav Thethi)."""
+    if not isinstance(company, str):
+        return False
+    norm = re.sub(r"[^a-z0-9]+", " ", company.lower()).strip()
+    return norm in ("tnt4", "tnt4 inc", "tnt4 incorporated", "tnt4 llc", "nav thethi")
+
+
+def _is_in_blocked(field: str, value: str, blocked_entities: Optional[Dict[str, Any]]) -> bool:
+    if not blocked_entities or not isinstance(blocked_entities, dict):
+        return False
+    vals = blocked_entities.get(field) or ()
+    norm_val = " ".join(str(value).split()).strip().lower()
+    return any(" ".join(str(b).split()).strip().lower() == norm_val for b in vals if b)
+
+
+def sanitize_profile_facts(
+    raw_profile: Optional[Dict[str, Any]],
+    *,
+    blocked_entities: Optional[Dict[str, Any]] = None,
+    allow_host_org: bool = False,
+) -> Dict[str, Any]:
+    """Validate LLM-extracted self-disclosed profile values (value sanity + host-org & blocked-entity firewall)."""
+    if not isinstance(raw_profile, dict):
+        return {}
+
+    clean: Dict[str, Any] = {}
+
+    raw_name = raw_profile.get("name")
+    if isinstance(raw_name, str):
+        cand = " ".join(raw_name.split()).strip(" .,;:!?\"'")
+        words = cand.split()
+        if (
+            2 <= len(cand) <= 100
+            and 1 <= len(words) <= 4
+            and "?" not in raw_name
+            and not any(ch.isdigit() for ch in cand)
+            and cand.lower() not in _DISALLOWED_SELF_NAMES
+            and not _is_in_blocked("name", cand, blocked_entities)
+        ):
+            clean["name"] = cand
+
+    raw_company = raw_profile.get("company") or raw_profile.get("company_name")
+    if isinstance(raw_company, str):
+        cand = " ".join(raw_company.split()).strip(" .,;:!?\"'")
+        if (
+            2 <= len(cand) <= 120
+            and "?" not in raw_company
+            and cand.lower() not in _DISALLOWED_SELF_COMPANIES
+            and (allow_host_org or not is_host_org_company(cand))
+            and not _is_in_blocked("company", cand, blocked_entities)
+            and not _is_in_blocked("company_name", cand, blocked_entities)
+        ):
+            from app.booking.service import AppointmentBookingService
+            if AppointmentBookingService.is_valid_company_name(cand):
+                clean["company"] = cand
+                clean["company_name"] = cand
+
+    raw_role = raw_profile.get("role")
+    if isinstance(raw_role, str):
+        cand = " ".join(raw_role.split()).strip(" .,;:!?\"'")
+        if (
+            2 <= len(cand) <= 80
+            and "?" not in raw_role
+            and not _is_in_blocked("role", cand, blocked_entities)
+        ):
+            clean["role"] = cand
+
+    raw_email = raw_profile.get("email")
+    if isinstance(raw_email, str) and "@" in raw_email:
+        try:
+            from email_validator import EmailNotValidError, validate_email
+            normalized_email = validate_email(
+                raw_email.strip(), check_deliverability=False
+            ).normalized.lower()
+            if (
+                (allow_host_org or not is_host_org_email(normalized_email))
+                and not _is_in_blocked("email", normalized_email, blocked_entities)
+            ):
+                clean["email"] = normalized_email
+        except EmailNotValidError:
+            pass
+
+    raw_phone = raw_profile.get("phone")
+    if isinstance(raw_phone, str):
+        cand = " ".join(raw_phone.split()).strip()
+        digits = sum(ch.isdigit() for ch in cand)
+        if (
+            7 <= digits <= 15
+            and "?" not in cand
+            and not _is_in_blocked("phone", cand, blocked_entities)
+        ):
+            clean["phone"] = cand
+
+    return clean
+
 
 def extract_stable_user_facts(message: str) -> Dict[str, Any]:
     """Extract explicit name, role, company, budget constraint, objective, email, phone, and preferences."""
@@ -97,7 +212,7 @@ def extract_stable_user_facts(message: str) -> Dict[str, Any]:
 
     company = _COMPANY_PATTERN.search(message)
     if company:
-        cand = (company.group(1) or (company.group(2) if len(company.groups()) > 1 else None) or (company.group(3) if len(company.groups()) > 2 else None))
+        cand = (company.group(1) or (company.group(2) if len(company.groups()) > 1 else None))
         if cand:
             cand = re.split(r"[.,;:!?\n]|\b(?:we|our|my|and|with|having|who)\b", cand, flags=re.IGNORECASE)[0].strip()
             cand = re.sub(r"^(?:the\s+)?(?:CTO|CEO|COO|CIO|CFO|CMO|founder|co-founder|director|head|vp|manager|lead)?\s*(?:at|of|for)?\s*", "", cand, flags=re.IGNORECASE).strip()
@@ -205,6 +320,40 @@ class UserMemoryService:
             await self.session.flush()
 
         return dict(memory.memory_data)
+
+    async def forget_facts(
+        self,
+        session_token_hash: str,
+        keys: List[str],
+        user_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Remove explicitly retracted or invalidated keys from session memory."""
+        if not session_token_hash or not keys:
+            return await self.get_memory(session_token_hash, user_id=user_id)
+
+        statement = select(UserMemoryModel).where(
+            UserMemoryModel.session_token_hash == session_token_hash
+        )
+        if user_id is not None:
+            statement = statement.where(UserMemoryModel.user_id == user_id)
+        result = await self.session.execute(statement)
+        memory = result.scalar_one_or_none()
+        if memory is None:
+            return {}
+        if memory.user_id is not None and memory.user_id != user_id:
+            return {}
+
+        updated = dict(memory.memory_data or {})
+        removed = False
+        for k in keys:
+            if k in updated:
+                updated.pop(k, None)
+                removed = True
+        if removed:
+            memory.memory_data = updated
+            await self.session.flush()
+
+        return dict(memory.memory_data or {})
 
     async def remember_from_message(
         self,

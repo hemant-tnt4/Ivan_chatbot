@@ -36,7 +36,7 @@ class ToolResult(BaseModel):
 
 
 class SaveDetailsArgs(BaseModel):
-    name: Optional[str] = Field(default=None, max_length=255)
+    name: Optional[str] = Field(default=None, max_length=255, description="User name (first name or full name; single or multiple words are both valid).")
     email: Optional[str] = Field(default=None, max_length=320)
     phone: Optional[str] = Field(default=None, max_length=32)
     company_name: Optional[str] = Field(default=None, max_length=255)

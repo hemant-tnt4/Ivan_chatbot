@@ -6,7 +6,7 @@ and explicit correction provenance.
 """
 from datetime import datetime, timezone
 import re
-from typing import Any, Dict, List, Optional,Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
 from pydantic import BaseModel, Field
@@ -207,7 +207,6 @@ def _parse_numeric_amount(text: str) -> Optional[float]:
     return num_val
 
 
-
 def _is_hypothetical_or_conditional(text: str, start: int, end: int) -> bool:
     """Check if the matched span is in a hypothetical, speculative, or conditional context."""
     if not text:
@@ -275,8 +274,10 @@ def extract_facts_from_message(
     message_id: Optional[str] = None
 ) -> List[ConversationFact]:
     """
-    Deterministically extract explicit user facts from message text.
+    Deterministically extract explicit user business/metric facts from message text.
     Preserves exact figures, units, currency, source turn, and source excerpt.
+    Note: User identity fields (name, company, role, email, phone) are owned
+    exclusively by semantic profile extraction in UserMemoryService.
     """
     if not message or not isinstance(message, str):
         return []
@@ -433,95 +434,8 @@ def extract_facts_from_message(
             ))
             seen_keys.add("balance_sheet_structure")
 
-    # 5. Identity & Style preferences
-    name_m = re.search(r"\b(?:my name is|call me|i am|i'm)\s+([A-Z][A-Za-z'’-]*(?:\s+[A-Z][A-Za-z'’-]*){0,2})", message, re.IGNORECASE)
-    if name_m and "name" not in seen_keys:
-        cand = name_m.group(1).strip()
-        words = cand.lower().split()
-        first_w = words[0] if words else ""
-        from app.conversation.user_memory import _INVALID_NAME_WORDS
-        if (
-            first_w not in ("not", "no", "never", "just", "so", "very", "really", "also", "none")
-            and not _INVALID_NAME_WORDS.search(cand)
-            and not any(w.endswith("ing") for w in words)
-            and not any(w in ("a", "an", "the", "in", "on", "at", "for", "to", "of", "with", "so", "you", "me") for w in words)
-            and len(words) >= 1
-            and len(cand) >= 2
-            and not _is_hypothetical_or_conditional(message, name_m.start(), name_m.end())
-        ):
-            seen_spans.append((name_m.start(), name_m.end()))
-            facts.append(ConversationFact(
-                conversation_id=conversation_id,
-                category="identity",
-                key="name",
-                label="User Name",
-                original_value=cand,
-                normalized_value=cand,
-                source_message_id=message_id,
-                source_turn=turn,
-                source_excerpt=name_m.group(0).strip(),
-                source_attribution="user_stated"
-            ))
-            seen_keys.add("name")
-
-    comp_m = re.search(
-        r"\b(?:i work at|i work for|my company is|our company is|i represent)\s+"
-        r"([A-Za-z0-9][A-Za-z0-9&'’.-]*(?:\s+[A-Za-z0-9][A-Za-z0-9&'’.-]*){0,5})"
-        r"|\b(?:(?:CTO|CEO|COO|CIO|CFO|CMO|founder|co-founder|director|head|vp|manager|lead)\s+(?:at|of|for))\s+"
-        r"([A-Za-z0-9][A-Za-z0-9&'’.-]*(?:\s+[A-Za-z0-9][A-Za-z0-9&'’.-]*){0,5})"
-        r"|\b([A-Za-z0-9][A-Za-z0-9&'’-]*(?:\s+[A-Za-z0-9][A-Za-z0-9&'’-]*){0,3}\s+(?:Pvt\s+Ltd|Ltd|Inc|LLC|Corp|Corporation))\b",
-        message,
-        re.IGNORECASE
-    )
-    if comp_m and "company" not in seen_keys:
-        cand = (comp_m.group(1) or (comp_m.group(2) if len(comp_m.groups()) > 1 else None) or (comp_m.group(3) if len(comp_m.groups()) > 2 else None))
-        if cand:
-            cand = re.split(r"[.,;:!?\n]|\b(?:we|our|my|and|with|having|who)\b", cand, flags=re.IGNORECASE)[0].strip()
-            cand = re.sub(r"^(?:the\s+)?(?:CTO|CEO|COO|CIO|CFO|CMO|founder|co-founder|director|head|vp|manager|lead)?\s*(?:at|of|for)?\s*", "", cand, flags=re.IGNORECASE).strip()
-            cand = cand.rstrip(",")
-            if len(cand) >= 2 and not _is_hypothetical_or_conditional(message, comp_m.start(), comp_m.end()):
-                from app.booking.service import AppointmentBookingService
-                if AppointmentBookingService.is_valid_company_name(cand):
-                    seen_spans.append((comp_m.start(), comp_m.end()))
-                    facts.append(ConversationFact(
-                        conversation_id=conversation_id,
-                        category="identity",
-                        key="company",
-                        label="Company Name",
-                        original_value=cand,
-                        normalized_value=cand,
-                        source_message_id=message_id,
-                        source_turn=turn,
-                        source_excerpt=comp_m.group(0).strip(),
-                        source_attribution="user_stated"
-                    ))
-                    seen_keys.add("company")
-
-    role_m = re.search(
-        r"\b(?:i am the|i'm the|i am a|i'm a|my role is|as the|serving as)\s+"
-        r"((?:Chief\s+[A-Za-z]+\s+Officer|CTO|CEO|COO|CIO|CFO|CMO|VP(?:\s+of)?\s+[A-Za-z]+|Director(?:\s+of)?\s+[A-Za-z]+|Head\s+of\s+[A-Za-z]+|Product\s+Manager|Engineering\s+Lead|Founder|Co-Founder))\b"
-        r"|\b(CTO|CEO|COO|CIO|CFO|CMO)\b",
-        message,
-        re.IGNORECASE
-    )
-    if role_m and "role" not in seen_keys:
-        cand = (role_m.group(1) or role_m.group(2)).strip()
-        if not _is_hypothetical_or_conditional(message, role_m.start(), role_m.end()):
-            seen_spans.append((role_m.start(), role_m.end()))
-            facts.append(ConversationFact(
-                conversation_id=conversation_id,
-                category="identity",
-                key="role",
-                label="User Role",
-                original_value=cand,
-                normalized_value=cand,
-                source_message_id=message_id,
-                source_turn=turn,
-                source_excerpt=role_m.group(0).strip(),
-                source_attribution="user_stated"
-            ))
-            seen_keys.add("role")
-
+    # 5. Business Objectives, Constraints & Style Preferences
+    # (Identity fields: name, company, role, email, phone are extracted semantically in UserMemoryService)
     budget_m = re.search(
         r"\b(?:have\s+(?:a\s+)?|with\s+(?:a\s+)?|our\s+budget\s+is\s+|my\s+budget\s+is\s+|on\s+(?:a\s+)?)"
         r"(limited|tight|modest|restricted|small|fixed|shoestring|constrained)\s+budget\b|"
@@ -604,15 +518,13 @@ def extract_facts_from_message(
                 source_attribution="user_stated"
             ))
             seen_keys.add("preference")
+
     # 6. Generalized Numerical Fact Extraction (Domain-Independent Layer)
     clean_msg = message
     if re.match(r"^\s*(?:step\s*)?\d+[.):]\s*", clean_msg, re.IGNORECASE):
         clean_msg = re.sub(r"^\s*(?:step\s*)?\d+[.):]\s*", "", clean_msg, flags=re.IGNORECASE)
 
     # 5b. Explicit Corrections & Numerical Updates
-    # e.g. "Month 3 revenue was subsequently corrected from ₹36 lakh to ₹41 lakh."
-    # e.g. "Month 3 revenue was subsequently corrected to ₹41 lakh."
-    # e.g. "Month 2 closing customers was corrected to 220."
     corr_pattern1 = re.compile(
         r"([A-Za-z0-9\s'-]{2,35}?)\s+(?:was|were|is|has\s+been)?\s*(?:subsequently|later)?\s*(?:corrected|updated|revised)\s+(?:from)\s+([$£€¥₹]?\s*[+-]?\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|b|million|billion|thousand|lakh|lacs?|crore|cr))?(?:\s*(?:%|x|×|[A-Za-z/]+))?)\s+(?:to)\s+([$£€¥₹]?\s*[+-]?\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|b|million|billion|thousand|lakh|lacs?|crore|cr))?(?:\s*(?:%|x|×|[A-Za-z/]+))?)",
         re.IGNORECASE
@@ -680,7 +592,7 @@ def extract_facts_from_message(
             ))
             seen_keys.add(key)
 
-    # 5c. Period-Scoped Multi-Metric Facts (e.g. "Month 1: opening 225, acquired 30, lost 15, reported closing 240")
+    # 5c. Period-Scoped Multi-Metric Facts
     period_pattern = re.compile(
         r"(?<!\d\s)\b(?:(?:in|for|during)\s+)?(?:(month\s*\d+|m\d+|quarter\s*[1-4]|q[1-4]|year\s*\d{4}|h[1-2])\b(?:\s*[:,\-–—]|\s+(?:customer\s+data|customers?|metrics?|figures?|numbers?|data))?|(january|february|march|april|may|june|july|august|september|october|november|december)\b(?:\s*[:\-–—]|\s+(?:customer\s+data|customers?|metrics?|figures?|numbers?|data)))",
         re.IGNORECASE
@@ -694,7 +606,6 @@ def extract_facts_from_message(
         period_slug = re.sub(r"\s+", "_", period_slug.strip())
 
         rest_start = p_match.end()
-        # Find clause boundary (period, semicolon, newline, or next period header)
         rest_end = len(clean_msg)
         for d in (".", ";", "\n"):
             pos = clean_msg.find(d, rest_start)
@@ -707,7 +618,6 @@ def extract_facts_from_message(
         clause = clean_msg[rest_start:rest_end].strip()
         if not clause:
             continue
-        # Skip if the clause is an explicit correction statement (handled by Section 5b)
         if re.search(r"\b(?:corrected|updated|revised)\b", clause, re.IGNORECASE):
             continue
 
@@ -809,7 +719,6 @@ def extract_facts_from_message(
         if period_matched_any:
             seen_spans.append((p_match.start(), rest_end))
 
-
     # 6a. Historical, Founding, Event & Deadline Dates
     _DATE_VAL_REGEX = (
         r"(\b(?:\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{4}|"
@@ -820,7 +729,6 @@ def extract_facts_from_message(
         r"(?:19\d\d|20[0-3]\d))\b)"
     )
 
-    # 6a-1: Active historical/founding events (e.g. "We founded the firm in 2021", "We launched the product in March 2022")
     active_event_pattern = re.compile(
         r"(?:we\s+|our\s+team\s+)?(founded|started|established|incorporated|launched|created|released)\s+(?:the\s+|our\s+)?([A-Za-z0-9\s'-]{2,30}?)\s+in\s+" + _DATE_VAL_REGEX,
         re.IGNORECASE
@@ -853,7 +761,6 @@ def extract_facts_from_message(
             ))
             seen_keys.add(key)
 
-    # 6a-2: Passive historical/founding events (e.g. "The firm was founded in 2021", "Our company was established in 2018")
     passive_event_pattern = re.compile(
         r"([A-Za-z0-9\s'-]{2,30}?)\s+(?:was|were|is)\s+(?:founded|established|started|incorporated|launched|created|released)\s+in\s+" + _DATE_VAL_REGEX,
         re.IGNORECASE
@@ -885,7 +792,6 @@ def extract_facts_from_message(
             ))
             seen_keys.add(key)
 
-    # 6a-3: Copular Date Targets, Deadlines & Inceptions (e.g. "The project deadline is 20 November 2026", "Product launch was in 2023", "Founding year was 2019")
     date_pattern = re.compile(
         r"(?:the\s+)?([A-Za-z0-9\s'-]{2,35}?)\s+(?:is|was|set\s+to|set\s+for|scheduled\s+for|moved\s+to)\s+(in\s+)?" + _DATE_VAL_REGEX,
         re.IGNORECASE
@@ -896,7 +802,6 @@ def extract_facts_from_message(
         raw_subj = m.group(1).strip()
         has_in = bool(m.group(2))
         val = m.group(3).strip()
-        # If val is just a 4-digit year, require has_in or a date/timeline term in subject to prevent false positives
         if re.match(r"^(?:19\d\d|20[0-3]\d)$", val):
             if not has_in and not any(w in raw_subj.lower() for w in ("date", "deadline", "launch", "inception", "founding", "founded", "anniversary", "timeline", "milestone", "year", "incorporation")):
                 continue
@@ -922,10 +827,8 @@ def extract_facts_from_message(
             ))
             seen_keys.add(key)
 
-    # Reusable value regex with negative lookahead for conjunctions/prepositions
     _VAL_REGEX = r"([$£€¥₹]?\s*[+-]?\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|b|million|billion|thousand))?(?:\s*(?:%|x|×|(?!(?:and|or|while|but|also|with|at|to|from)\b)[A-Za-z/]+(?:\s+(?!(?:and|or|while|but|also|with|at|to|from)\b)[A-Za-z/]+)?))?)"
 
-    # 6b. Change / Transition Pattern (e.g. "Response time increased from 120 ms to 180 ms")
     change_pattern = re.compile(
         r"([A-Za-z0-9\s'-]{2,35}?)\s+(?:increased|improved|rose|grew|dropped|decreased|fell|reduced|changed|went)\s+"
         r"(?:from)\s+" + _VAL_REGEX + r"\s+(?:to)\s+" + _VAL_REGEX,
@@ -959,7 +862,6 @@ def extract_facts_from_message(
             ))
             seen_keys.add(key)
 
-    # 6c. Ranges (e.g. "Our warehouse capacity is between 10,000 and 15,000 units")
     range_pattern = re.compile(
         r"([A-Za-z0-9\s'-]{2,35}?)\s+(?:is|was|are|were|stands\s+at|ranges?)\s+(?:between)\s+"
         + _VAL_REGEX + r"\s+(?:and)\s+" + _VAL_REGEX,
@@ -993,7 +895,6 @@ def extract_facts_from_message(
             ))
             seen_keys.add(key)
 
-    # 6d. Action by Value (e.g. "We reduced churn by 18%")
     action_by_pattern = re.compile(
         r"(?:we\s+)?(reduced|increased|improved|decreased|cut|boosted|lowered|grew|raised)\s+"
         r"([A-Za-z0-9\s'-]{2,35}?)\s+by\s+"
@@ -1029,7 +930,6 @@ def extract_facts_from_message(
             ))
             seen_keys.add(key)
 
-    # 6e. Subject by Value (e.g. "Customer churn dropped by 18%")
     subj_by_pattern = re.compile(
         r"([A-Za-z0-9\s'-]{2,35}?)\s+(?:increased|improved|rose|grew|dropped|decreased|fell|reduced)\s+by\s+"
         + _VAL_REGEX,
@@ -1061,7 +961,6 @@ def extract_facts_from_message(
             ))
             seen_keys.add(key)
 
-    # 6f. General Subject-Predicate-Value with adverbs/approximations
     pred_val_pattern = re.compile(
         r"([A-Za-z0-9\s'-]{2,35}?)\s+(?:is|was|are|were|reached|stands\s+at|stood\s+at|totaled|totalled|came\s+to|dropped\s+to|increased\s+to|fell\s+to|rose\s+to|equals?|=|set\s+to|averages?|measured\s+at|estimated\s+at|target\s+of|goal\s+of|target\s+is|of)\s+"
         r"(?:approximately|approx\.?|about|around|roughly|nearly|over|under|close\s+to|at\s+least)?\s*"
@@ -1078,7 +977,6 @@ def extract_facts_from_message(
             if re.match(r"^\d{1,2}:\d{2}", val) or re.match(r"^(?:19\d\d|20[0-2]\d)$", val):
                 continue
             num_val, unit, curr, norm_val = _parse_val_details(val)
-            # Avoid adding subphrase duplicates of already recorded facts
             if any(f.normalized_value == norm_val and (f.key in key or key in f.key) for f in facts):
                 continue
             seen_spans.append((m.start(), m.end()))
@@ -1117,7 +1015,6 @@ class ConversationFactLedgerService:
         if not conversation_id:
             return []
 
-        # Try to load from database table first
         try:
             conv_uuid = uuid.UUID(conversation_id)
             stmt = select(ConversationFactModel).where(
@@ -1157,7 +1054,6 @@ class ConversationFactLedgerService:
         except Exception as e:
             logger.debug(f"Fact table lookup skipped or failed ({e}); falling back to conversation metadata.")
 
-        # Fallback to ConversationModel.conv_metadata["fact_ledger"] or in-memory service
         try:
             if hasattr(self.session, "conv_svc"):
                 conv_data = self.session.conv_svc.conversations.get(str(conversation_id))
@@ -1207,7 +1103,6 @@ class ConversationFactLedgerService:
         recorded: List[ConversationFact] = []
 
         for new_fact in facts:
-            # Check for exact duplicate (idempotence)
             duplicate = next(
                 (f for f in existing_facts if f.key == new_fact.key and f.normalized_value == new_fact.normalized_value and f.source_turn == new_fact.source_turn),
                 None
@@ -1216,10 +1111,8 @@ class ConversationFactLedgerService:
                 recorded.append(duplicate)
                 continue
 
-            # Check if this fact supersedes an earlier value
             prior_fact = existing_by_key.get(new_fact.key)
             if prior_fact and prior_fact.normalized_value != new_fact.normalized_value:
-                # Mark prior fact as superseded
                 prior_fact.status = "superseded"
                 prior_fact.correction_status = "superseded"
                 prior_fact.updated_at = datetime.now(timezone.utc)
@@ -1228,7 +1121,6 @@ class ConversationFactLedgerService:
                 new_fact.previous_value = prior_fact.original_value
                 new_fact.previous_formatted = prior_fact.original_value
 
-                # Update in DB table if exists
                 try:
                     await self.session.execute(
                         update(ConversationFactModel)
@@ -1238,7 +1130,6 @@ class ConversationFactLedgerService:
                 except Exception:
                     pass
 
-            # Insert new fact model into DB if available
             try:
                 model = ConversationFactModel(
                     id=uuid.UUID(new_fact.id),
@@ -1269,7 +1160,6 @@ class ConversationFactLedgerService:
             recorded.append(new_fact)
             existing_by_key[new_fact.key] = new_fact
 
-        # Sync to conversation conv_metadata["fact_ledger"] atomically or in-memory service
         try:
             all_facts = [f for f in existing_facts if f.id not in [r.id for r in recorded]] + recorded
             if hasattr(self.session, "conv_svc"):
@@ -1325,7 +1215,6 @@ class ConversationFactLedgerService:
 
         q = query.lower()
 
-        # 1. Multi-month or summary queries (e.g. "customer figures for all 3 months", "all metrics", "summary")
         if re.search(r"\b(?:all|every|each|across|summarize|summary|breakdown|history|trend|three|3)\b", q) and re.search(r"\b(?:months?|figures?|numbers?|data|metrics?|customers?|churn)\b", q):
             if re.search(r"\b(?:customers?|churn|opening|closing|acquired|lost)\b", q):
                 cust_facts = [f for f in facts if "customer" in f.key or f.category == "operational" or f.unit == "customers"]
@@ -1337,7 +1226,6 @@ class ConversationFactLedgerService:
                     return fin_facts
             return facts
 
-        # 2. Check for specific periods mentioned in query (e.g. Month 1, Month 2, Month 3)
         periods_found = set(re.findall(r"\b(?:month\s*\d+|m\d+|quarter\s*[1-4]|q[1-4]|year\s*\d{4})\b", q))
         if periods_found:
             normalized_periods = [re.sub(r"[^\w\s]", "", p.replace(" ", "_")) for p in periods_found]
@@ -1356,7 +1244,6 @@ class ConversationFactLedgerService:
                         return c_matching
                 return matching
 
-        # 3. Check for specific business metric topics
         query_mappings = [
             (r"\bcac(?:\s+reduction)?\b", "cac_reduction"),
             (r"\bsmall\s+funding\b", "small_funding"),
@@ -1378,7 +1265,6 @@ class ConversationFactLedgerService:
         if matched_specific:
             return matched_specific
 
-        # 4. Token overlap scoring: return top scoring facts with significant overlap
         scored_facts = []
         stop_words = {"what", "is", "was", "our", "the", "how", "much", "many", "tell", "me", "about", "did", "we", "my", "were", "and", "in", "for"}
         q_words = set(re.findall(r"\b\w+\b", q)) - stop_words

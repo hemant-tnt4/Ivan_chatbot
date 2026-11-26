@@ -47,6 +47,10 @@ class _StartBookingInput(BaseModel):
         max_length=5000,
         description="Optional business problem or topic the user stated for the meeting.",
     )
+    name: Optional[str] = Field(default=None, max_length=255, description="User name (first name or full name, single-word or multi-word).")
+    email: Optional[str] = Field(default=None, max_length=320)
+    company_name: Optional[str] = Field(default=None, max_length=255)
+    phone: Optional[str] = Field(default=None, max_length=32)
 
 
 class _EmptyInput(BaseModel):
@@ -55,9 +59,10 @@ class _EmptyInput(BaseModel):
 
 _TOOL_SPECS: dict[Tool, tuple[str, type[BaseModel]]] = {
     Tool.START_BOOKING: (
-        "Start a new appointment booking with Nav when the user asks to book, schedule, connect directly with, "
-        "speak with, meet, or invite Nav (or agrees to an appointment offer). "
-        "Pass 'issue' when a concrete discussion topic or business problem is known from the message or prior context.",
+        "Start a new appointment booking with Nav ONLY when the user explicitly asks to book/schedule an appointment "
+        "or confirms a pending appointment offer. "
+        "Pass 'issue' and ONLY contact details (name, email, company_name, phone) literally written by the user in THIS conversation. "
+        "NEVER invent, guess, or pass placeholder emails (such as name@example.com) or placeholder phone numbers.",
         _StartBookingInput,
     ),
     Tool.DECLINE_OFFER: (
@@ -65,8 +70,9 @@ _TOOL_SPECS: dict[Tool, tuple[str, type[BaseModel]]] = {
         _EmptyInput,
     ),
     Tool.SAVE_DETAILS: (
-        "Save or update one or more booking details provided by the user (name, email, phone with '+' country code, company_name, issue). "
-        "Do NOT call this for general questions about Nav or his work.",
+        "Save or update one or more booking details explicitly provided by the user as THEIR OWN details "
+        "(name, email, phone with '+' country code, company_name, issue). "
+        "NEVER call this for third-party names/emails/companies mentioned in questions about other people, employees, Nav, or TNT4 Inc.",
         SaveDetailsArgs,
     ),
     Tool.RESEND_OTP: (
@@ -131,6 +137,9 @@ class BookingToolExecutor:
         contact_id: Optional[str] = None,
         offer_pending: bool = False,
         fallback_issue: Optional[str] = None,
+        fallback_profile: Optional[dict[str, Any]] = None,
+        blocked_entities: Optional[dict[str, set[str]]] = None,
+        user_transcript: str = "",
     ):
         self.session = session
         self.conversation_id = conversation_id
@@ -138,9 +147,61 @@ class BookingToolExecutor:
         self.contact_id = contact_id
         self.offer_pending = offer_pending
         self.fallback_issue = fallback_issue
+        self.fallback_profile = dict(fallback_profile or {})
+        self.blocked_entities: dict[str, set[str]] = {
+            k: {str(v).strip().lower() for v in vals if v}
+            for k, vals in (blocked_entities or {}).items()
+        }
+        self.user_transcript: str = str(user_transcript or "")
         self.service = AppointmentBookingService(session)
         self.executed_results: list[dict[str, Any]] = []
         self.fields_saved_count: int = 0
+
+    def _is_grounded_in_transcript(self, field: str, value: Optional[str]) -> bool:
+        """Code-level grounding firewall: prevent LLM-hallucinated contact details from entering DB.
+
+        When `user_transcript` is provided (all raw user messages in the current conversation),
+        contact fields must appear in the user's own words.
+        """
+        if not isinstance(value, str) or not value.strip():
+            return False
+        if not self.user_transcript.strip():
+            return True
+        transcript_lower = self.user_transcript.lower()
+        val_clean = " ".join(value.split()).strip()
+        if field == "email":
+            return val_clean.lower() in transcript_lower
+        if field == "phone":
+            val_digits = "".join(ch for ch in val_clean if ch.isdigit())
+            transcript_digits = "".join(ch for ch in self.user_transcript if ch.isdigit())
+            if len(val_digits) < 7:
+                return False
+            return val_digits[-7:] in transcript_digits
+        if field in ("name", "company_name"):
+            tokens = [t.lower() for t in val_clean.replace(".", " ").split() if len(t) >= 2]
+            if not tokens:
+                return False
+            return any(tok in transcript_lower for tok in tokens)
+        return True
+
+    def _is_blocked_entity(self, field: str, value: Optional[str]) -> bool:
+        """Code-level write firewall: block third-party and system addresses from polluting bookings."""
+        if not isinstance(value, str) or not value.strip():
+            return False
+        norm = " ".join(value.split()).strip().lower()
+        blocked_vals = self.blocked_entities.get(field) or set()
+        if norm in blocked_vals:
+            return True
+        if field == "company_name":
+            if norm in (self.blocked_entities.get("company") or set()):
+                return True
+            from app.conversation.user_memory import is_host_org_company
+            if is_host_org_company(value):
+                return True
+        if field == "email":
+            if norm in {self.service.NAV_DIRECT_EMAIL.lower(), "ivan@tnt4.us"}:
+                return True
+        return False
 
     async def get_active_booking(self) -> Optional[AppointmentModel]:
         priority = case(
@@ -313,6 +374,83 @@ class BookingToolExecutor:
                 return norm_trimmed
         return None
 
+    def _prefill_known_profile(
+        self,
+        booking: AppointmentModel,
+        *,
+        name: Optional[str] = None,
+        email: Optional[str] = None,
+        company_name: Optional[str] = None,
+        phone: Optional[str] = None,
+        skip_fields: Optional[set[str]] = None,
+    ) -> list[str]:
+        """Fill missing booking fields from explicit args or verified session profile.
+
+        Invalid or incomplete fallback values (e.g., phone without '+' ISD code)
+        are skipped so they remain in `missing` and get requested cleanly.
+        """
+        filled: list[str] = []
+        skip = skip_fields or set()
+        profile = self.fallback_profile or {}
+
+        if "name" not in skip and not booking.name:
+            for cand_name in (name, profile.get("name")):
+                if isinstance(cand_name, str):
+                    clean = " ".join(cand_name.split()).strip()
+                    if (
+                        not self._is_blocked_entity("name", clean)
+                        and self.service.is_valid_person_name(clean)
+                        and self._is_grounded_in_transcript("name", clean)
+                    ):
+                        booking.name = clean
+                        filled.append("name")
+                        break
+
+        if "company_name" not in skip and not booking.company_name:
+            for cand_company in (company_name, profile.get("company_name"), profile.get("company")):
+                if isinstance(cand_company, str):
+                    clean = cand_company.strip()
+                    if (
+                        not self._is_blocked_entity("company_name", clean)
+                        and self.service.is_valid_company_name(clean, issue=booking.issue)
+                        and self._is_grounded_in_transcript("company_name", clean)
+                    ):
+                        booking.company_name = clean
+                        filled.append("company_name")
+                        break
+
+        if "email" not in skip and not booking.email:
+            for cand_email in (email, profile.get("email")):
+                if isinstance(cand_email, str) and cand_email.strip():
+                    if not self.service.is_valid_booking_email(cand_email):
+                        continue
+                    norm_email = validate_email(
+                        cand_email.strip(), check_deliverability=False
+                    ).normalized.lower()
+                    if (
+                        not self._is_blocked_entity("email", norm_email)
+                        and self._is_grounded_in_transcript("email", norm_email)
+                    ):
+                        booking.email = norm_email
+                        filled.append("email")
+                        break
+
+        if "phone" not in skip and not booking.phone:
+            for cand_phone in (phone, profile.get("phone")):
+                if isinstance(cand_phone, str) and cand_phone.strip():
+                    if (
+                        not self._is_blocked_entity("phone", cand_phone)
+                        and self._is_grounded_in_transcript("phone", cand_phone)
+                    ):
+                        try:
+                            self.service._set_valid_phone(booking, cand_phone)
+                            filled.append("phone")
+                            break
+                        except InvalidPhoneNumber:
+                            pass
+
+        return filled
+
     async def _start_booking(
         self,
         booking: Optional[AppointmentModel],
@@ -333,16 +471,36 @@ class BookingToolExecutor:
             state=target_state.value,
             issue=norm_issue,
         )
+        prefilled_contact = self._prefill_known_profile(
+            new_booking,
+            name=args.name,
+            email=args.email,
+            company_name=args.company_name,
+            phone=args.phone,
+        )
         self.session.add(new_booking)
         await self.session.commit()
-        if norm_issue:
-            self.fields_saved_count += 1
+        if prefilled_contact or norm_issue:
+            await self.service._sync_user_memory(new_booking, self.conversation_id)
+
+        self.fields_saved_count += (1 if norm_issue else 0) + len(prefilled_contact)
         self.offer_pending = False
+
+        missing = self.service._missing_fields(new_booking)
+        if not missing:
+            ready_state = next_state(target_state, Event.DETAILS_COMPLETE, email_verified=True)
+            new_booking.state = ready_state.value
+            await self.session.commit()
+            return await self._fetch_and_cache_availability(new_booking, ready_state, requested_date=None)
+
         return ToolResult(
             ok=True,
             state=target_state,
-            missing=self.service._missing_fields(new_booking),
-            data=self._booking_snapshot(new_booking),
+            missing=missing,
+            data={
+                **self._booking_snapshot(new_booking),
+                "prefilled_fields": prefilled_contact,
+            },
         )
 
     async def _decline_offer(
@@ -382,16 +540,22 @@ class BookingToolExecutor:
                 first_reason = first_reason or Reason.UNKNOWN
 
         if args.name is not None:
-            clean_name = args.name.strip()
-            if len(clean_name) >= 2:
+            clean_name = " ".join(args.name.split()).strip()
+            if self._is_blocked_entity("name", clean_name):
+                errors["name"] = "That name appears to refer to another person rather than the user; do not save it without confirmation."
+                first_reason = first_reason or Reason.INVALID_NAME
+            elif self.service.is_valid_person_name(clean_name):
                 booking.name = clean_name
             else:
-                errors["name"] = "Provide a valid full name."
+                errors["name"] = "Provide a valid name (first name or full name)."
                 first_reason = first_reason or Reason.INVALID_NAME
 
         if args.company_name is not None:
             clean_company = args.company_name.strip()
-            if self.service.is_valid_company_name(clean_company, issue=booking.issue):
+            if self._is_blocked_entity("company_name", clean_company):
+                errors["company_name"] = "That company appears to refer to TNT4/Nav or a third party rather than the user's organization."
+                first_reason = first_reason or Reason.INVALID_COMPANY
+            elif self.service.is_valid_company_name(clean_company, issue=booking.issue):
                 booking.company_name = clean_company
             else:
                 errors["company_name"] = "Provide a valid company or organization name."
@@ -399,22 +563,50 @@ class BookingToolExecutor:
 
         email_changed = False
         if args.email is not None:
-            try:
-                normalized_email = validate_email(args.email.strip(), check_deliverability=False).normalized.lower()
-                if booking.email and booking.email.lower() != normalized_email:
-                    await self.service._invalidate_email_verification(booking)
-                email_changed = (booking.email or "").lower() != normalized_email
-                booking.email = normalized_email
-            except EmailNotValidError:
-                errors["email"] = "Provide a valid email address (e.g. name@company.com)."
+            if not self.service.is_valid_booking_email(args.email):
+                errors["email"] = "Provide a real, valid email address (placeholder domains like example.com are not allowed)."
                 first_reason = first_reason or Reason.INVALID_EMAIL
+            else:
+                normalized_email = validate_email(args.email.strip(), check_deliverability=False).normalized.lower()
+                if self._is_blocked_entity("email", normalized_email):
+                    errors["email"] = "That email appears to belong to a third party or TNT4/Nav rather than the user; ask the user to confirm their own email."
+                    first_reason = first_reason or Reason.INVALID_EMAIL
+                elif not self._is_grounded_in_transcript("email", normalized_email):
+                    errors["email"] = "Do not invent an email address; ask the user to share their own email address."
+                    first_reason = first_reason or Reason.INVALID_EMAIL
+                else:
+                    if booking.email and booking.email.lower() != normalized_email:
+                        await self.service._invalidate_email_verification(booking)
+                    email_changed = (booking.email or "").lower() != normalized_email
+                    booking.email = normalized_email
 
         if args.phone is not None:
-            try:
-                self.service._set_valid_phone(booking, args.phone)
-            except InvalidPhoneNumber as exc:
-                errors["phone"] = self.service.phone_validation_message(exc.reason)
+            if self._is_blocked_entity("phone", args.phone):
+                errors["phone"] = "That phone number appears to refer to a third party rather than the user; ask the user for their own phone number."
                 first_reason = first_reason or Reason.INVALID_PHONE
+            elif not self._is_grounded_in_transcript("phone", args.phone):
+                errors["phone"] = "Do not invent a phone number; ask the user for their phone number with country/ISD code."
+                first_reason = first_reason or Reason.INVALID_PHONE
+            else:
+                try:
+                    self.service._set_valid_phone(booking, args.phone)
+                except InvalidPhoneNumber as exc:
+                    errors["phone"] = self.service.phone_validation_message(exc.reason)
+                    first_reason = first_reason or Reason.INVALID_PHONE
+
+        # Backfill any still-empty fields already verified in prior conversation turns
+        # without overriding fields explicitly supplied (or errored) on this turn.
+        explicitly_supplied = {
+            field_name
+            for field_name, val in (
+                ("name", args.name),
+                ("email", args.email),
+                ("company_name", args.company_name),
+                ("phone", args.phone),
+            )
+            if val is not None
+        }
+        self._prefill_known_profile(booking, skip_fields=explicitly_supplied)
 
         after = (booking.issue, booking.name, booking.email, booking.company_name, booking.phone)
         saved_now = sum(1 for a, b in zip(before, after) if b and a != b)

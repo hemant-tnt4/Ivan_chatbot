@@ -98,7 +98,7 @@ class AppointmentBookingService:
     REQUIRED_FIELDS = ("issue", "name", "email", "company_name", "phone")
     FIELD_QUESTIONS = {
         "issue": "What would you like to discuss with Nav?",
-        "name": "May I have your full name?",
+        "name": "May I have your name?",
         "email": "What email address should I use for the calendar invitation?",
         "company_name": "What is your company or organization called?",
         "phone": "What phone number can Nav use to reach you? Please include the number with its country/ISD code (e.g. +1 for US or +44 for UK).",
@@ -106,7 +106,7 @@ class AppointmentBookingService:
     FIELD_RETRY = {
         "email": "That doesn't look like an email address. Please send one like contact@navthethi.com.",
         "phone": "I couldn't read a valid phone number there. Please include the number with its country/ISD code (e.g. +1 415 555 2671).",
-        "name": "I didn't catch a name. Please send your full name, e.g. Priya Sharma.",
+        "name": "I didn't catch a name. Please send your name, e.g. Hemant or Priya Sharma.",
         "company_name": "I didn't catch your company or organization name. What is your company or organization called?",
     }
     FIELD_QUERY_COMPANY_PATTERN = re.compile(
@@ -580,6 +580,86 @@ class AppointmentBookingService:
         return True
 
     @classmethod
+    def is_valid_person_name(cls, cand: Optional[str]) -> bool:
+        """Validate a user's name (1 to 4 tokens; single names like 'Hemant' and full names are both valid)."""
+        if not cand or not isinstance(cand, str):
+            return False
+        if "?" in cand or cls.INQUIRY_QUESTION_PATTERN.search(cand) or cls.OBJECTION_PATTERN.search(cand):
+            return False
+        clean = " ".join(cand.strip().rstrip(".! \t\n\r").split())
+        if len(clean) < 2 or len(clean) > 80:
+            return False
+        words = clean.split()
+        if not (1 <= len(words) <= 4):
+            return False
+        if not re.fullmatch(r"[A-Za-z][A-Za-z'’ -]{1,78}", clean):
+            return False
+        if cls.EMAIL_PATTERN.search(clean) or cls.PHONE_PATTERN.search(clean) or "http" in clean.lower():
+            return False
+        first_w = words[0].lower()
+        if first_w in (
+            "not", "no", "never", "just", "so", "very", "really", "also", "still", "already", "none",
+            "what", "who", "why", "how", "where", "when", "which", "whose", "whom",
+            "is", "are", "am", "was", "were", "do", "does", "did", "can", "could", "would", "will", "should",
+            "my", "your", "his", "her", "our", "their", "its", "this", "that", "these", "those",
+        ):
+            return False
+        if re.search(
+            r"\b(?:book|schedule|meeting|appointment|call|consultation|nav|ivan|thethi|company|corp|inc|ltd|"
+            r"yes|no|sure|please|ok|okay|yep|yeah|definitely|certainly|hello|hi|hey|thanks|thank you|"
+            r"satisfied|unsatisfied|statisified|convinced|disagree|disappointed|happy|skeptical|"
+            r"facing|dealing|having|struggling|seeking|running|building|problem|issue|challenge|business|ai|agent|name)\b",
+            clean,
+            re.IGNORECASE,
+        ):
+            return False
+        if any(w.lower().endswith("ing") for w in words):
+            return False
+        if any(
+            w.lower() in (
+                "a", "an", "the", "in", "on", "at", "for", "to", "of", "with", "so", "you", "me",
+                "my", "your", "is", "am", "are", "was", "were", "what", "who", "why", "how",
+            )
+            for w in words
+        ):
+            return False
+        return True
+
+    _PLACEHOLDER_EMAIL_DOMAINS = frozenset({
+        "example.com", "example.org", "example.net", "example.edu",
+        "test.com", "test.org", "test.net",
+        "domain.com", "email.com", "sample.com", "placeholder.com",
+        "fake.com", "invalid.com", "localhost",
+    })
+    _PLACEHOLDER_EMAIL_TLDS = (".example", ".test", ".invalid", ".localhost")
+    _PLACEHOLDER_EMAIL_EXACT = frozenset({
+        "name@company.com", "email@company.com", "user@company.com",
+        "you@company.com", "yourname@company.com", "john.doe@company.com",
+        "jane.doe@company.com", "contact@company.com",
+    })
+
+    @classmethod
+    def is_valid_booking_email(cls, cand: Optional[str]) -> bool:
+        """Validate email syntax AND block RFC 2606 / LLM placeholder addresses (e.g. hemant@example.com)."""
+        if not cand or not isinstance(cand, str):
+            return False
+        raw = cand.strip()
+        if not raw or "@" not in raw:
+            return False
+        try:
+            normalized = validate_email(raw, check_deliverability=False).normalized.lower()
+        except EmailNotValidError:
+            return False
+        if normalized in cls._PLACEHOLDER_EMAIL_EXACT:
+            return False
+        local, _, domain = normalized.partition("@")
+        if not local or not domain:
+            return False
+        if domain in cls._PLACEHOLDER_EMAIL_DOMAINS or domain.endswith(cls._PLACEHOLDER_EMAIL_TLDS):
+            return False
+        return True
+
+    @classmethod
     def is_factual_media_lookup(cls, text: Optional[str]) -> bool:
         """
         Check if a text is a one-off factual media lookup, podcast episode search,
@@ -879,7 +959,7 @@ class AppointmentBookingService:
         """Format the opening booking intro sentence naturally with the normalized meeting reason."""
         field_labels = {
             "issue": "the reason for your meeting",
-            "name": "your full name",
+            "name": "your name",
             "email": "email address",
             "company_name": "company name",
             "phone": "mobile number",
@@ -893,7 +973,7 @@ class AppointmentBookingService:
             else:
                 needed_str = "a few details"
         else:
-            needed_str = "the reason for your meeting, your full name, email address, company name, and mobile number"
+            needed_str = "the reason for your meeting, your name, email address, company name, and mobile number"
 
         if not reason:
             return f"Of course. To arrange a meeting with Nav, I'll need a few details first: {needed_str}. "
@@ -1764,12 +1844,7 @@ class AppointmentBookingService:
         pre_missing = [] if is_new_booking else self._missing_fields(booking)
         asked_field = pre_missing[0] if pre_missing else None
         current_message = user_message.strip().rstrip(".?! \t\n\r")
-        looks_like_plain_name = bool(
-            re.fullmatch(
-                r"[A-Z][a-z'’'-]+(?:\s+[A-Z][a-z'’'-]+){1,2}",
-                current_message,
-            )
-        )
+        looks_like_plain_name = self.is_valid_person_name(current_message)
 
         # Hydrate pre-existing user facts from session memory and initial_details
         combined_details = dict(initial_details or {})
@@ -3491,39 +3566,15 @@ class AppointmentBookingService:
         # 3. Name extraction
         clean_name_msg = message.strip().rstrip(".?! \t\n\r")
         name_match = self.NAME_PATTERN.search(message)
-        is_plain_name = bool(re.fullmatch(r"[A-Z][a-z'’-]+(?:\s+[A-Z][a-z'’-]+){1,2}", clean_name_msg))
+        is_plain_name = self.is_valid_person_name(clean_name_msg)
         if name_match:
             cand_name = name_match.group(1).strip().rstrip(".?! \t\n\r")
-            first_w = cand_name.lower().split()[0] if cand_name.split() else ""
-            words = cand_name.lower().split()
-            if (
-                first_w not in ("not", "no", "never", "just", "so", "very", "really", "also", "still", "already", "none")
-                and not re.search(r"\b(?:nav|thethi|ivan|satisfied|unsatisfied|statisified|convinced|skeptical|disagree|disappointed|happy|facing|dealing|having|struggling|seeking|running|building|problem|issue|challenge|business|company|ai|agent)\b", cand_name, re.IGNORECASE)
-                and not any(w.endswith("ing") for w in words)
-                and not any(w in ("a", "an", "the", "in", "on", "at", "for", "to", "of", "with", "so", "you", "me") for w in words)
-            ):
+            if self.is_valid_person_name(cand_name):
                 booking.name = cand_name
         elif not is_new_booking and booking.name is None and asked("name"):
             name_parts = [p.strip() for p in re.split(r"[,;\n]+", clean_name_msg) if p.strip()]
             candidate = name_parts[0] if name_parts else clean_name_msg
-            first_cw = candidate.lower().split()[0] if candidate.split() else ""
-            words = candidate.lower().split()
-            if (
-                len(candidate) <= 40
-                and len(candidate.split()) <= 3
-                and first_cw not in ("not", "no", "never", "just", "so", "very", "really", "also", "still", "already", "none")
-                and re.fullmatch(r"[A-Za-z][A-Za-z'’ -]{1,78}", candidate)
-                and not self.EMAIL_PATTERN.search(candidate)
-                and not self.INQUIRY_QUESTION_PATTERN.search(candidate)
-                and not self.OBJECTION_PATTERN.search(candidate)
-                and not re.search(
-                    r"\b(?:book|schedule|meeting|appointment|call|consultation|nav|ivan|thethi|company|corp|inc|ltd|yes|no|sure|please|ok|okay|yep|yeah|definitely|certainly|hello|hi|hey|thanks|thank you|satisfied|unsatisfied|convinced|disagree|skeptical|facing|dealing|having|struggling|problem|issue|challenge|business)\b",
-                    candidate,
-                    re.IGNORECASE
-                )
-                and not any(w.endswith("ing") for w in words)
-                and not any(w in ("a", "an", "the", "in", "on", "at", "for", "to", "of", "with", "so", "you", "me") for w in words)
-            ):
+            if self.is_valid_person_name(candidate):
                 booking.name = candidate
 
         # 4. Issue extraction
@@ -3648,7 +3699,7 @@ class AppointmentBookingService:
                 facts = {}
                 if booking.name:
                     facts["name"] = booking.name
-                if booking.email:
+                if booking.email and self.is_valid_booking_email(booking.email):
                     facts["email"] = booking.email
                 if booking.phone:
                     facts["phone"] = booking.phone
@@ -3834,8 +3885,8 @@ class AppointmentBookingService:
             or (AppointmentBookingService.PHONE_PATTERN.search(msg_clean) and len(AppointmentBookingService.PHONE_PATTERN.search(msg_clean).group(0)) >= 7)
             or AppointmentBookingService.NAME_PATTERN.search(msg_clean)
             or (
-                len(msg_clean.split()) in (2, 3)
-                and bool(re.fullmatch(r"[A-Za-z''-]+(?:\s+[A-Za-z''-]+){1,2}", msg_clean))
+                len(msg_clean.split()) in (1, 2, 3)
+                and AppointmentBookingService.is_valid_person_name(msg_clean)
                 and not re.search(r"\b(?:ai|data|cloud|strategy|transformation|issue|problem|help|question|discuss|meeting|appointment|roadmap)\b", msg_clean, re.IGNORECASE)
             )
         ):
@@ -3986,7 +4037,7 @@ class AppointmentBookingService:
         """Human-readable list of the booking fields that are still missing."""
         phrases = {
             "issue": "the reason for your meeting",
-            "name": "your full name",
+            "name": "your name",
             "email": "your email address",
             "company_name": "your company name",
             "phone": "your mobile number",
@@ -4043,11 +4094,9 @@ class AppointmentBookingService:
             if value and not getattr(booking, field):
                 clean_val = str(value).strip()
                 if field == "email":
-                    try:
-                        normalized = validate_email(clean_val, check_deliverability=False).normalized
+                    if self.is_valid_booking_email(clean_val):
+                        normalized = validate_email(clean_val, check_deliverability=False).normalized.lower()
                         setattr(booking, field, normalized)
-                    except EmailNotValidError:
-                        pass
                 elif field == "phone":
                     try:
                         self._set_valid_phone(booking, clean_val)
@@ -4059,6 +4108,9 @@ class AppointmentBookingService:
                 elif field == "issue":
                     if not self.is_pure_contact_request(clean_val):
                         setattr(booking, field, self.normalize_meeting_reason(clean_val))
+                elif field == "name":
+                    if self.is_valid_person_name(clean_val):
+                        setattr(booking, field, clean_val)
                 else:
                     setattr(booking, field, clean_val)
         return phone_validation_error
