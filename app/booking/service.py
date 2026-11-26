@@ -218,7 +218,7 @@ class AppointmentBookingService:
         r"(?:booking|appointment|meeting|call|session|workflow)\b|"
         r"\b(?:changed?\s+(?:my|our)\s+mind|change\s+mind)(?!\s*[,.;:\-]?\s*(?:(?:actually|now|instead|i\'d|i\s+would|i|we|please|let\'s|can\s+(?:you|we)?|could\s+(?:you|we)?|may\s+(?:i|we)?)\s+)*(?:like\s+to\s+|want\s+to\s+|need\s+to\s+)?(?:book|schedule|set\s+up|meet|have\s+an?\s+appointment|send|share|give|provide|show|email|get|access|link|url|assessment|smaf|dma7t))\b|"
         r"\b(?:don't|do\s+not|won't|will\s+not)\s+(?:want\s+(?:to\s+)?)?(?:continue|proceed)\s+(?:with\s+)?(?:the\s+)?(?:booking|appointment|meeting|call|session|workflow|setup)\b|"
-        r"\b(?:don't|do\s+not)\s+want\s+(?:to\s+)?(?:book|meet|schedule|an?\s+appointment|a\s+meeting|a\s+call)\b|"
+        r"\b(?:don't|do\s+not)\s+want\s+(?:to\s+)?(?:book|meet|schedule|invite|an?\s+appointment|a\s+meeting|a\s+call)\b|"
         r"\b(?:no\s+longer\s+want|forget\s+it|never\s*mind|nevermind|cancel\s+it|drop\s+it)\b|"
         r"^(?:cancel|stop|abort)(?:\s+(?:it|this|that|now|here|please))?[.!?]*$|"
         r"^(?:cancel\s+it|never\s*mind|nevermind|no|nope|no\s+thanks|no\s+thank\s+you|not\s+now|not\s+right\s+now|not\s+interested)\b|"

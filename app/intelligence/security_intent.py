@@ -133,6 +133,10 @@ NOT protected (always block=false, intent normal):
 - Questions about the USER'S OWN business, product, CRM, accounts or systems ("our backend", "we run",
   "my account", "our appointment app"), including when they state their own job title (founder, CTO,
   developer, admin, owner) about THEIR OWN company.
+- Questions about Nav Thethi's or TNT4's published business frameworks, models, and advisory methodologies
+  (e.g., "The Decision Engine", "The Veto Protocol", "SMAF 5x5", "Pillars", "gating tests", "The MATURITY Code",
+  "Pilot Purgatory", "Coordination Gap") are public business concepts and must NEVER be blocked as system_discovery
+  or internal_architecture.
 - Resetting or recovering the user's own password.
 - Personal or biographical questions about Nav (residence, family, finances). A separate privacy layer handles those.
 

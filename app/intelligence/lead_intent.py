@@ -29,8 +29,8 @@ class LeadIntentClassifier:
     _DECLINATION_PATTERNS = re.compile(
         r"\b(?:"
         r"no\s+thanks|no\s+thank\s+you|not\s+interested|not\s+now|not\s+right\s+now|"
-        r"don't\s+want\s+(?:to\s+)?(?:book|meet|schedule|talk)|"
-        r"do\s+not\s+want\s+(?:to\s+)?(?:book|meet|schedule|talk)|"
+        r"don't\s+want\s+(?:to\s+)?(?:book|meet|schedule|talk|invite)|"
+        r"do\s+not\s+want\s+(?:to\s+)?(?:book|meet|schedule|talk|invite)|"
         r"don't\s+think\s+an?\s+assessment\s+will\s+help|"
         r"stop\s+(?:pitching|selling|pushing)|don't\s+pitch|don't\s+sell\s+me|"
         r"just\s+(?:want\s+)?(?:information|info)|only\s+(?:want\s+)?(?:information|info)|"

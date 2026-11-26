@@ -1,11 +1,52 @@
+# ==========================================
+# Environments & Cache
+# ==========================================
 .venv/
 venv/
 .venv-eval/
-.env
 .pytest_cache/
-*.egg-info/
 __pycache__/
 *.py[cod]
+*.egg-info/
 ai_conversation_engine.egg-info/
-../../.agents/
-./
+
+# ==========================================
+# Secrets & Sensitive Config
+# ==========================================
+.env
+*.pem
+*.key
+
+# ==========================================
+# Development & Agent Scratch Folders
+# ==========================================
+.agents/
+.freebuff/
+.vscode/
+scratch/
+eval/
+
+# ==========================================
+# Database Dumps, Evaluation & Logs
+# ==========================================
+*.dump
+*.sql
+*.sqlite3
+docker_logs.txt
+failure_analysis.txt
+retrieval_evaluation_report_*.json
+chat_request.json
+
+# ==========================================
+# Ad-hoc Root Diagnostic Scripts (Optional)
+# ==========================================
+diagnose_*.py
+check_*.py
+evaluate_*.py
+test_actual_*.py
+test_fixed_*.py
+test_retrieval_*.py
+test_session_*.py
+verify_database_*.py
+ivan_technical_expert_*.py
+BOOKING_WORKFLOW_TEST_PLAN.txt
