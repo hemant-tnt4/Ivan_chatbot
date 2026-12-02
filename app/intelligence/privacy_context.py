@@ -188,10 +188,14 @@ def classify_privacy_context(
             and is_privacy_request_form(message)
         )
     )
+    # The booking router (a short, focused prompt) can overrule the intent analyzer's own label: when it
+    # answered and said the user is not asking for private details about Nav, the label alone is not enough.
+    router_says_not_private = metadata.get("router_nav_privacy") == "none"
     semantic_private_request = (
         semantic_privacy == PrivacyIntent.PRIVATE_INFORMATION_REQUEST.value
         and is_privacy_request_form(message)
         and nav_is_referenced
+        and not router_says_not_private
     )
 
     if deterministic_private_request or legacy_private_request:

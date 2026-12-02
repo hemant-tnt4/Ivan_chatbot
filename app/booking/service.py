@@ -577,6 +577,19 @@ class AppointmentBookingService:
             if clean_cand == clean_issue:
                 return False
 
+        # Diagnostic only (no effect on the result): record which code path accepted this company value.
+        try:
+            import sys
+
+            logger.info(
+                "company_candidate_accepted value=%r caller=%s via=%s",
+                clean,
+                sys._getframe(1).f_code.co_name,
+                sys._getframe(2).f_code.co_name,
+            )
+        except Exception:
+            pass
+
         return True
 
     @classmethod
