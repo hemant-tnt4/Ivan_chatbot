@@ -215,6 +215,7 @@ class YouTubeService:
             "m2rEnj4Rf6g": {"episode_number": 20, "guest_name": "Tabitha Dunn", "guest_role": "Global Executive CX Leader", "show_name": "Cracking the Maturity Code"},
             "zBmRK5epd2k": {"episode_number": 29, "guest_name": "Zack Hamilton", "guest_role": "Creator, Experience Performance System", "show_name": "Cracking the Maturity Code"},
             "oTXYsN1w9Oc": {"episode_number": 31, "guest_name": "Zack Hamilton", "guest_role": "Creator, Experience Performance System", "show_name": "Cracking the Maturity Code"},
+            "BQgSVfcMKPE": {"episode_number": 32, "guest_name": "Dr. Sam Khoze", "guest_role": "CEO, CrowdGen AI", "show_name": "Cracking the Maturity Code"},
             "FQkyREY7z5E": {"episode_number": 1, "guest_name": "Olga V. Mack", "guest_role": "CEO, TermScout", "show_name": "The Nav Thethi Show"}
         }
 
@@ -519,12 +520,13 @@ class YouTubeService:
         t_clean = title.strip()
         d_clean = description.strip()
 
-        # 1. Detect Shorts (< 180s, or explicit hashtags/keywords)
+        # 1. Detect Shorts strictly by duration (<= 180s) or explicit YouTube Shorts tags when duration is unknown.
+        # Never match plain English "short" (e.g. "short-term", "short commitments") in descriptions.
         is_explicit_short = bool(
-            re.search(r'\b(?:shorts?)\b|#shorts?', t_clean, re.IGNORECASE)
-            or re.search(r'\b(?:shorts?)\b|#shorts?', d_clean, re.IGNORECASE)
+            re.search(r'#shorts?\b|\byoutube\s+shorts?\b|\bshorts\b', t_clean, re.IGNORECASE)
+            or re.search(r'#shorts?\b|\byoutube\s+shorts?\b', d_clean, re.IGNORECASE)
         )
-        if (0 < duration_seconds <= 180) or is_explicit_short:
+        if (0 < duration_seconds <= 180) or (duration_seconds == 0 and is_explicit_short):
             info["is_short"] = True
             info["is_podcast_episode"] = False
 
@@ -532,30 +534,35 @@ class YouTubeService:
         is_clip = bool(
             re.search(r'\b(?:clip|clips)\b', t_clean, re.IGNORECASE)
             or re.search(r'\b(?:in this clip|watch the full clip|watch full episode:|subscribe for more clips)\b', d_clean, re.IGNORECASE)
-            or (0 < duration_seconds < 600 and not is_explicit_short)
+            or (0 < duration_seconds < 600 and not info["is_short"])
         )
         if is_clip:
             info["is_podcast_episode"] = False
 
         # 3. Extract Episode / Webinar Number
-        # Convention B: W##, Webinar ##, Webinar Episode ## (e.g. "... | W3", "Webinar Episode 2", "Webinar E1")
-        m_web = re.search(r'\b(?:W(\d+)|Webinar\s*Episode\s*(\d+)|Webinar\s*E(\d+)|Webinar)\b', t_clean, re.IGNORECASE)
-        # Convention A: E##, Episode ##, EP ## (e.g. "... | E27", "... | E31")
+        # Convention B: W##, Webinar ##, Webinar Episode ## (e.g. "... | W4", "Webinar Episode 2", "Webinar E1")
+        m_web_num = re.search(r'\b(?:W(\d+)|Webinar\s*(?:Episode\s*|E|#)?(\d+))\b', t_clean, re.IGNORECASE)
+        m_web_word = re.search(r'\bWebinar\b', t_clean, re.IGNORECASE)
+        # Convention A: E##, Episode ##, EP ## (e.g. "... | E27", "... | E32")
         m_ep = re.search(r'\b(?:E|Episode|EP)\s*[:#]?\s*(\d+)\b', t_clean, re.IGNORECASE)
 
-        if m_web:
+        if m_web_num or (m_web_word and not m_ep):
             num = None
-            for g in (m_web.group(1), m_web.group(2), m_web.group(3)):
-                if g:
-                    num = int(g)
-                    break
+            if m_web_num:
+                for g in (m_web_num.group(1), m_web_num.group(2)):
+                    if g:
+                        num = int(g)
+                        break
             info["episode_number"] = num
             info["is_webinar"] = True
             info["is_podcast_episode"] = False
+            if duration_seconds >= 600:
+                info["is_short"] = False
         elif m_ep:
             info["episode_number"] = int(m_ep.group(1))
             info["is_webinar"] = False
-            if duration_seconds >= 600 or duration_seconds == 0:
+            if (duration_seconds >= 600 or (duration_seconds == 0 and not info["is_short"])) and not is_clip:
+                info["is_short"] = False
                 info["is_podcast_episode"] = True
         else:
             # Check description for Episode ##
@@ -707,8 +714,13 @@ class YouTubeService:
                         published_date=ep.published_date,
                         canonical_url=ep.canonical_url,
                         channel_id=cid,
-                        channel_title="The Nav Thethi Show",
+                        channel_title=(
+                            "Cracking the Maturity Code (CTMC)"
+                            if self.secondary_channel_id and cid == self.secondary_channel_id
+                            else "The Nav Thethi Show"
+                        ),
                         is_episode=ep.is_podcast_episode,
+                        is_webinar=ep.is_webinar,
                         episode_number=ep.episode_number,
                         guest_name=ep.guest_name,
                         guest_role=ep.guest_role,
@@ -1293,6 +1305,7 @@ class YouTubeService:
                 guest_role=meta["guest_role"],
                 description=desc,
                 is_podcast_episode=meta["is_podcast_episode"],
+                is_webinar=meta["is_webinar"],
                 live_source="youtube_rss",
                 channel_id=cid
             )

@@ -28,6 +28,7 @@ class RetrievalQuery(BaseModel):
     min_score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     rerank: bool = False
     nav_concern: Optional[NavConcernClassification] = None
+    asks_latest_media: bool = False  # Set by the intent analyzer: user wants Nav's newest video or appearance
 
 
 class RetrievedEvidence(BaseModel):

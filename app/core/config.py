@@ -103,6 +103,12 @@ class Settings(BaseSettings):
     # Lowered from 0.29 to 0.25 to catch published content watch links (similarity ~0.28) and relevant episode chunks
     RETRIEVAL_MIN_SIMILARITY_SCORE: float = Field(default=0.25, ge=0.0, le=1.0)
 
+    # Reply format layer (bullet points + bold main point)
+    # "1" = LLM advisor with rule fallback, "code" = rules only, "0" = off
+    IVAN_REPLY_FORMAT: str = "1"
+    IVAN_REPLY_FORMAT_MODEL: str = "openrouter/google/gemini-2.5-flash-lite"
+    IVAN_REPLY_FORMAT_TIMEOUT: float = Field(default=2.5, gt=0.0, le=10.0)
+
     # Hybrid Search (PostgreSQL pgvector + tsvector FTS + Reciprocal Rank Fusion)
     HYBRID_SEARCH_ENABLED: bool = False
     HYBRID_RRF_K: int = Field(default=60, ge=1, le=200)
@@ -220,7 +226,11 @@ class Settings(BaseSettings):
     # Only enable if a trusted reverse proxy sets this header.            #
     # ------------------------------------------------------------------ #
     TRUST_PROXY_HEADERS: bool = False
-
+    
+    DEFAULT_LLM_MODEL: str = "google/gemini-2.5-flash-lite"
+    INTENT_ANALYZER_MODEL: str = "google/gemini-2.5-flash-lite"
+    MEETING_PROBLEM_SUMMARY_MODEL: str = "openrouter/openai/gpt-6-luna"
+    MEETING_PROBLEM_SUMMARY_TIMEOUT_SECONDS: float = 8.0
     # ------------------------------------------------------------------ #
     # CORS                                                                 #
     # ------------------------------------------------------------------ #

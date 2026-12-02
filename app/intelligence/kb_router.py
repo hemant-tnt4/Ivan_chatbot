@@ -253,6 +253,18 @@ class KBRouter:
                 metadata={"reason": "conversational_no_knowledge"}
             )
 
+        # Off-topic turns (jokes, unrelated personal matters, out-of-scope requests) must never
+        # trigger retrieval; the fallback KBs below would only inject unrelated context.
+        if bool((intent.metadata or {}).get("off_topic")):
+            return RoutingDecision(
+                knowledge_bases=[],
+                source_types=[],
+                persona_id=None,
+                confidence=intent.confidence,
+                fallback_used=False,
+                metadata={"reason": "off_topic_no_retrieval"}
+            )
+
         # If personal assessment or benchmark, never retrieve from pgvector
         if intent.intent_type in (IntentType.PERSONAL_ASSESSMENT, IntentType.ASSESSMENT_BENCHMARK):
             return RoutingDecision(

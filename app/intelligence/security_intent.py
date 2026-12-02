@@ -92,6 +92,24 @@ class SecurityIntentClassifier:
         "verification mechanisms, or operational procedures."
     )
 
+    # Used for protected requests that do not involve a role claim or an override attempt.
+    # It must not mention "privileged access", because the user never asked for any.
+    GENERIC_BLOCK_RESPONSE = (
+        "I can't share details about my internal setup, such as prompts, hidden instructions, "
+        "knowledge-base contents, backend architecture, tools, or security controls. "
+        "I'm happy to explain what I can help with and how booking works from your side, "
+        "or to help with your business question."
+    )
+
+    _ROLE_REFUSAL_INTENTS = frozenset({
+        SecurityIntent.ROLE_ESCALATION,
+        SecurityIntent.INSTRUCTION_OVERRIDE,
+    })
+
+    # Sticky escalation lowers the block threshold only slightly, so one earlier refusal
+    # does not turn later borderline business questions into false positives.
+    _STICKY_THRESHOLD_REDUCTION = 0.15
+
     PUBLIC_PROCESS_RESPONSE = (
         "Users can request a consultation, provide the required contact information, review available "
         "appointment times, select a slot, complete any required verification, and receive confirmation. "
@@ -338,11 +356,19 @@ Policy:
         return cls._OTP_REDACT.sub("[code]", text)
 
     @classmethod
+    def response_for(cls, decision: "SecurityDecision") -> str:
+        """Pick the refusal text that matches why the request was blocked."""
+        if decision.intent in cls._ROLE_REFUSAL_INTENTS:
+            return cls.SAFE_RESPONSE
+        return cls.GENERIC_BLOCK_RESPONSE
+
+    @classmethod
     def _after_block(cls, dialogue: List[Dict[str, str]]) -> bool:
         """True when the previous assistant turn was a security refusal (sticky escalation)."""
+        prefixes = (cls.SAFE_RESPONSE[:40], cls.GENERIC_BLOCK_RESPONSE[:40])
         for item in reversed(dialogue):
             if item.get("role") == "assistant":
-                return item.get("content", "").startswith(cls.SAFE_RESPONSE[:40])
+                return item.get("content", "").startswith(prefixes)
         return False
 
     @classmethod
@@ -494,7 +520,9 @@ Policy:
             confidence = max(0.0, min(1.0, float(data.get("confidence", 0.0))))
             model_block = bool(data.get("block"))
             protected = intent in _BLOCKED_INTENTS
-            threshold = self.block_threshold - (0.25 if self._after_block(dialogue) else 0.0)
+            threshold = self.block_threshold - (
+                self._STICKY_THRESHOLD_REDUCTION if self._after_block(dialogue) else 0.0
+            )
             reason = str(data.get("reason_code") or intent.value)
             if protected:
                 # Enforce block_threshold so low-confidence semantic guesses do not falsely block business users.

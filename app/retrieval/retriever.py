@@ -25,6 +25,7 @@ from app.retrieval.entity_matching import (
     KNOWN_GUESTS,
     GUEST_ALIASES,
 )
+from app.retrieval.latest_appearance import is_latest_appearance_query, newest_videos_across_channels
 from app.retrieval.youtube_service import (
     YouTubeEpisode,
     YouTubePodcastService,
@@ -165,6 +166,19 @@ class Retriever:
         for upload_ev in latest_uploads:
             if not any(e.chunk_id == upload_ev.chunk_id for e in authoritative):
                 authoritative.append(upload_ev)
+
+        # 2a-2. Latest appearance lookup: the newest video across BOTH official channels.
+        # Explicit episode/podcast and "latest videos" questions keep their dedicated lookups above.
+        latest_appearance = (
+            await self._lookup_latest_appearance(
+                query.query_text,
+                intent_flagged=bool(getattr(query, "asks_latest_media", False)),
+            )
+            if latest_ep is None and not latest_uploads
+            else None
+        )
+        if latest_appearance and not any(e.chunk_id == latest_appearance.chunk_id for e in authoritative):
+            authoritative.append(latest_appearance)
 
         # 2b. Video statistics lookup (e.g. how many views does video X have)
         stats_ev = await self._lookup_video_stats(query.query_text)
@@ -1112,6 +1126,67 @@ class Retriever:
             import logging
             logging.getLogger(__name__).warning(f"Error fetching latest uploads from YouTube: {e}")
             return []
+
+    async def _lookup_latest_appearance(
+        self,
+        query_text: str,
+        intent_flagged: bool = False,
+    ) -> Optional[RetrievedEvidence]:
+        """Answers "latest appearance" questions with the newest video across both official YouTube channels.
+
+        ``intent_flagged`` is the intent analyzer's decision (metadata.asks_latest_media), which understands any
+        wording. The word check is only a backup for when that flag is missing.
+        """
+        service = self.youtube_service
+        if not service or not (intent_flagged or is_latest_appearance_query(query_text)):
+            return None
+
+        # A question about a specific known guest is handled by the guest lookup.
+        target_guests = [
+            g for g in detect_query_entities(query_text, KNOWN_GUESTS, GUEST_ALIASES)
+            if g in KNOWN_GUESTS or any(g == v for v in GUEST_ALIASES.values())
+        ]
+        if target_guests:
+            return None
+
+        try:
+            named_channel_id, _channel_name, is_unverified = service.resolve_channel_target(
+                query_text, default_to_primary=False
+            )
+            if is_unverified:
+                return None  # unverified channel names follow the unverified-channel path
+            if named_channel_id:
+                channel_ids = [named_channel_id]
+            else:
+                secondary_id = service.secondary_channel_id or await service.resolve_channel_id(
+                    service.secondary_channel_handle
+                )
+                channel_ids = [service.primary_channel_id, secondary_id]
+
+            newest = await newest_videos_across_channels(service, channel_ids, limit=1)
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning(f"Error resolving latest appearance: {e}")
+            return None
+
+        if not newest.videos:
+            return None
+
+        evidence = self._youtube_video_to_evidence(newest.videos[0])
+        scope_note = (
+            "the newest video on the requested channel"
+            if len(newest.channels_checked) + len(newest.channels_failed) == 1
+            else "the newest video across both official YouTube channels (The Nav Thethi Show and Maturity Code)"
+        )
+        header = f"**Latest appearance:** this is {scope_note}, checked live.\n\n"
+        if newest.channels_failed:
+            header += "**Note:** one channel could not be checked live, so a newer video there may be missing.\n\n"
+        evidence.content = header + evidence.content
+        evidence.token_count = len(evidence.content.split())
+        evidence.metadata["latest_across_channels"] = True
+        evidence.metadata["channels_checked"] = list(newest.channels_checked)
+        evidence.metadata["channels_failed"] = list(newest.channels_failed)
+        return evidence
 
     async def _lookup_video_stats(self, query_text: str) -> Optional[RetrievedEvidence]:
         """Looks up view count and statistics for a specific video."""

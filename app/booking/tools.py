@@ -153,6 +153,8 @@ class BookingToolExecutor:
             for k, vals in (blocked_entities or {}).items()
         }
         self.user_transcript: str = str(user_transcript or "")
+        # Set per turn by the turn policy gate. When False, no meeting topic may be saved.
+        self.issue_allowed: bool = True
         self.service = AppointmentBookingService(session)
         self.executed_results: list[dict[str, Any]] = []
         self.fields_saved_count: int = 0
@@ -459,7 +461,7 @@ class BookingToolExecutor:
     ) -> ToolResult:
         args = _StartBookingInput.model_validate(raw_args)
         target_state = next_state(BookingState.BOOKING_REQUESTED, Event.START)
-        norm_issue = self._normalize_issue_safe(args.issue)
+        norm_issue = self._normalize_issue_safe(args.issue) if self.issue_allowed else None
         if not norm_issue and self.fallback_issue:
             norm_issue = self._normalize_issue_safe(self.fallback_issue)
 
@@ -532,12 +534,25 @@ class BookingToolExecutor:
         errors: dict[str, str] = {}
 
         if args.issue is not None:
-            norm_issue = self._normalize_issue_safe(args.issue)
-            if norm_issue:
-                booking.issue = norm_issue
+            if not self.issue_allowed:
+                # Text supplied by the LLM is not trusted on this turn. A server-side validated
+                # topic (fallback_issue, produced by the summarizer) may still be saved.
+                trusted = self._normalize_issue_safe(self.fallback_issue) if self.fallback_issue else None
+                if trusted and not booking.issue:
+                    booking.issue = trusted
+                else:
+                    errors["issue"] = (
+                        "This message is not an acceptable meeting topic and was not saved. "
+                        "Ask for a business topic to discuss with Nav."
+                    )
+                    first_reason = first_reason or Reason.INVALID_ISSUE
             else:
-                errors["issue"] = "Provide a specific business topic or reason for the meeting."
-                first_reason = first_reason or Reason.UNKNOWN
+                norm_issue = self._normalize_issue_safe(args.issue)
+                if norm_issue:
+                    booking.issue = norm_issue
+                else:
+                    errors["issue"] = "Provide a specific business topic or reason for the meeting."
+                    first_reason = first_reason or Reason.INVALID_ISSUE
 
         if args.name is not None:
             clean_name = " ".join(args.name.split()).strip()
@@ -610,6 +625,13 @@ class BookingToolExecutor:
 
         after = (booking.issue, booking.name, booking.email, booking.company_name, booking.phone)
         saved_now = sum(1 for a, b in zip(before, after) if b and a != b)
+        saved_fields = [
+            field_name
+            for field_name, a, b in zip(
+                ("issue", "name", "email", "company_name", "phone"), before, after
+            )
+            if b and a != b
+        ]
         self.fields_saved_count += saved_now
 
         await self.session.commit()
@@ -625,7 +647,7 @@ class BookingToolExecutor:
                 state=target,
                 reason=first_reason or Reason.UNKNOWN,
                 missing=missing,
-                data={"errors": errors, **self._booking_snapshot(booking)},
+                data={"errors": errors, "saved_fields": saved_fields, **self._booking_snapshot(booking)},
             )
 
         if missing:
@@ -636,7 +658,7 @@ class BookingToolExecutor:
                 ok=True,
                 state=target,
                 missing=missing,
-                data=self._booking_snapshot(booking),
+                data={"saved_fields": saved_fields, **self._booking_snapshot(booking)},
             )
 
         # All 5 required fields are captured.

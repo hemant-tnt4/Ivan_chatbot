@@ -17,6 +17,7 @@ class Reason(StrEnum):
     INVALID_EMAIL = "invalid_email"
     INVALID_PHONE = "invalid_phone"
     INVALID_COMPANY = "invalid_company"
+    INVALID_ISSUE = "invalid_issue"   # content is not an acceptable meeting topic
     EMAIL_VERIFICATION_REQUIRED = "email_verification_required"
     SLOT_TAKEN = "slot_taken"
     NO_SLOTS = "no_slots"

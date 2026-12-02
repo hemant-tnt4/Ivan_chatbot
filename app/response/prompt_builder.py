@@ -10,6 +10,7 @@ from app.conversation.schemas import MessageRole
 from app.core.logging import logger
 from app.core.token_counter import TokenCounter, get_token_counter
 from app.intelligence.schemas import IntentResult, IntentType, RoutingDecision
+from app.intelligence.turn_policy import is_true_flag
 from app.numerical.consistency import ConsistencyChecker
 from app.response.schemas import (
     AssessmentState,
@@ -156,14 +157,16 @@ class ResponsePromptBuilder:
             "RULES:\n"
             "1. Execute the appropriate booking tool for the user's message immediately. When the user asks to book, schedule, connect directly with, speak with, meet, or invite Nav, ALWAYS call start_booking immediately. Never pretend to save details, reserve a slot, or confirm a booking without calling the tool.\n"
             "2. Required fields before showing slots: meeting reason (issue), full name, email address, company name, and phone number with '+' country/ISD code.\n"
-            "3. When calling start_booking or save_details, pass 'issue' if the user stated a concrete business problem, event, or discussion topic in the current message OR in PRIOR ESTABLISHED CONTEXT (condensed internally into a brief topic phrase). NEVER pass generic placeholders like 'Connecting with Nav', 'Inviting Nav', 'Meeting with Nav', 'General inquiry', or 'Invitation' - omit 'issue' (null) ONLY when no concrete topic has been established anywhere in this conversation.\n"
+            "3. When calling start_booking or save_details, pass 'issue' ONLY if the user's current message states a concrete business problem, event, or discussion topic as the reason for the meeting. The system supplies an already validated earlier topic automatically, so omit 'issue' (null) otherwise. NEVER pass generic placeholders like 'Connecting with Nav', 'Inviting Nav', 'Meeting with Nav', 'General inquiry', or 'Invitation'. NEVER pass a personal, health, emotional, or unrelated message as 'issue'.\n"
             "4. If PRIOR ESTABLISHED CONTEXT contains contact details (name, email, company, phone) that are NOT yet saved in CURRENT BOOKING STATE, persist them using start_booking/save_details instead of re-asking the user. STRICT OWNERSHIP RULE: NEVER call save_details with a name, email, company, or phone belonging to a third party, employee, colleague, or TNT4/Nav (e.g. if the user asks whether someone works at TNT4, even without a question mark). Only save details the user explicitly supplies as THEIR OWN. Never invent or guess missing values.\n"
             "5. If the user refuses or declines to share personal details (name, email, company, or phone) or asks to cancel/stop booking, call cancel immediately, stop requesting personal details, and offer Nav's direct email (contact@navthethi.com).\n"
             "6. Never ask for fields that are already saved in CURRENT BOOKING STATE unless the user asks to update them.\n"
             "7. If multiple fields are still missing, ask cleanly for all remaining missing fields in one short, natural conversational paragraph (do not use bullet points or checklists for intake questions).\n"
             "8. Never use em dashes (use commas instead). Never use the word 'client' from Nav's perspective.\n"
             "9. Never judge or reject OTP verification codes yourself, and never mention internal character limits, tool/field names, state names, database tables, or backend mechanics to the user.\n"
-            "10. Keep replies concise, warm, and professional."
+            "10. Keep replies concise, warm, and professional.\n"
+            "11. If a tool result has reason 'invalid_issue', the proposed topic was NOT saved. Never claim it was saved and never repeat it back as the meeting topic. Respond to the user's message with care (with seriousness and no humour for personal, health, or emotional matters), and ask what business topic they would like to discuss with Nav. Fields listed in 'saved_fields' of a tool result are the only fields that were actually saved.\n"
+            "12. If the user's message also mentions a personal, health, or emotional matter, first acknowledge it with one brief caring sentence (suggest a nearby doctor or qualified professional when it is a health matter, never joke), never pass that part as 'issue', and then continue the booking with the business topic. If the message suggests danger, self-harm, or crisis, do not continue the booking; respond with care and point to local emergency services or a crisis line."
         )
         if request.validation_feedback:
             system_text = f"{system_text}\n\nADDITIONAL GUIDANCE:\n{request.validation_feedback}"
@@ -1221,11 +1224,6 @@ class ResponsePromptBuilder:
             norm = AppointmentBookingService.normalize_meeting_reason(cand)
             if norm and not AppointmentBookingService.is_factual_media_lookup(norm):
                 prior_topic = norm
-        if not prior_topic and request.user_memory and isinstance(request.user_memory, dict):
-            cand = request.user_memory.get("normalized_meeting_reason") or request.user_memory.get("issue")
-            norm = AppointmentBookingService.normalize_meeting_reason(cand)
-            if norm and not AppointmentBookingService.is_factual_media_lookup(norm):
-                prior_topic = norm
         if not prior_topic and request.conversation_context and getattr(request.conversation_context, "recent_messages", None):
             for msg in reversed(request.conversation_context.recent_messages):
                 if getattr(msg, "role", None) in (MessageRole.USER, "user", "User"):
@@ -1235,6 +1233,15 @@ class ResponsePromptBuilder:
                         if norm and not AppointmentBookingService.is_pure_contact_request(norm) and not AppointmentBookingService.is_factual_media_lookup(norm):
                             prior_topic = norm
                             break
+
+        # A sensitive or off-topic turn can never contribute a meeting topic.
+        _turn_intent = getattr(request, "intent_result", None)
+        if _turn_intent is not None:
+            _turn_sens = getattr(_turn_intent, "context_sensitivity", None)
+            _turn_meta = getattr(_turn_intent, "metadata", None)
+            _turn_meta = _turn_meta if isinstance(_turn_meta, dict) else {}
+            if getattr(_turn_sens, "value", _turn_sens) == "sensitive" or is_true_flag(_turn_meta.get("off_topic")):
+                prior_topic = None
 
         user_mem = request.user_memory or {}
         user_role = user_mem.get("role")
@@ -1615,8 +1622,9 @@ class ResponsePromptBuilder:
                 "BOOKING TOOL RULES:\n"
                 "- Only call a booking tool when the user explicitly requests to book, provides/corrects booking details, "
                 "picks a time slot, confirms, reschedules, or cancels.\n"
-                "- If 'issue' is in Still Missing Fields and the user states what they want to discuss with Nav, "
-                "you MUST call save_details(issue=...) immediately rather than giving a general advisory reply.\n"
+                "- If 'issue' is in Still Missing Fields and the user states a business topic they want to discuss with Nav, "
+                "call save_details(issue=...). Never save a personal, health, emotional, or unrelated message as the meeting reason. "
+                "If a tool result reports 'invalid_issue', the topic was not saved: say so honestly and ask for a business topic.\n"
                 "- If the user asks a general question, knowledge query, or asks about saved booking details mid-booking, "
                 "DO NOT call any booking tool, answer their question directly using the context above, then briefly invite them "
                 "to continue with the next missing step if appropriate.\n"
@@ -1631,7 +1639,8 @@ class ResponsePromptBuilder:
                 "- Booking tools are disabled on this turn. Answer the user's side question directly and accurately "
                 "using retrieved knowledge or the read-only booking facts above without calling or referencing any booking tools.\n"
                 "- NEVER judge or reject OTP verification codes.\n"
-                "- After answering their question, briefly invite the user to continue their booking whenever they are ready."
+                "- After answering a booking-related or business question, briefly invite the user to continue their booking whenever they are ready. "
+                "If the user's message is personal, health-related, or emotional, do NOT mention the booking at all."
             )
         return "\n".join(lines)
 

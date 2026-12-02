@@ -2165,12 +2165,6 @@ class AppointmentBookingService:
                 if isinstance(exc, InvalidPhoneNumber)
                 else str(exc)
             )
-            saved_labels = self._saved_field_labels(
-                details_before,
-                (booking.name, booking.email, booking.phone, booking.company_name, booking.issue),
-            )
-            if saved_labels:
-                reply_text = f"Thanks, I've saved your {saved_labels}. {reply_text}"
             return (
                 reply_text,
                 self._chat_metadata(booking, "collecting_details", self._missing_fields(booking))

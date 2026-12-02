@@ -67,13 +67,19 @@ services:
       YOUTUBE_CACHE_TTL_SECONDS: ${YOUTUBE_CACHE_TTL_SECONDS:-300}
       YOUTUBE_MAX_VIDEOS: ${YOUTUBE_MAX_VIDEOS:-128}
     volumes:
+      # Application source code (mounted so local edits are used by the container)
       - ./app:/app/app
       - ./ingestion:/app/ingestion
+      # Writable runtime data: admin panel uploads and the crawler write Markdown here
       - ./knowledge_base:/app/knowledge_base
+      # Read-only assets the app loads at runtime
       - ./prompt:/app/prompt:ro
       - ./frontend:/app/frontend:ro
       - ./admin_panel:/app/admin_panel:ro
+      # Maintenance scripts and DB migrations used via `docker exec`
       - ./scripts:/app/scripts:ro
+      - ./alembic:/app/alembic:ro
+      - ./alembic.ini:/app/alembic.ini:ro
     depends_on:
       postgres:
         condition: service_healthy

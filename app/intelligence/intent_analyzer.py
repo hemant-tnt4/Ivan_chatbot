@@ -783,16 +783,6 @@ class IntentAnalyzer:
                 metadata={"classification": "nav_professional_profile_inquiry"}
             )
 
-        if self._JOKE_REQUEST_PATTERN.search(input_data.current_message):
-            return IntentResult(
-                intent_type=IntentType.CONVERSATIONAL,
-                query=input_data.current_message,
-                confidence=1.0,
-                requires_knowledge=False,
-                requires_conversation_context=False,
-                metadata={"classification": "joke_request", "off_topic": True, "joke_requested": True}
-            )
-
         if (
             self._NAV_RESIDENCE_PRIVACY_PATTERN.search(input_data.current_message)
             and is_privacy_request_form(input_data.current_message)
@@ -850,26 +840,8 @@ class IntentAnalyzer:
                 privacy_intent="private_information_request"
             )
 
-        if self._OFF_TOPIC_PERSONAL_PATTERN.search(input_data.current_message):
-            return IntentResult(
-                intent_type=IntentType.CONVERSATIONAL,
-                query=input_data.current_message,
-                confidence=1.0,
-                requires_knowledge=False,
-                requires_conversation_context=False,
-                metadata={"classification": "off_topic", "off_topic": True}
-            )
-
-        if self._OUT_OF_SCOPE_PATTERN.search(input_data.current_message) and not self._NAV_COMPANY_IN_SCOPE_PATTERN.search(input_data.current_message):
-            return IntentResult(
-                intent_type=IntentType.CONVERSATIONAL,
-                query=input_data.current_message,
-                confidence=1.0,
-                requires_knowledge=False,
-                requires_conversation_context=False,
-                metadata={"classification": "off_topic", "off_topic": True}
-            )
-
+        # Off-topic, joke, and out-of-scope requests are classified semantically by the intent LLM
+        # (metadata.off_topic / metadata.joke_requested), never by keyword shortcuts.
         if self._USER_MEMORY_RECALL_PATTERN.search(input_data.current_message):
             return IntentResult(
                 intent_type=IntentType.CONVERSATIONAL,
